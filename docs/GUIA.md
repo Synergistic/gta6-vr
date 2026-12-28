@@ -194,4 +194,3 @@ Si el juego se cierra, manda `vivr_host.log` y `vivr.log` en un [aviso de fallo]
 - Las granadas cegadoras están sin probar.
 - Al mirar recto hacia abajo agachado, aún se puede cortar una esquina de la manga.
 - Todo lo nuevo desde la 0.9.175 solo se ha probado con unas gafas simuladas.
-- Al recargar el lanzagranadas Boomer, la granada no se ve en la mano.

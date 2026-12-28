@@ -293,7 +293,6 @@ hand only for things the menu doesn't have (each line is explained in the file):
 
 - Flash grenades are untested.
 - Everything new since 0.9.175 has only been tried with a simulated headset.
-- The round of the Boomer launcher can't be seen in the hand while reloading.
 - Looking straight down while crouched, a corner of the sleeve can still be cut.
 - The game sometimes closes about 5 seconds after starting. It also happens without any mod: start it
   again.
