@@ -259,7 +259,7 @@ fn a_moved_picture_shows_what_is_there_then() {
                 };
                 let (ours, held) = (wrong(&out), wrong(&held));
                 // Round the board that stands still nothing is uncovered but by the head. (What is
-                // left are its soft edges, that fall between two points.)
+                // left are its soft edges, that fall between two points: more, the farther it is moved.)
                 let mut round = 0;
                 let c = eye_at(t, 1.0, eye);
                 for y in 3..H - 3 {
@@ -284,7 +284,7 @@ fn a_moved_picture_shows_what_is_there_then() {
                     .as_bytes(),
                 );
                 assert!(
-                    round < 200,
+                    round < 120 + (200.0 * part.abs()) as usize,
                     "part {part}, eye {eye}: {round} round the still board"
                 );
                 if part == 0.0 {
