@@ -2,12 +2,15 @@
 //! game starts (`dlss5.rs`), which it puts back.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archivos;
 mod bajar;
 mod config;
 mod dlss5;
 mod estado;
 mod idioma;
 mod jugar;
+mod opciones;
+mod pagina;
 mod sistema;
 mod tresd;
 
@@ -15,11 +18,13 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Child;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use config::{Ajustes, CALIDADES};
+use config::{Ajustes, CALIDADES, ORDEN};
 use estado::Nivel;
 use idioma::{es, t};
+use pagina::Paginas;
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 slint::include_modules!();
@@ -30,7 +35,13 @@ struct App {
     juego: Option<Child>,
     /// Downloading PureDark's add-on.
     bajando: bool,
+    paginas: Paginas,
 }
+
+/// Whether a game opened by something else is running, and whether that is being watched: asking Windows takes
+/// too long for the window's own thread while someone drags a bar.
+static OTRO_JUEGO: AtomicBool = AtomicBool::new(false);
+static VIGILAR: AtomicBool = AtomicBool::new(false);
 
 impl App {
     fn archivo(&self) -> PathBuf {
@@ -44,6 +55,18 @@ impl App {
         } else {
             self.casa.join("mods")
         }
+    }
+    /// Whether the game is open, from here or not.
+    fn abierto(&self) -> bool {
+        self.juego.is_some() || OTRO_JUEGO.load(Ordering::Relaxed)
+    }
+    /// Shows the settings page, with the files as they are now.
+    fn abrir_pagina(&mut self, v: &Ventana) {
+        let (mods, abierto) = (self.mods(), self.abierto());
+        let juego = self.ajustes.juego.join(estado::JUEGO).is_file();
+        let juego = juego.then_some(self.ajustes.juego.as_path());
+        self.paginas
+            .abrir(v, &mods, juego, self.ajustes.ojos_alternos, abierto);
     }
     fn registro(&self) -> PathBuf {
         self.casa.join("ultima-partida.log")
@@ -71,7 +94,8 @@ fn pintar(v: &Ventana, app: &App) {
     v.set_bajar_puredark(app.ajustes.ojos_alternos && !app.mods().join(estado::PUREDARK).is_file());
     v.set_bajando(app.bajando);
     v.set_filas(ModelRc::new(VecModel::from(filas)));
-    v.set_calidad(app.ajustes.calidad as i32);
+    let puesta = ORDEN.iter().position(|c| *c == app.ajustes.calidad);
+    v.set_calidad(puesta.unwrap_or(0) as i32);
     v.set_mods_de_vodka(app.ajustes.mods_de_vodka);
     v.set_tresd(app.ajustes.ojos_alternos as i32);
     v.set_perfil(app.ajustes.fluido as i32);
@@ -79,6 +103,66 @@ fn pintar(v: &Ventana, app: &App) {
     if app.juego.is_none() {
         v.set_jugando(false);
     }
+}
+
+/// The settings pages: moving between them and what is changed in them.
+fn conectar_paginas(v: &Ventana, app: &Rc<RefCell<App>>) {
+    let con = |f: fn(&Ventana, &mut App)| {
+        let (w, app) = (v.as_weak(), app.clone());
+        move || {
+            if let Some(v) = w.upgrade() {
+                f(&v, &mut app.borrow_mut());
+            }
+        }
+    };
+    let mostrar = con(|v, a| {
+        v.set_mensaje("".into());
+        v.set_se_deshace(false);
+        if pagina::a_la_vista(v) {
+            VIGILAR.store(a.juego.is_none(), Ordering::Relaxed);
+            a.abrir_pagina(v);
+            v.invoke_arriba();
+        } else {
+            pintar(v, a);
+        }
+    });
+    let mostrar = Rc::new(mostrar);
+    {
+        let (w, m) = (v.as_weak(), mostrar.clone());
+        v.on_ir(move |i| {
+            if let Some(v) = w.upgrade() {
+                v.set_pagina(i);
+                v.set_buscado("".into());
+                m();
+            }
+        });
+    }
+    v.on_busqueda(move |_| mostrar());
+    {
+        let (w, app) = (v.as_weak(), app.clone());
+        v.on_cambiar(move |id, x| {
+            if let Some(v) = w.upgrade() {
+                let a = &mut *app.borrow_mut();
+                a.paginas.cambiar(&v, id, x, a.ajustes.ojos_alternos);
+            }
+        });
+    }
+    {
+        let (w, app) = (v.as_weak(), app.clone());
+        v.on_reponer(move |id| {
+            if let Some(v) = w.upgrade() {
+                let a = &mut *app.borrow_mut();
+                a.paginas.reponer(&v, id, a.ajustes.ojos_alternos);
+            }
+        });
+    }
+    v.on_reponer_pagina(con(|v, a| {
+        a.paginas.reponer_varios(v, false, a.ajustes.ojos_alternos)
+    }));
+    v.on_reponer_todo(con(|v, a| {
+        a.paginas.reponer_varios(v, true, a.ajustes.ojos_alternos)
+    }));
+    v.on_deshacer(con(|v, a| a.paginas.deshacer(v, a.ajustes.ojos_alternos)));
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -92,28 +176,19 @@ fn main() -> Result<(), slint::PlatformError> {
         ajustes,
         juego: None,
         bajando: false,
+        paginas: Paginas::default(),
     }));
 
     let v = Ventana::new()?;
     v.global::<Idioma>().set_es(es());
     v.set_version(env!("CARGO_PKG_VERSION").into());
     v.set_calidades(ModelRc::new(VecModel::from(
-        CALIDADES
+        ORDEN
             .iter()
-            .map(|c| SharedString::from(t(c.0, c.1)))
+            .map(|i| SharedString::from(t(CALIDADES[*i].0, CALIDADES[*i].1)))
             .collect::<Vec<_>>(),
     )));
-    v.set_modos(ModelRc::new(VecModel::from(vec![
-        SharedString::from(t("Normal (recomendado)", "Normal (recommended)")),
-        SharedString::from(t(
-            "Ojos alternos (experimental)",
-            "Alternate eyes (experimental)",
-        )),
-    ])));
-    v.set_perfiles(ModelRc::new(VecModel::from(vec![
-        SharedString::from(t("Máximo detalle", "Most detail")),
-        SharedString::from(t("Fluido (más fps)", "Smooth (more fps)")),
-    ])));
+    app.borrow().paginas.preparar(&v);
     pintar(&v, &app.borrow());
 
     let cambiar = {
@@ -142,7 +217,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let c = cambiar.clone();
         v.on_elegir_calidad(move |i| {
-            c(&|a| a.calidad = (i.max(0) as usize).min(CALIDADES.len() - 1))
+            c(&|a| a.calidad = ORDEN[(i.max(0) as usize).min(ORDEN.len() - 1)])
         });
     }
     {
@@ -194,6 +269,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    conectar_paginas(&v, &app);
     {
         let (w, app) = (v.as_weak(), app.clone());
         v.on_bajar(move || {
@@ -234,6 +310,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let r = match que.as_str() {
                 "mods" => a.mods(),
                 "registro" => a.mods().join("vivr_host.log"),
+                "mod" => a.mods().join("vivr.toml"),
                 _ => a.mods().join("vivr_host.toml"),
             };
             sistema::abrir(&if r.exists() { r } else { a.mods() });
@@ -244,6 +321,7 @@ fn main() -> Result<(), slint::PlatformError> {
         v.on_jugar(move || {
             let Some(v) = w.upgrade() else { return };
             let mut a = app.borrow_mut();
+            v.set_se_deshace(false);
             if sistema::vodka_abierto() {
                 v.set_mensaje(t("Ya hay un juego abierto con VODKA. Ciérralo antes de jugar en VR.", "VODKA already has a game open. Close it before you play in VR.").into());
                 return;
@@ -261,6 +339,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 Ok(p) => {
                     a.juego = Some(p);
                     v.set_jugando(true);
+                    if pagina::a_la_vista(&v) {
+                        a.abrir_pagina(&v);
+                    }
                     // Not a reason to stay without playing: DLSS 5 only makes VR slower.
                     v.set_mensaje(match dlss5 {
                         Ok(()) => t("Abriendo el juego. Al empezar prepara la imagen y puede tardar varios minutos: no lo cierres.", "Opening the game. It prepares the picture first and that can take several minutes: do not close it.").into(),
@@ -285,6 +366,13 @@ fn main() -> Result<(), slint::PlatformError> {
     if std::env::args().any(|x| x == "--jugar") && v.get_listo() {
         v.invoke_jugar();
     }
+
+    std::thread::spawn(|| loop {
+        if VIGILAR.load(Ordering::Relaxed) {
+            OTRO_JUEGO.store(sistema::vodka_abierto(), Ordering::Relaxed);
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    });
 
     // Every 2 s: whether the game has closed and, if not playing, the state again.
     let reloj = Timer::default();
@@ -320,7 +408,14 @@ fn main() -> Result<(), slint::PlatformError> {
             dlss5::vigilar(&a.casa, &a.registro(), || {
                 jugando || sistema::vodka_abierto()
             });
-            if a.juego.is_none() {
+            let ajustes = pagina::a_la_vista(&v);
+            VIGILAR.store(ajustes && a.juego.is_none(), Ordering::Relaxed);
+            if ajustes {
+                v.set_jugando(a.juego.is_some());
+                if a.paginas.vieja(a.abierto()) {
+                    a.abrir_pagina(&v);
+                }
+            } else if a.juego.is_none() {
                 pintar(&v, &a);
             }
         });

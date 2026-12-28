@@ -1,0 +1,168 @@
+// A page of settings: groups of rows, each with its name, what it does and its control.
+
+import { ScrollView } from "std-widgets.slint";
+import { Tono, Idioma, Interruptor, Eleccion, Barra, Reponer, Boton } from "estilo.slint";
+
+/// A row of a page.
+export struct Renglon {
+    /// The setting's number; -1 in the title of a group.
+    id: int,
+    /// 0 the title of a group, 1 on or off, 2 a number, 3 one of several.
+    tipo: int,
+    nombre: string,
+    texto: string,
+    valor: float,
+    minimo: float,
+    maximo: float,
+    paso: float,
+    lectura: string,
+    opciones: [string],
+    elegida: int,
+    /// It is not as the mod comes.
+    cambiado: bool,
+    /// It cannot be changed now.
+    bloqueado: bool,
+    /// First and last of its group.
+    primero: bool,
+    ultimo: bool,
+}
+
+component Fila inherits Rectangle {
+    in property <Renglon> r;
+    pure callback leer(int, float) -> string;
+    callback cambiar(int, float);
+    callback reponer(int);
+    background: Tono.panel;
+    border-top-left-radius: r.primero ? 12px : 0px;
+    border-top-right-radius: r.primero ? 12px : 0px;
+    border-bottom-left-radius: r.ultimo ? 12px : 0px;
+    border-bottom-right-radius: r.ultimo ? 12px : 0px;
+    if !r.primero: Rectangle { x: 18px; y: 0; width: parent.width - 36px; height: 1px; background: Tono.borde; }
+    HorizontalLayout {
+        padding-left: 18px; padding-right: 10px; padding-top: 11px; padding-bottom: 11px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 1;
+            Text { text: r.nombre; color: r.bloqueado ? Tono.suave : Tono.texto; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+            Text { text: r.texto; color: Tono.suave; font-size: 12.5px; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: r.tipo == 1 ? 60px : 318px;
+            if r.tipo == 1: HorizontalLayout {
+                alignment: end;
+                Interruptor {
+                    puesto: r.valor > 0.5; activo: !r.bloqueado; nombre: r.nombre;
+                    opacity: r.bloqueado ? 0.4 : 1;
+                    cambiado(si) => { root.cambiar(r.id, si ? 1 : 0); }
+                }
+            }
+            if r.tipo == 2: Barra {
+                valor: r.valor; minimo: r.minimo; maximo: r.maximo; paso: r.paso; lectura: r.lectura;
+                activo: !r.bloqueado; nombre: r.nombre;
+                opacity: r.bloqueado ? 0.4 : 1;
+                leer(v) => { root.leer(r.id, v) }
+                cambiado(v) => { root.cambiar(r.id, v); }
+            }
+            if r.tipo == 3: Eleccion {
+                opciones: r.opciones; elegida: r.elegida;
+                activo: !r.bloqueado; nombre: r.nombre;
+                opacity: r.bloqueado ? 0.4 : 1;
+                cambiada(i) => { root.cambiar(r.id, i); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            width: 26px;
+            if r.cambiado && !r.bloqueado: Reponer {
+                nombre: (Idioma.es ? "Restablecer: " : "Reset: ") + r.nombre;
+                pulsado => { root.reponer(r.id); }
+            }
+        }
+    }
+}
+
+export component PaginaDeAjustes inherits Rectangle {
+    in property <string> titulo;
+    in property <string> texto;
+    in property <string> aviso;
+    in property <[Renglon]> renglones;
+    in property <bool> hay-cambios;
+    /// The page with the buttons that open the files.
+    in property <bool> avanzado;
+    pure callback leer(int, float) -> string;
+    callback cambiar(int, float);
+    callback reponer(int);
+    callback reponer-pagina;
+    callback reponer-todo;
+    callback abrir(string);
+    public function arriba() { vista.content-y = 0; }
+
+    VerticalLayout {
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 14px;
+            padding-right: 14px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text { text: root.titulo; color: Tono.texto; font-size: 24px; font-weight: 700; overflow: elide; }
+                Text { text: root.texto; color: Tono.suave; font-size: 13px; wrap: word-wrap; }
+            }
+            if root.hay-cambios: VerticalLayout {
+                alignment: center;
+                Boton { texto: Idioma.es ? "Restablecer esta página" : "Reset this page"; pulsado => { root.reponer-pagina(); } }
+            }
+        }
+        if root.aviso != "": HorizontalLayout {
+            padding-right: 14px;
+            Rectangle {
+                background: Tono.aviso.with-alpha(0.12);
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding: 10px; padding-left: 14px; padding-right: 14px;
+                    Text { text: root.aviso; color: Tono.aviso; font-size: 13px; wrap: word-wrap; }
+                }
+            }
+        }
+        vista := ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.width;
+            content-height: lista.preferred-height;
+            lista := VerticalLayout {
+                width: vista.width;
+                padding-right: 14px;
+                padding-bottom: 8px;
+                alignment: start;
+                for r in root.renglones: VerticalLayout {
+                    if r.tipo == 0: Text {
+                        text: r.nombre;
+                        height: 38px;
+                        color: Tono.suave;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: bottom;
+                    }
+                    if r.tipo == 0: Rectangle { height: 8px; }
+                    if r.tipo != 0: Fila {
+                        r: r;
+                        leer(i, v) => { root.leer(i, v) }
+                        cambiar(i, v) => { root.cambiar(i, v); }
+                        reponer(i) => { root.reponer(i); }
+                    }
+                }
+                if root.avanzado: HorizontalLayout {
+                    padding-top: 22px;
+                    spacing: 10px;
+                    alignment: start;
+                    Boton { texto: Idioma.es ? "Restablecer todos los ajustes" : "Reset all settings"; pulsado => { root.reponer-todo(); } }
+                    Boton { texto: Idioma.es ? "Archivo de las gafas" : "Headset file"; pulsado => { root.abrir("gafas"); } }
+                    Boton { texto: Idioma.es ? "Archivo del mod" : "Mod file"; pulsado => { root.abrir("mod"); } }
+                }
+            }
+        }
+    }
+}
