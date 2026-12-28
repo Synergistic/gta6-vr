@@ -216,11 +216,6 @@ impl OtherEye {
         ))
     }
 
-    /// Its shaders are still being made: no picture yet.
-    pub(crate) fn waits(&self) -> bool {
-        self.coming.is_some()
-    }
-
     /// Whether the shaders are there; asks for them the first time.
     unsafe fn ready(&mut self, device: &ID3D12Device) -> Result<bool, String> {
         if self.gpu.is_some() {

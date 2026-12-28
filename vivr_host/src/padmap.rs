@@ -269,6 +269,10 @@ const WHEEL_MS: u64 = 250;
 /// And this long at the belt with a gun in the other hand: it may be closing on a magazine.
 const WHEEL_BELT_MS: u64 = 800;
 
+/// The game's markers and its weapon wheel blur the picture, and for a moment after they were let go
+/// too (seen: up to 450 ms).
+const BLUR_FADE_MS: u64 = 600;
+
 /// What is remembered from one moment to the next.
 #[derive(Default)]
 pub struct Mapper {
@@ -294,6 +298,8 @@ pub struct Mapper {
     rt_was: bool,
     /// The R3 press of a short press lasts until then.
     pulse_until: u64,
+    /// (0.5.99) The game's markers or its wheel were asked for: its picture may be blurred until then.
+    blur_until: u64,
 }
 
 impl Mapper {
@@ -379,6 +385,9 @@ impl Mapper {
         if self.pick && self.dpad == DPAD_DOWN {
             buttons |= RIGHT_THUMB;
         }
+        if self.map_held() || self.taken[0] {
+            self.blur_until = now_ms + BLUR_FADE_MS;
+        }
 
         Pad {
             buttons,
@@ -411,6 +420,12 @@ impl Mapper {
     /// (0.5.82) Down is held on the direction pad: the radar, or held on, the markers in the world.
     pub fn map_held(&self) -> bool {
         self.dpad == DPAD_DOWN
+    }
+
+    /// (0.5.99) The markers are in the world (or, 0.5.101, the weapon wheel is open), or were a moment
+    /// ago: the game blurs what it draws behind them, the gun past its own edge too.
+    pub fn scene_blurs(&self, now_ms: u64) -> bool {
+        now_ms < self.blur_until
     }
 }
 
@@ -550,8 +565,12 @@ mod tests {
         assert!(!m.map_held());
         assert_eq!(m.map(&hold(0.0, -1.0), 25, DEAD).buttons, DPAD_DOWN);
         assert!(m.map_held());
+        assert!(m.scene_blurs(25));
         assert_eq!(m.map(&hold(-1.0, 0.0), 30, DEAD).buttons, DPAD_LEFT);
         assert!(!m.map_held());
+        // The blur takes a moment to go.
+        assert!(m.scene_blurs(30));
+        assert!(!m.scene_blurs(25 + BLUR_FADE_MS));
         // Let go of the press with the stick still tilted: no R3, and the view waits for the middle.
         let up = |x: f32| Touch {
             right_stick: [x, 0.0],
@@ -691,8 +710,10 @@ mod tests {
         };
         assert_eq!(m.map(&t, 0, DEAD).chord, 0);
         assert_eq!(m.map(&t, 200, DEAD).chord, 0);
+        assert!(!m.scene_blurs(200));
         let p = m.map(&t, 260, DEAD);
         assert_eq!((p.rx, p.chord), (32767, LEFT_SHOULDER));
+        assert!(m.scene_blurs(260));
         // It stays until the hand opens, free or not.
         assert_eq!(
             m.map(
@@ -707,6 +728,7 @@ mod tests {
             LEFT_SHOULDER
         );
         assert_eq!(m.map(&Touch::default(), 1000, DEAD).chord, 0);
+        assert!(m.scene_blurs(1000) && !m.scene_blurs(900 + BLUR_FADE_MS));
         // Closed on something: never, even once the hand is free again.
         m.map(
             &Touch {
