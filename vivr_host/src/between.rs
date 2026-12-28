@@ -228,9 +228,6 @@ pub(crate) struct Tween {
     newest: usize,
     far_of: Option<u32>,
     ready: Option<Ready>,
-    /// (Tests: colours show where each point came from.)
-    #[cfg(test)]
-    colours: bool,
 }
 
 impl Tween {
@@ -377,8 +374,6 @@ impl Tween {
         let newest = 1 - self.newest;
         let show = crate::config::get().stereo_show_depth
             || (cfg!(test) && std::env::var_os("VIVR_SHOW").is_some());
-        #[cfg(test)]
-        let show = show || self.colours;
         let mut rows = [0f32; 12];
         for (i, v) in turn.into_iter().enumerate() {
             rows[i / 3 * 4 + i % 3] = v;
