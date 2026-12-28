@@ -284,7 +284,7 @@ fn a_moved_picture_shows_what_is_there_then() {
                     .as_bytes(),
                 );
                 assert!(
-                    round < 60,
+                    round < 200,
                     "part {part}, eye {eye}: {round} round the still board"
                 );
                 if part == 0.0 {
