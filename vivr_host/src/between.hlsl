@@ -255,6 +255,10 @@ float4 show(float3 c, float3 mark) { return float4((flags & 8) ? lerp(c, mark, 0
 void compose_cs(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
     int2 p = int2(id.xy);
+    if (part == 0) {
+        result[p] = float4(now_px(p), 1);
+        return;
+    }
     float2 pf = float2(p);
     int2 base = int2(floor((pf - 0.5) * 0.5));
     float best = -1;

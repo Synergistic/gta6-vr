@@ -218,6 +218,8 @@ fn a_moved_picture_shows_what_is_there_then() {
         };
         let (mut own, mut tween) = (OtherEye::now(&device), Tween::now(&device));
         own.two = true;
+        let mut marked = Tween::now(&device);
+        marked.colours = true;
         let mut before: Option<Frame> = None;
         for k in -3..=1 {
             let now = frame(k);
@@ -234,12 +236,17 @@ fn a_moved_picture_shows_what_is_there_then() {
                     .expect("a picture");
                 let ready = tween.prepare(&device, list, &own, &now, before.as_ref(), turn);
                 assert_eq!(ready, before.is_some());
+                marked.prepare(&device, list, &own, &now, before.as_ref(), turn);
             });
             before = Some(now);
         }
         for part in [0.0f32, 0.5, 0.25, -0.4, -0.8] {
-            let mut moved = None;
-            run(&device, &queue, |list| moved = tween.record(list, part));
+            let (mut moved, mut colours) = (None, None);
+            run(&device, &queue, |list| {
+                moved = tween.record(list, part);
+                colours = marked.record(list, part);
+            });
+            let colours = colours.expect("two pictures");
             let moved = moved.expect("two pictures");
             let t = 1.0 - f64::from(part);
             for (eye, made) in (1u32..).zip(&moved) {
@@ -260,6 +267,8 @@ fn a_moved_picture_shows_what_is_there_then() {
                 let (ours, held) = (wrong(&out), wrong(&held));
                 // Round the board that stands still: nothing there is uncovered but by the head.
                 let mut round = 0;
+                let marks = download(&device, &queue, &colours[eye as usize - 1].tex, READABLE);
+                let mut some = String::new();
                 let c = eye_at(t, 1.0, eye);
                 for y in 3..H - 3 {
                     for x in 3..W - 3 {
@@ -270,14 +279,24 @@ fn a_moved_picture_shows_what_is_there_then() {
                         let of = |x, y| hit(t, &c, centre(x, y, W, H, [0.0; 2])).1;
                         let sides = [of(x - 3, y), of(x + 3, y), of(x, y - 3), of(x, y + 3)];
                         let only = sides.iter().all(|s| [2, 3].contains(s));
-                        round += usize::from(only && sides.contains(&2));
+                        if only && sides.contains(&2) {
+                            round += 1;
+                            if round % 12 == 1 {
+                                some += &format!(
+                                    "  {x},{y} sides {sides:?} is {:?} not {:?}, mark {:?}\n",
+                                    &out[i..i + 3],
+                                    &truth[i..i + 3],
+                                    &marks[i..i + 3]
+                                );
+                            }
+                        }
                     }
                 }
                 // (Not `eprintln`: seen in a run that passes too.)
                 let _ = std::io::Write::write_all(
                     &mut std::io::stderr(),
                     format!(
-                        "part {part}, eye {eye}: {ours} of {} wrong, held {held}; {round} round the still board\n",
+                        "part {part}, eye {eye}: {ours} of {} wrong, held {held}; {round} round the still board\n{some}",
                         W * H
                     )
                     .as_bytes(),
