@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use crate::config::{Ajustes, FLUIDO};
+use crate::cuadrada;
 use crate::estado::{motor_en, JUEGO, MOTORES};
 use crate::sistema::SIN_VENTANA;
 
@@ -44,7 +45,9 @@ pub fn entorno(a: &Ajustes, mods: &Path) -> Vec<(&'static str, OsString)> {
     ] {
         v.push((k, x.into()));
     }
-    if a.fluido {
+    if a.cuadrada {
+        v.extend(cuadrada::ENTORNO.iter().map(|(k, x)| (*k, x.into())));
+    } else if a.fluido {
         v.extend(FLUIDO.iter().map(|(k, x)| (*k, x.into())));
     }
     if !a.mods_de_vodka {
@@ -57,7 +60,16 @@ pub fn entorno(a: &Ajustes, mods: &Path) -> Vec<(&'static str, OsString)> {
 /// Opens the game. Its output goes to `registro`.
 pub fn arrancar(a: &Ajustes, mods: &Path, registro: &Path) -> std::io::Result<Child> {
     let log = File::create(registro)?;
-    Command::new(motor_en(&a.vodka).unwrap_or_else(|| a.vodka.join(MOTORES[0])))
+    let motor = motor_en(&a.vodka).unwrap_or_else(|| a.vodka.join(MOTORES[0]));
+    let mut orden = Command::new(&motor);
+    if a.cuadrada {
+        orden.env_remove(cuadrada::SIN);
+        cuadrada::preparar(&a.vodka)?;
+    } else {
+        // (Nothing to put back, most of the time.)
+        cuadrada::reponer(&a.vodka)?;
+    }
+    let juego = orden
         .arg("run")
         .arg(a.juego.join(JUEGO))
         .args(["--execute", "--", "-skipToIIS"])
@@ -67,7 +79,11 @@ pub fn arrancar(a: &Ajustes, mods: &Path, registro: &Path) -> std::io::Result<Ch
         .stdout(log.try_clone()?)
         .stderr(log)
         .creation_flags(SIN_VENTANA)
-        .spawn()
+        .spawn();
+    if juego.is_err() && a.cuadrada {
+        let _ = cuadrada::reponer(&a.vodka);
+    }
+    juego
 }
 
 #[cfg(test)]
@@ -105,6 +121,13 @@ mod tests {
             assert!(hay(&a), "{k}");
             a.fluido = false;
         }
+        // The nearly square picture wins: the engine would take the listed size and leave its file alone.
+        (a.cuadrada, a.fluido) = (true, true);
+        assert_eq!(de(&a, "LARP_ULTRAWIDE"), "1");
+        assert!(!entorno(&a, Path::new("m"))
+            .iter()
+            .any(|(n, _)| *n == cuadrada::SIN));
+        (a.cuadrada, a.fluido) = (false, false);
         a.mods_de_vodka = true;
         assert_eq!(de(&a, "LARP_MODS_DIR_ONLY"), "0");
     }

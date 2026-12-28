@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// DLSS quality: the size the game draws at before upscaling.
-pub const CALIDADES: [(&str, &str, f32); 4] = [
+/// DLSS quality: the size the game draws at before upscaling. The settings keep the place in this list, so a new
+/// one goes at the end.
+pub const CALIDADES: [(&str, &str, f32); 5] = [
     ("Rendimiento", "Performance", 0.5),
     ("Equilibrado (recomendado)", "Balanced (recommended)", 0.58),
     ("Calidad", "Quality", 0.67),
     ("Ultra rendimiento", "Ultra performance", 0.33),
+    ("Ultra calidad", "Ultra quality", 0.77),
 ];
 
 /// The smooth profile: a smaller picture, nearer to the shape each eye sees. Measured on an RTX 4090 it saves
@@ -34,6 +36,8 @@ pub struct Ajustes {
     pub ojos_alternos: bool,
     /// The smooth profile, for more frames ([`FLUIDO`]).
     pub fluido: bool,
+    /// The nearly square picture (`cuadrada.rs`); it goes before `fluido`.
+    pub cuadrada: bool,
     /// Leave DLSS 5 as it is in VODKA instead of turning it off in VR (`dlss5.rs`). Only in the file.
     pub dlss5: bool,
 }
@@ -50,6 +54,7 @@ impl Default for Ajustes {
             mods_de_vodka: false,
             ojos_alternos: false,
             fluido: false,
+            cuadrada: false,
             dlss5: false,
         }
     }
