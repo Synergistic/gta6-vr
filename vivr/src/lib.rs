@@ -6136,19 +6136,46 @@ fn look_around(g: &Game<'_>, at: Vec3, now_us: u64) -> Option<follow::Around> {
     })
 }
 
-/// The walls between the character (its middle at `at`) and its eyes (wall.rs): what stands still.
-/// Not people, who walk about, nor loose things, as the gun in the hands may be one; and a vehicle
-/// that moves (a boat with the player on board) is somewhere else by the next frame.
+/// The walls between the character (its middle at `at`) and its eyes (wall.rs): what stands still,
+/// and doors, moving or not (`eye_doors`). Not people, who walk about, nor loose things, as the gun
+/// in the hands may be one; and a vehicle that moves (a boat with the player on board) is somewhere
+/// else by the next frame.
 fn look_ahead(g: &Game<'_>, at: Vec3, eye: Vec3) -> [Option<wall::Wall>; 2] {
     const STILL_MPS: f32 = 0.3;
     let me = g.player().ok().map(|p| p.entity());
     let hits = viper::query::Hits::MAP | viper::query::Hits::VEHICLES;
-    wall::look(at, eye, |a, b| {
+    let still = |a: Vec3, b: Vec3| {
         let hit = g.raycast(a, b, hits, me.as_ref()).ok().flatten()?;
         let speed = hit.entity.as_ref().and_then(|e| e.speed().ok());
         speed
             .is_none_or(|v| v < STILL_MPS)
             .then_some((hit.position, hit.normal))
+    };
+    // A ray of their own: the gun in the hands would hide the wall behind it from the other.
+    let door = |a: Vec3, b: Vec3| {
+        wall::past_loose(a, b, |a, b| {
+            let hit = g
+                .raycast(a, b, viper::query::Hits::OBJECTS, me.as_ref())
+                .ok()
+                .flatten()?;
+            let size = hit.entity.as_ref().and_then(grab::standing_box);
+            let counts = size.is_some_and(|(lo, hi)| wall::like_a_door(lo, hi));
+            if let (true, Some((lo, hi))) = (counts, size) {
+                let n = wall::met_door();
+                if n < 6 {
+                    let d = hi - lo;
+                    viper::log!(
+                        "vr eyes: a door before them, {:.2} x {:.2} x {:.2} m, {:.2} m from the body",
+                        d.x, d.y, d.z, (hit.position - a).length()
+                    );
+                }
+            }
+            Some((hit.position, hit.normal, counts))
+        })
+    };
+    let doors = wall::doors();
+    wall::look(at, eye, |a, b| {
+        wall::first(a, still(a, b), if doors { door(a, b) } else { None })
     })
 }
 
@@ -6566,6 +6593,7 @@ fn register(m: &mut Mod) {
     scene::set_on(bool_setting(m, "scenes_3d", true));
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
+    wall::set_doors(bool_setting(m, "eye_doors", true));
     stock::set_level(f32_setting(
         m,
         "virtual_stock",

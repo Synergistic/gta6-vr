@@ -359,6 +359,29 @@ pub fn box_of(s: &mut Store, model: u64) -> Option<(Vec3, Vec3)> {
     Some((lo, hi))
 }
 
+/// Home thread: the box of a live object's model, if it stands on its own (what hangs from a ped,
+/// as the gun in its hands, does not).
+pub fn standing_box(e: &Entity<'_>) -> Option<(Vec3, Vec3)> {
+    if !known() || e.kind() != EntityKind::Object {
+        return None;
+    }
+    let t = thing(e);
+    if !alive(t) {
+        return None;
+    }
+    // SAFETY: a live object; the command takes it and gives a bool.
+    let (model, hangs) = unsafe {
+        (
+            engine::model_of(t.ptr),
+            run(ATTACHED, Args::new().handle(handle(t.ptr)), 1).bool(),
+        )
+    };
+    if hangs {
+        return None;
+    }
+    STORE.with(|s| box_of(s, model)).flatten()
+}
+
 /// A thing in the world: its turn and place.
 pub fn pose_of(ptr: usize) -> Pose {
     // SAFETY: a live entity.

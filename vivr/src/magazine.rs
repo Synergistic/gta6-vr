@@ -200,6 +200,9 @@ static FINGERS_US: AtomicU64 = AtomicU64::new(0);
 static WRITES: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static UNDONE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static REFUSED: AtomicU32 = AtomicU32::new(0);
+/// The smallest scale (thousandths) of what the hand carried since the last line: as the game had
+/// it, as it was learnt.
+static SIZES: [AtomicU32; 2] = [const { AtomicU32::new(u32::MAX) }; 2];
 static OUTS: AtomicU32 = AtomicU32::new(0);
 static BLOCKED: AtomicU32 = AtomicU32::new(0);
 
@@ -380,6 +383,19 @@ fn with(mut b: Bone, q: Q, t: Vec3) -> Bone {
     b[4] = t.x;
     b[5] = t.y;
     b[6] = t.z;
+    b
+}
+
+/// A bone's least scale (after its turn and place). The game may draw a spent round at none.
+fn scale_of(b: &Bone) -> f32 {
+    b[8].abs().min(b[9].abs()).min(b[10].abs())
+}
+/// The bone at its full size, if it was learnt with none: a gun that takes a single round (the
+/// Boomer) is often seen empty first.
+fn full_size(mut b: Bone) -> Bone {
+    if !b[8..11].iter().all(|v| v.abs() > 0.5) {
+        b[8..11].copy_from_slice(&[1.0; 3]);
+    }
     b
 }
 
@@ -1096,7 +1112,7 @@ unsafe fn put_locals(buffer: usize, objects: usize, parts: &[Part], home: bool) 
             let own = rd::<Bone>(objects + p.entry * BONE);
             let back = conj(norm(turn_of(&over)));
             with(
-                p.local,
+                full_size(p.local),
                 norm(qmul(back, turn_of(&own))),
                 rotate(back, place_of(&own) - place_of(&over)),
             )
@@ -1164,13 +1180,18 @@ unsafe fn put(entity: usize, route: usize) {
                 p.object
             } else {
                 with(
-                    p.object,
+                    full_size(p.object),
                     norm(qmul(q, turn_of(&p.object))),
                     to + rotate(q, place_of(&p.object) - g.at),
                 )
             };
             let at = objects + p.entry * BONE;
-            undone |= (place_of(&rd::<Bone>(at)) - place_of(&b)).length() > 0.002;
+            let was = rd::<Bone>(at);
+            undone |= (place_of(&was) - place_of(&b)).length() > 0.002;
+            if st.out {
+                SIZES[0].fetch_min((scale_of(&was) * 1000.0) as u32, Ordering::Relaxed);
+                SIZES[1].fetch_min((scale_of(&p.object) * 1000.0) as u32, Ordering::Relaxed);
+            }
             core::ptr::write_volatile(at as *mut Bone, b);
         }
         put_locals(buffer, objects, &g.parts, home);
@@ -1354,6 +1375,14 @@ pub fn sounds() {
             crate::twohand::reload_note(),
             note()
         );
+        let [game, learnt] = [0, 1].map(|i: usize| SIZES[i].swap(u32::MAX, Ordering::Relaxed));
+        if game != u32::MAX && (game < 500 || learnt < 500) {
+            viper::log!(
+                "vr magazine: what was in the hand had no size: the game's {:.2}, as learnt {:.2}; drawn whole",
+                game as f32 / 1000.0,
+                learnt as f32 / 1000.0
+            );
+        }
     }
     if !SOUNDS.load(Ordering::Relaxed) {
         return;
@@ -1414,6 +1443,20 @@ mod tests {
         let (q, t) = in_hand(up, 0.085, None);
         near(rotate(q, up), unit(Vec3::new(0.288, 0.958, 0.0)).unwrap());
         assert!(t.y > 0.05 && t.y < 0.10);
+    }
+
+    #[test]
+    fn a_round_learnt_from_an_empty_gun_is_drawn_whole() {
+        let mut b: Bone = [0.0; 12];
+        b[3] = 1.0;
+        b[4] = 0.3;
+        assert_eq!(full_size(b)[8..11], [1.0; 3]);
+        assert_eq!((full_size(b)[4], full_size(b)[3]), (0.3, 1.0));
+        b[8..11].copy_from_slice(&[f32::NAN, 1.0, 1.0]);
+        assert_eq!(full_size(b)[8..11], [1.0; 3]);
+        // What has a size keeps its own.
+        b[8..11].copy_from_slice(&[1.1, 1.0, -0.9]);
+        assert_eq!(full_size(b)[8..11], [1.1, 1.0, -0.9]);
     }
 
     #[test]

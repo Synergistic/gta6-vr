@@ -43,6 +43,8 @@ turn_smooth = true
 room_follow = true
 # The view stays on your side of a wall, however far ahead the character or you lean.
 eye_walls = true
+# So it does before a door (needs eye_walls).
+eye_doors = true
 keep_screen = true
 
 # Sidestep without a weapon: on foot with VR on, the stick to a side or back walks sideways or
