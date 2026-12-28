@@ -9,7 +9,7 @@
 //! with to a second block (`Local\ViperVrGame`, made by the host): whether it was the headset's
 //! pose, that pose's sequence number, and the field of view set. The host shows each game picture
 //! in the headset with the head pose it was drawn with, and falls back to a flat screen while the
-//! mod is not turning the camera with the head (VR off here, cutscenes, menus).
+//! mod is not turning the camera with the head (VR off here, menus; cutscenes: scene.rs).
 //!
 //! **When the camera turns.** VIper runs timers only on the hook calls that land on its *home*
 //! thread. The game runs the hook as a job on about eight worker threads (about 30 calls a second
@@ -107,6 +107,7 @@ mod reload;
 mod ride;
 mod roomstep;
 mod scan;
+mod scene;
 mod scope;
 mod screen;
 mod sharp;
@@ -850,6 +851,8 @@ const GAME_USING: u32 = 1 << 12;
 /// 0.9.168 (host 0.5.36): on foot, the phone comes out or goes away: B is kept from the game (it
 /// crouches then, and a B too many on closing the phone left the player crouched).
 const GAME_NO_B: u32 = 1 << 13;
+/// (0.9.200, host 0.5.104) A cutscene of the game's, drawn around the head (scene.rs).
+const GAME_SCENE: u32 = 1 << 31;
 const FILE_MAP_WRITE: u32 = 0x0002;
 
 /// What this mod did with the pose, for the host (which makes the block): written on every call
@@ -1025,6 +1028,16 @@ impl GameLink {
         } else {
             self.put(strafe | snap, 0, fov, rx);
         }
+    }
+
+    /// One call of a cutscene drawn around the head (scene.rs), with the headset pose `seq` (0:
+    /// without it): nothing of the player's is asked of the host meanwhile.
+    fn scene(&mut self, now: u64, seq: u32, fov: f32) {
+        self.try_open(now);
+        self.calls = self.calls.wrapping_add(1);
+        self.step = None;
+        let driven = if seq != 0 { GAME_HEAD_DRIVEN } else { 0 };
+        self.put(driven | GAME_SCENE | GAME_SEAT_TOLD, seq, fov, 0);
     }
 
     /// The camera is no longer turned from here (VR off, camera gone, mod unloading).
@@ -2933,6 +2946,58 @@ impl Frame {
         self.snap.off();
         self.turn_rx = None;
         self.game.stopped();
+        scene::set_live(false);
+    }
+
+    /// One hook call of a cutscene drawn around the head (scene.rs): how the player looks, for the
+    /// frames themselves. The game's menu, or no headset: the frames are the scene's own, flat.
+    fn on_scene(&mut self, now_us: u64) -> u8 {
+        if !scene::live() {
+            return 0;
+        }
+        let (head, pose) = self.head(now_us);
+        let Some(axes) = head.filter(|_| !viewport::paused()) else {
+            // (First the pose: no frame of the game's own is to go as the headset's.)
+            self.game.stopped();
+            scene::set(None);
+            return core::mem::take(&mut self.events);
+        };
+        self.applied_fov = self.fov_for(pose);
+        let seq = if pose.is_some() {
+            self.link.last_seq
+        } else {
+            0
+        };
+        scene::set(Some(scene::View {
+            axes: axes.map(|v| [v.x, v.y, v.z]),
+            at: pose
+                .filter(|p| p.flags & FLAG_POSITION != 0 && self.config.head_position)
+                .map(|p| xr_to_game(p.pos))
+                .map(|v| [v.x, v.y, v.z]),
+            fov: self.applied_fov,
+            near: self.config.near_clip,
+            seq,
+        }));
+        self.game.scene(now_us / 1000, seq, self.applied_fov);
+        if core::mem::take(&mut self.game.just_opened) {
+            self.events |= EV_GAME_OPENED;
+        }
+        core::mem::take(&mut self.events)
+    }
+
+    /// The vertical field of view (degrees): the headset's when it publishes one.
+    fn fov_for(&self, pose: Option<Pose>) -> f32 {
+        match pose {
+            Some(p) if self.config.fov_from_headset && p.flags & FLAG_FOV != 0 => {
+                let v = (p.fov_left[2] - p.fov_left[3]).to_degrees();
+                if v.is_finite() {
+                    v.clamp(MIN_FOV, MAX_FOV)
+                } else {
+                    self.config.fov
+                }
+            }
+            _ => self.config.fov,
+        }
     }
 
     /// The weapon wheel in the view is over (wheel.rs): the frames are the game's again.
@@ -2994,6 +3059,7 @@ impl Frame {
             if !self.had_headset {
                 self.had_headset = true;
                 self.want_recenter = true;
+                scene::restart();
                 self.events |= EV_HEADSET_LIVE;
             }
             self.head_kind = 2;
@@ -3936,17 +4002,7 @@ impl Frame {
             Ordering::Release,
         );
         // Field of view: the headset's vertical fov when it publishes one.
-        let fov = match pose {
-            Some(p) if cfg.fov_from_headset && p.flags & FLAG_FOV != 0 => {
-                let v = (p.fov_left[2] - p.fov_left[3]).to_degrees();
-                if v.is_finite() {
-                    v.clamp(MIN_FOV, MAX_FOV)
-                } else {
-                    cfg.fov
-                }
-            }
-            _ => cfg.fov,
-        };
+        let fov = self.fov_for(pose);
         let fov = if self.scope_view.is_some() {
             scope::fov(scope::zoom())
         } else {
@@ -6270,13 +6326,20 @@ fn on_hook_call() {
             viper::log!("vr arms: 5 s into the test | {}", pose::describe());
         }
     }
-    if !LIVE.load(Ordering::Acquire) {
+    let in_scene = scene::live();
+    if !in_scene && !LIVE.load(Ordering::Acquire) {
         return;
     }
     let thread = viper_rt::sys::thread_id();
     gate::wait(game_timer);
     let now_us = viper_rt::sys::now_us();
-    match FRAME.try_with(thread, |f| f.on_call(now_us, thread)) {
+    match FRAME.try_with(thread, |f| {
+        if in_scene {
+            f.on_scene(now_us)
+        } else {
+            f.on_call(now_us, thread)
+        }
+    }) {
         Some(events) => log_events(events),
         None => {
             SKIPPED.fetch_add(1, Ordering::Relaxed);
@@ -6500,6 +6563,7 @@ fn register(m: &mut Mod) {
     lead::set_seated(bool_setting(m, "seated", false));
     fingers::set_gun_poses(bool_setting(m, "gun_fingers", true));
     wheel::set_on(bool_setting(m, "wheel_3d", true));
+    scene::set_on(bool_setting(m, "scenes_3d", true));
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
     stock::set_level(f32_setting(
@@ -6571,6 +6635,7 @@ fn register(m: &mut Mod) {
         FRAME
             .with(|f| f.want_recenter = true)
             .ok_or_else(|| busy(g))?;
+        scene::restart();
         g.notify("VR: recentered")
     });
     m.action("simulate", Chord::new(Key::Numpad5).ctrl(), |g| {
@@ -6579,6 +6644,7 @@ fn register(m: &mut Mod) {
                 f.simulate = !f.simulate;
                 f.sim = [0.0; 3];
                 f.want_recenter = true;
+                scene::restart();
                 // The simulated headset movement goes with the simulated head.
                 let was_moving = f.sim_move_from_us != 0;
                 f.sim_move_from_us = 0;
@@ -8125,6 +8191,16 @@ fn forget_camera(shared: &Shared, lost: Camera) {
     }
 }
 
+/// In a cutscene, with our camera given up: the view goes on around the head (scene.rs), if that is
+/// wanted and can be.
+fn scene_live(shared: &Shared) {
+    if !scene::on() || scene::live() || shared.borrow().config.larpvr_view || !viewport::hooked() {
+        return;
+    }
+    scene::set_live(true);
+    viper::log!("vr scene: drawn around the head");
+}
+
 /// VIper's timer, on its home thread: everything but turning the camera (unless `every_call` is
 /// off), plus the rate report. Never returns an error: that would stop it for good.
 fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
@@ -8134,8 +8210,19 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     if let Some(lost) = FRAME.with(|f| f.lost.take()).flatten() {
         forget_camera(shared, lost);
     }
-    if g.cutscene_active() {
+    let in_scene = g.cutscene_active();
+    // 0.9.200 (`scenes_3d`): it is drawn around the head (scene.rs), not on the flat screen.
+    // (`None`: a hook call holds the view right now: on the next run.)
+    if scene::live() && !(in_scene && scene::on()) {
+        let (frames, shots) = scene::counts();
+        if FRAME.with(|f| f.unpublish()).is_none() {
+            return Ok(Flow::Continue);
+        }
+        viper::log!("vr scene: over: {frames} pictures from the head, in {shots} shots");
+    }
+    if in_scene {
         if shared.borrow().paused_for_cutscene {
+            scene_live(shared);
             return Ok(Flow::Continue);
         }
         let Some(lost) = FRAME.with(|f| {
@@ -8156,9 +8243,13 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         if let Some(cam) = cam {
             release(g, cam);
             viper::log!("vr: paused for cutscene");
+            if scene::on() && !viewport::hooked() {
+                viper::log!("vr scene: on the flat screen: the picture's hook is not in (it needs camera_lead and head_position)");
+            }
         }
         show_player(g, shared);
         sharp::release(g);
+        scene_live(shared);
         return Ok(Flow::Continue);
     }
     // 0.9.177: the game opened no weapon wheel with our camera on the screen (tried in the game).

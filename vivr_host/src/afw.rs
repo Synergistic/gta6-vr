@@ -339,8 +339,9 @@ impl Afw {
         let cfg = crate::config::get();
         // (0.5.25) 0.25: in a vehicle (the mod does not say "on foot"). What is near there is the cabin, that goes with the head's place:
         // the eye's own old picture is right for it, and is kept as it is.
-        let seated =
-            !crate::shm::game_state().is_some_and(|g| g.flags & crate::shm::GAME_ON_FOOT != 0);
+        // (0.5.104) Nor in a cutscene: what is near there is a face, which moves by itself.
+        let seated = !crate::shm::game_state()
+            .is_some_and(|g| g.flags & (crate::shm::GAME_ON_FOOT | crate::shm::GAME_SCENE) != 0);
         // (0.5.30) On foot with a hand moving fast: the near things from the fresh frame too (0.4: the
         // holes beside them are filled with what is next to them, mirrored; 0.43, 0.5.43: and what
         // the plugin tears of them is put back from the frame).

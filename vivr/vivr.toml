@@ -120,6 +120,9 @@ scope_zoom = 4.0
 virtual_stock = 2
 # The weapon wheel opens over the VR view (false: on a flat screen).
 wheel_3d = true
+# The game's cutscenes in 3D around you, seen from where they are filmed; you look with your head
+# (as larp-vr does it). false: on the flat screen.
+scenes_3d = true
 # Rings that show where to take the magazine, and doors and things in reach.
 guides = true
 # Doors moved with your hand.

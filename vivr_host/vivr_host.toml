@@ -5,8 +5,8 @@
 # false = does nothing (the game runs as usual, no headset).
 enabled = true
 
-# auto   = picture around your head while VR is on (Numpad0); a flat screen in front in menus,
-#          cutscenes or with VR off.
+# auto   = picture around your head while VR is on (Numpad0); a flat screen in front in menus
+#          or with VR off (cutscenes: `scenes_3d` in vivr.toml).
 # screen = always the flat screen.   vr = always around your head (tests).
 mode = auto
 

@@ -2123,7 +2123,11 @@ impl<'a> Session<'a> {
                 }
                 (false, None) => {}
             }
-            self.cuts.last_fov = fov_deg;
+            // (0.5.104) Not from a picture that was not drawn from the head: as a scene starts, its
+            // own narrow view would have the headset's left out as another camera's.
+            if pose_seq != 0 {
+                self.cuts.last_fov = fov_deg;
+            }
         } else if !(around && head_driven) {
             // The mod is not driving the view: the next VR picture sets the field of view again.
             self.cuts.last_fov = 0.0;
@@ -2232,6 +2236,12 @@ impl<'a> Session<'a> {
                                 && (o.fov_deg - frame.fov_deg).abs() < cuts::FOV_JUMP_DEG
                                 // (0.5.51) Both eyes are shown with one shape.
                                 && (o.aspect - frame.aspect).abs() < 0.001
+                                // (0.5.104) At a cut of a scene the other eye's is of the shot
+                                // before: that eye's is made from this one instead.
+                                && !(shm::scene()
+                                    && o.cam
+                                        .zip(frame.cam)
+                                        .is_some_and(|(a, b)| !crate::cam::same_shot(&a, &b)))
                         }) {
                             shared.busy_until[o.slot] = value;
                             other = Some(o);
@@ -2269,6 +2279,8 @@ impl<'a> Session<'a> {
                 && !markers
                 && !shm::game_paused()
                 && !crate::pad::weapon_wheel()
+                // (0.5.104) Nor in a scene: there is no crosshair, and a title may be there.
+                && !shm::scene()
             {
                 cfg.ui_reticle_size
             } else {

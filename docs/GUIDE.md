@@ -60,8 +60,10 @@ Spanish, following Windows.
 
 <img src="guide/calibrate.svg" alt="Calibrating: stand straight with your arms out like a T, press A and hold still for 4 seconds" width="900">
 
-During cutscenes, phone calls, shops and other scripted cameras the headset goes back to the flat
-screen by itself, and returns to VR afterwards.
+In cutscenes you are inside the scene, in 3D: you see it from where it is filmed, look around with
+your head, and every new shot starts in front of you. To see them on the flat screen instead, turn
+off **Picture** > **Scenes in 3D**. During phone calls, in shops and with other scripted cameras the
+headset goes back to the flat screen by itself, and returns to VR afterwards.
 
 ## Controls
 
@@ -269,7 +271,7 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 |------|--------------------|
 | VR on | VR on / off |
 | Recenter | Where you look becomes "ahead" (as Numpad5) |
-| Picture | Field of view, image size, delay, prediction, 3D depth (stereo) and its strength, flat screen distance and width, menu size |
+| Picture | Field of view, image size, delay, prediction, 3D depth (stereo) and its strength, flat screen distance and width, scenes in 3D, menu size |
 | HUD | The HUD panel: distance, size, height, follow your gaze, radar on the wrist, hide the crosshair, brightness |
 | Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), look back, steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up, throw by hand |
 | Game | Sharp picture (no blur, grain, vignette), hide the body, body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand, guide lights |

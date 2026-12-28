@@ -212,11 +212,13 @@ static PICTURE: &[Item] = &[
         src: H,
         kind: Kind::Choice(&[("Auto", 0.0, "auto"), ("Screen", 1.0, "pantalla"), ("VR", 2.0, "vr")]),
         def: 0.0,
-        desc: "Auto: VR when turned on, a flat screen in menus and cutscenes.",
+        desc: "Auto: VR when turned on, a flat screen in menus (and in cutscenes, without Scenes in 3D).",
     },
     num("Screen distance", "screen_distance", H, (0.5, 10.0, 0.1, 1), "m", 2.2,
-        "How far away the flat screen hangs (menus, cutscenes)."),
+        "How far away the flat screen hangs (menus)."),
     num("Screen width", "screen_width", H, (0.5, 20.0, 0.1, 1), "m", 3.2, "The width of the flat screen."),
+    flag("Scenes in 3D", "scenes_3d", M, true,
+        "You are inside the game's cutscenes and look round with your head. Off: the flat screen."),
 ];
 
 static HUD: &[Item] = &[
@@ -1152,6 +1154,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "scope" => b(crate::scope::on()),
         "scope_zoom" => crate::scope::zoom(),
         "wheel_3d" => b(crate::wheel::on()),
+        "scenes_3d" => b(crate::scene::on()),
         "look_back" => b(crate::lookback::on()),
         "virtual_stock" => crate::stock::level() as f32,
         "body_food" => b(crate::food::on()),
@@ -1228,6 +1231,8 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         crate::scope::set_on(on);
     } else if item.key == "wheel_3d" {
         crate::wheel::set_on(on);
+    } else if item.key == "scenes_3d" {
+        crate::scene::set_on(on);
     } else if item.key == "look_back" {
         crate::lookback::set_on(on);
     } else if item.key == "virtual_stock" {
@@ -1430,6 +1435,7 @@ impl Menu {
                 Kind::Act(Act::Calibrate) => self.calibrate(g),
                 Kind::Act(Act::Recenter) => {
                     let done = FRAME.with(|f| f.want_recenter = true).is_some();
+                    crate::scene::restart();
                     let _ = g.notify(if done {
                         "VR: recentered"
                     } else {

@@ -33,7 +33,7 @@ Cómo activar la VR, ajustarla y jugar con el mod. Para instalarlo, mira el
 
 <img src="guide/es/calibrate.svg" alt="Calibrar: de pie con los brazos en cruz, pulsa A y quédate quieto 4 segundos" width="900">
 
-En las escenas, llamadas y tiendas se vuelve solo a la pantalla plana, y después regresa la VR.
+En las escenas estás dentro, en 3D: las ves desde donde se graban, miras alrededor con la cabeza y cada plano nuevo empieza delante de ti. Si las prefieres en la pantalla plana, apaga **Picture** > **Scenes in 3D**. En las llamadas y tiendas se vuelve solo a la pantalla plana, y después regresa la VR.
 
 ## Los mandos a pie
 

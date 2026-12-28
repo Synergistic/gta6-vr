@@ -9,7 +9,7 @@ use std::time::SystemTime;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     /// The game's picture around the head while the mod turns the game camera with the head, a
-    /// flat screen in front otherwise (menus, cutscenes, VR off in the game).
+    /// flat screen in front otherwise (menus, VR off in the game).
     Auto,
     /// Always the flat screen.
     Screen,

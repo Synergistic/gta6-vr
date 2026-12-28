@@ -111,6 +111,8 @@ pub(crate) const GAME_WHEEL: u32 = 1 << 29;
 /// (0.5.63, vivr 0.9.192, car.rs) The player drives a car and the left controller is where the
 /// steering wheel is: its grip closed there takes the wheel (wheel.rs), not the gun.
 pub(crate) const GAME_AT_WHEEL: u32 = 1 << 30;
+/// (0.5.104, vivr 0.9.200, scene.rs) One of the game's cutscenes is drawn around the head.
+pub(crate) const GAME_SCENE: u32 = 1 << 31;
 // VRG1 flags, bits 16 to 23 (mod 0.9.174): the gun just fired (rumble.rs, `Guns`).
 
 static POSE: AtomicUsize = AtomicUsize::new(0);
@@ -459,6 +461,11 @@ pub(crate) fn game_frame() -> Option<GameFrame> {
         }
     }
     None
+}
+
+/// One of the game's cutscenes is around the head now.
+pub(crate) fn scene() -> bool {
+    game_state().is_some_and(|g| g.flags & GAME_SCENE != 0)
 }
 
 /// The mod's block, if it has written a consistent state.
