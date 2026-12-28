@@ -562,6 +562,16 @@ struct Shown {
     scope: Option<crate::marks::Mark>,
 }
 
+/// (0.5.110) The game's picture that `between_pictures` can show at another moment.
+#[derive(Clone, Copy)]
+struct Movable {
+    serial: u64,
+    stamp: u32,
+    /// The head it was drawn with, and the one of the picture before.
+    pose: Pose,
+    old: Pose,
+}
+
 #[derive(Default)]
 struct Stats {
     /// `capture::FRAME_TAGGED` at the last report.
@@ -647,6 +657,9 @@ struct Session<'a> {
     ipd: f32,
     shown: Option<Shown>,
     last_serial: u64,
+    /// (0.5.110) `between_pictures`: the moment to show, and the picture that can be moved.
+    tween_clock: crate::between::Clock,
+    tween_of: Option<Movable>,
     history: Vec<(u32, Pose)>,
     head: Option<Pose>,
     /// The vertical field of view asked of the game (degrees).
@@ -867,6 +880,8 @@ impl<'a> Session<'a> {
             ipd: 0.0,
             shown: None,
             last_serial: 0,
+            tween_clock: Default::default(),
+            tween_of: None,
             history: vec![(0, Pose::IDENTITY); HISTORY],
             head: None,
             game_fov_deg: 0.0,
@@ -2011,7 +2026,8 @@ impl<'a> Session<'a> {
 
     /// Draws the newest game picture into the headset swapchain (or, in stereo, a picture for
     /// each eye into the two eye swapchains), when there is a new one.
-    unsafe fn take_picture(&mut self, cfg: &Config) -> Result<(), String> {
+    /// `time`: when the headset shows what is drawn now (ns).
+    unsafe fn take_picture(&mut self, cfg: &Config, time: i64) -> Result<(), String> {
         let (width, height, has_depth, ui_size, serial, fov_deg, head_driven, pose_seq) = {
             let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
             match &shared.latest {
@@ -2025,7 +2041,10 @@ impl<'a> Session<'a> {
                     f.head_driven,
                     f.pose_seq,
                 ),
-                _ => return Ok(()),
+                _ => {
+                    drop(shared);
+                    return self.move_picture(cfg, time);
+                }
             }
         };
         let around = match cfg.mode {
@@ -2241,6 +2260,25 @@ impl<'a> Session<'a> {
         let ui_drawn = ui_index.is_some() && taken.as_ref().is_some_and(|(f, _, _)| f.ui.is_some());
         // (0.5.12) Pure alternate eyes: which pictures went to which eye, for their poses.
         let mut pure_pair: Option<(usize, u32)> = None;
+        // (0.5.110) The moment to show it at, when both frames' heads are known.
+        self.tween_of = None;
+        let tweening = taken.as_ref().and_then(|(frame, _, _)| {
+            let on = cfg.between_pictures != crate::between::Way::Off
+                && cfg.own_other_eye
+                && stereo
+                && frame.head_driven
+                && !shm::game_paused();
+            let old = other.as_ref().filter(|_| on)?;
+            let (pose, old) = (self.pose_of(frame.pose_seq)?, self.pose_of(old.pose_seq)?);
+            self.tween_clock.came(time);
+            let part = self.tween_clock.part(cfg.between_pictures, time);
+            let tween = crate::render::Tweening {
+                turn: crate::between::turn_of(pose, old),
+                part: part.unwrap_or(0.0),
+            };
+            Some((tween, pose, old))
+        });
+        let mut part = 0.0;
         let drawn = match &taken {
             // (A frame that came without its depth in between is drawn the same for both eyes.)
             Some((frame, fence, value)) if stereo => {
@@ -2267,6 +2305,7 @@ impl<'a> Session<'a> {
                     frame,
                     other.as_ref(),
                     &how,
+                    tweening.map(|t| t.0),
                     ui_index,
                     fence,
                     *value,
@@ -2275,6 +2314,18 @@ impl<'a> Session<'a> {
                     // (0.5.19) PureDark made the other eye from this frame: both eyes have its pose.
                     pure_pair = None;
                     self.stats.puredark += 1;
+                }
+                if let Some((tween, pose, old)) = tweening.filter(|_| r.is_ok()) {
+                    if self.renderer.tweened() {
+                        part = tween.part;
+                        self.tween_clock.showed(part);
+                    }
+                    self.tween_of = Some(Movable {
+                        serial: frame.serial,
+                        stamp: frame.stamp,
+                        pose,
+                        old,
+                    });
                 }
                 r
             }
@@ -2345,6 +2396,11 @@ impl<'a> Session<'a> {
                 );
             }
         }
+        // (A moved picture: from where the head was at that moment.)
+        let pose = match self.tween_of {
+            Some(m) if part != 0.0 => Some(crate::between::moved(m.pose, m.old, part)),
+            _ => pose,
+        };
         self.shown = Some(Shown {
             pose,
             fov_deg: frame.fov_deg,
@@ -2374,6 +2430,96 @@ impl<'a> Session<'a> {
                     }
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// (0.5.110) No new picture of the game: the last one at the moment this headset frame is shown
+    /// (`between_pictures`).
+    unsafe fn move_picture(&mut self, cfg: &Config, time: i64) -> Result<(), String> {
+        let Some(m) = self.tween_of else {
+            return Ok(());
+        };
+        let way = cfg.between_pictures;
+        let Some(part) = self.tween_clock.wants(way, time, cfg.between_most) else {
+            return Ok(());
+        };
+        let still = cfg.own_other_eye
+            && !shm::game_paused()
+            && self.shown.is_some_and(|s| s.stereo)
+            && self.renderer.can_tween(m.stamp)
+            && self.renderer.ready();
+        let Some(eyes) = self.eyes.as_ref().filter(|_| still) else {
+            return Ok(());
+        };
+        let handles = [eyes[0].handle, eyes[1].handle];
+        // The game's textures are held until this read of them is done, as in `take_picture`. (If a
+        // newer picture came just now, this one is the other eye's.)
+        let hold = |s: &mut capture::Shared, value: u64| -> Option<(Frame, ID3D12Fence)> {
+            let same = |f: &&Frame| s.epoch == self.epoch && f.serial == m.serial;
+            let newest = s.latest.as_ref().filter(same);
+            let frame = newest.or(s.other.as_ref().filter(same))?.clone();
+            let fence = s.copy_fence.clone()?;
+            s.busy_until[frame.slot] = value;
+            if let Some(o) = &s.other {
+                s.busy_until[o.slot] = value;
+            }
+            Some((frame, fence))
+        };
+        let api = &self.rt.api;
+        let mut indices = [0usize; 2];
+        for (i, handle) in handles.iter().enumerate() {
+            let mut index = 0u32;
+            check(
+                "xrAcquireSwapchainImage",
+                (api.acquire_swapchain_image)(*handle, std::ptr::null(), &mut index),
+            )?;
+            let wait = xr::SwapchainImageWaitInfo {
+                ty: xr::StructureType::SWAPCHAIN_IMAGE_WAIT_INFO,
+                next: std::ptr::null(),
+                timeout: xr::Duration::from_nanos(2_000_000_000),
+            };
+            if check(
+                "xrWaitSwapchainImage",
+                (api.wait_swapchain_image)(*handle, &wait),
+            )? == xr::Result::TIMEOUT_EXPIRED
+            {
+                return Err(
+                    "xrWaitSwapchainImage: the runtime did not hand over an image in 2 s".into(),
+                );
+            }
+            indices[i] = index as usize;
+        }
+        let held = {
+            let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            shared.next_read += 1;
+            let value = shared.next_read;
+            hold(&mut shared, value).map(|(frame, fence)| (frame, fence, value))
+        };
+        let drawn = match &held {
+            Some((frame, fence, value)) => {
+                let how = self.stereo_of(cfg, frame);
+                self.renderer
+                    .draw_moved(indices, frame, &how, part, fence, *value)
+            }
+            None => Ok(()),
+        };
+        for handle in &handles {
+            check(
+                "xrReleaseSwapchainImage",
+                (api.release_swapchain_image)(*handle, std::ptr::null()),
+            )?;
+        }
+        drawn?;
+        if held.is_some() {
+            self.tween_clock.showed(part);
+            if let Some(s) = self.shown.as_mut() {
+                s.pose = Some(crate::between::moved(m.pose, m.old, part));
+            }
+        } else if let Some(eyes) = self.eyes.as_mut() {
+            // Neither (the game made its pictures anew): these images hold nothing to show.
+            eyes[0].released = false;
+            eyes[1].released = false;
         }
         Ok(())
     }
@@ -2482,7 +2628,7 @@ impl<'a> Session<'a> {
         crate::view::publish(around);
         self.marks.look();
         if render {
-            self.take_picture(&cfg)?;
+            self.take_picture(&cfg, time.as_nanos())?;
         }
 
         // (0.5.42) The rings for the picture shown now.
@@ -2995,6 +3141,13 @@ impl<'a> Session<'a> {
                     crate::afw::MADE.load(Ordering::Relaxed),
                     crate::afw::REUSED.load(Ordering::Relaxed),
                     crate::afw::REFUSED.load(Ordering::Relaxed)
+                );
+            }
+            if cfg.between_pictures != crate::between::Way::Off {
+                log!(
+                    "stats: between_pictures: {:.1} moved pictures/s ({:?})",
+                    crate::between::MOVED.swap(0, Ordering::Relaxed) as f32 / secs,
+                    cfg.between_pictures
                 );
             }
             if let Some((composites, left_out)) = larpui::counters() {
