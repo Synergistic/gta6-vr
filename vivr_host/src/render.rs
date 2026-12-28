@@ -1462,6 +1462,14 @@ impl Renderer {
         stamp != 0 && self.tween.has(stamp) && self.completed() >= self.afw_busy
     }
 
+    /// A read of the game's textures that was announced as `value` is not going to be.
+    pub(crate) fn let_go(&mut self, value: u64) {
+        // SAFETY: a plain call on a live queue and fence.
+        if unsafe { self.queue.Signal(&self.read_fence, value) }.is_ok() {
+            self.last_signalled = value;
+        }
+    }
+
     /// (0.5.110) The picture of the last stereo draw (`frame`) at the moment `part`, into the images
     /// `indices` (left, right). The read fence is signalled with `value` in every case.
     pub(crate) unsafe fn draw_moved(
@@ -1478,6 +1486,9 @@ impl Renderer {
         let recorded = recorded.and_then(|()| self.list.Close());
         let result = self.submit(recorded, frame, copy_fence, value);
         self.afw_busy = value;
+        if let Some(before) = self.tween.before() {
+            self.keep.push((value, before));
+        }
         self.tweened = result.is_ok();
         result
     }
@@ -1648,6 +1659,7 @@ impl Drop for Renderer {
                 std::mem::forget(t);
             }
             std::mem::forget(std::mem::take(&mut self.own));
+            std::mem::forget(std::mem::take(&mut self.tween));
             std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
         }
         // SAFETY: the event is ours and no longer waited on.

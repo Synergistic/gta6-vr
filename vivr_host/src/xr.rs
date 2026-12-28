@@ -2261,7 +2261,7 @@ impl<'a> Session<'a> {
         // (0.5.12) Pure alternate eyes: which pictures went to which eye, for their poses.
         let mut pure_pair: Option<(usize, u32)> = None;
         // (0.5.110) The moment to show it at, when both frames' heads are known.
-        self.tween_of = None;
+        let before = self.tween_of.take().map(|m| m.stamp);
         let tweening = taken.as_ref().and_then(|(frame, _, _)| {
             let on = cfg.between_pictures != crate::between::Way::Off
                 && cfg.own_other_eye
@@ -2270,7 +2270,10 @@ impl<'a> Session<'a> {
                 && !shm::game_paused();
             let old = other.as_ref().filter(|_| on)?;
             let (pose, old) = (self.pose_of(frame.pose_seq)?, self.pose_of(old.pose_seq)?);
-            self.tween_clock.came(time);
+            // (The same frame of the game presented twice is not a new moment.)
+            if frame.stamp == 0 || before != Some(frame.stamp) {
+                self.tween_clock.came(time, crate::pace::period_ns());
+            }
             let part = self.tween_clock.part(cfg.between_pictures, time);
             let tween = crate::render::Tweening {
                 turn: crate::between::turn_of(pose, old),
@@ -2453,19 +2456,61 @@ impl<'a> Session<'a> {
             return Ok(());
         };
         let handles = [eyes[0].handle, eyes[1].handle];
-        // The game's textures are held until this read of them is done, as in `take_picture`. (If a
-        // newer picture came just now, this one is the other eye's.)
-        let hold = |s: &mut capture::Shared, value: u64| -> Option<(Frame, ID3D12Fence)> {
-            let same = |f: &&Frame| s.epoch == self.epoch && f.serial == m.serial;
-            let newest = s.latest.as_ref().filter(same);
-            let frame = newest.or(s.other.as_ref().filter(same))?.clone();
-            let fence = s.copy_fence.clone()?;
-            s.busy_until[frame.slot] = value;
-            if let Some(o) = &s.other {
-                s.busy_until[o.slot] = value;
+        // The game's textures are held until this read of them is done, as in `take_picture`. Before
+        // anything else: what is shown stays as it is if they are not there any more (a newer
+        // picture came just now, or was left out).
+        let held = {
+            let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            let frame = shared
+                .latest
+                .clone()
+                .filter(|f| shared.epoch == self.epoch && f.serial == m.serial);
+            match (
+                frame,
+                shared.other.as_ref().map(|o| o.slot),
+                shared.copy_fence.clone(),
+            ) {
+                (Some(frame), Some(before), Some(fence)) => {
+                    shared.next_read += 1;
+                    let value = shared.next_read;
+                    shared.busy_until[frame.slot] = value;
+                    shared.busy_until[before] = value;
+                    Some((frame, fence, value))
+                }
+                _ => None,
             }
-            Some((frame, fence))
         };
+        let Some((frame, fence, value)) = held else {
+            self.tween_of = None;
+            return Ok(());
+        };
+        let taken = self.take_images(handles);
+        if taken.is_err() {
+            // (Nothing will read them, and the present side waits for this.)
+            self.renderer.let_go(value);
+        }
+        let indices = taken?;
+        let how = self.stereo_of(cfg, &frame);
+        let drawn = self
+            .renderer
+            .draw_moved(indices, &frame, &how, part, &fence, value);
+        let api = &self.rt.api;
+        for handle in &handles {
+            check(
+                "xrReleaseSwapchainImage",
+                (api.release_swapchain_image)(*handle, std::ptr::null()),
+            )?;
+        }
+        drawn?;
+        self.tween_clock.showed(part);
+        if let Some(s) = self.shown.as_mut() {
+            s.pose = Some(crate::between::moved(m.pose, m.old, part));
+        }
+        Ok(())
+    }
+
+    /// The next image of each eye's swapchain, ready to be drawn into.
+    unsafe fn take_images(&self, handles: [xr::Swapchain; 2]) -> Result<[usize; 2], String> {
         let api = &self.rt.api;
         let mut indices = [0usize; 2];
         for (i, handle) in handles.iter().enumerate() {
@@ -2490,38 +2535,7 @@ impl<'a> Session<'a> {
             }
             indices[i] = index as usize;
         }
-        let held = {
-            let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-            shared.next_read += 1;
-            let value = shared.next_read;
-            hold(&mut shared, value).map(|(frame, fence)| (frame, fence, value))
-        };
-        let drawn = match &held {
-            Some((frame, fence, value)) => {
-                let how = self.stereo_of(cfg, frame);
-                self.renderer
-                    .draw_moved(indices, frame, &how, part, fence, *value)
-            }
-            None => Ok(()),
-        };
-        for handle in &handles {
-            check(
-                "xrReleaseSwapchainImage",
-                (api.release_swapchain_image)(*handle, std::ptr::null()),
-            )?;
-        }
-        drawn?;
-        if held.is_some() {
-            self.tween_clock.showed(part);
-            if let Some(s) = self.shown.as_mut() {
-                s.pose = Some(crate::between::moved(m.pose, m.old, part));
-            }
-        } else if let Some(eyes) = self.eyes.as_mut() {
-            // Neither (the game made its pictures anew): these images hold nothing to show.
-            eyes[0].released = false;
-            eyes[1].released = false;
-        }
-        Ok(())
+        Ok(indices)
     }
 
     unsafe fn frame(&mut self) -> Result<(), String> {

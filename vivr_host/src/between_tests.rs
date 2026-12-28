@@ -16,12 +16,12 @@ fn the_clock_shows_each_moment_once() {
     let mut clock = Clock::default();
     assert_eq!(clock.part(Way::Ahead, 0), None);
     for i in 0..40 {
-        clock.came(i * 25 * MS);
+        clock.came(i * 25 * MS, 10_000_000);
     }
     let last = 39 * 25 * MS;
     let near = |a: Option<f32>, b: f32| (a.unwrap() - b).abs() < 1e-3;
     assert!(near(clock.part(Way::Ahead, last), 0.0));
-    assert!(near(clock.part(Way::Between, last), 0.5));
+    assert!(near(clock.part(Way::Between, last), 0.6));
     assert!(near(clock.wants(Way::Ahead, last + 10 * MS, 2), -0.4));
     clock.showed(-0.4);
     // (The same moment again is not worth it; after a second one there are no more.)
@@ -33,7 +33,7 @@ fn the_clock_shows_each_moment_once() {
     assert!(near(clock.part(Way::Ahead, last + 900 * MS), -1.0));
     assert!(near(clock.part(Way::Between, last + 900 * MS), 0.0));
     // The stop is not taken for the pace.
-    clock.came(last + 900 * MS);
+    clock.came(last + 900 * MS, 10_000_000);
     assert!(near(clock.part(Way::Ahead, last + 910 * MS), -0.4));
     assert_eq!(clock.part(Way::Off, last + 910 * MS), None);
 }
@@ -86,12 +86,14 @@ fn a_moved_picture_shows_what_is_there_then() {
         c
     };
     // Boards: how far, half as wide, half as high, and where the middle is at a moment.
-    let boards: [(f64, f64, f64, [f64; 2], [f64; 2]); 2] = [
+    type Board = (f64, f64, f64, [f64; 2], [f64; 2]);
+    let boards: [Board; 3] = [
         (0.42, 0.10, 0.12, [0.0, 1.66], [0.05, 0.02]),
         (2.50, 0.30, 0.90, [0.7, 1.40], [-0.06, 0.0]),
+        (0.50, 0.08, 0.15, [-0.38, 1.70], [0.0, 0.0]),
     ];
     let tan = (99f64.to_radians() * 0.5).tan();
-    // What is seen at a place of the picture (0 to 1): the point, and which board's (2: the wall's).
+    // What is seen at a place of the picture (0 to 1): the point, and which board's (3: the wall's).
     let hit = |t: f64, c: &Cam, at: [f64; 2]| -> ([f64; 3], usize) {
         let (a, o) = axes(c);
         let (u, v) = ((at[0] * 2.0 - 1.0) * tan * SHAPE, (1.0 - at[1] * 2.0) * tan);
@@ -108,7 +110,7 @@ fn a_moved_picture_shows_what_is_there_then() {
                 return (p, i);
             }
         }
-        (on(6.0), 2)
+        (on(6.0), 3)
     };
     let paint = |t: f64, (p, of): ([f64; 3], usize)| -> [f64; 3] {
         let wave = |a: f64| 0.5 + 0.25 * a.sin();
@@ -116,7 +118,7 @@ fn a_moved_picture_shows_what_is_there_then() {
             Some((far, _, _, from, by)) => {
                 let fine = 50.0 / far;
                 [
-                    0.9 - 0.4 * of as f64,
+                    0.9 - 0.3 * of as f64,
                     wave((p[0] - from[0] - by[0] * t) * fine),
                     wave((p[2] - from[1] - by[1] * t) * fine),
                 ]
@@ -256,9 +258,33 @@ fn a_moved_picture_shows_what_is_there_then() {
                         .count()
                 };
                 let (ours, held) = (wrong(&out), wrong(&held));
-                eprintln!(
-                    "part {part}, eye {eye}: {ours} of {} wrong, held {held}",
-                    W * H
+                // Round the board that stands still: nothing there is uncovered but by the head.
+                let mut round = 0;
+                let c = eye_at(t, 1.0, eye);
+                for y in 3..H - 3 {
+                    for x in 3..W - 3 {
+                        let i = (y * W + x) * 4;
+                        if (0..3).all(|n| out[i + n].abs_diff(truth[i + n]) <= 40) {
+                            continue;
+                        }
+                        let of = |x, y| hit(t, &c, centre(x, y, W, H, [0.0; 2])).1;
+                        let sides = [of(x - 3, y), of(x + 3, y), of(x, y - 3), of(x, y + 3)];
+                        let only = sides.iter().all(|s| [2, 3].contains(s));
+                        round += usize::from(only && sides.contains(&2));
+                    }
+                }
+                // (Not `eprintln`: seen in a run that passes too.)
+                let _ = std::io::Write::write_all(
+                    &mut std::io::stderr(),
+                    format!(
+                        "part {part}, eye {eye}: {ours} of {} wrong, held {held}; {round} round the still board\n",
+                        W * H
+                    )
+                    .as_bytes(),
+                );
+                assert!(
+                    round < 60,
+                    "part {part}, eye {eye}: {round} round the still board"
                 );
                 if part == 0.0 {
                     assert!(ours * 100 < W * H, "{ours} wrong with nothing moved");

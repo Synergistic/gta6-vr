@@ -118,7 +118,7 @@ own_other_eye = false
 # (nothing later, but it guesses: marks behind what moves fast). Takes some of the card's time. Turn
 # off the runtime's own (Virtual Desktop: Synchronous Spacewarp).
 between_pictures = "off"
-# At most this many for each of the game's (1 to 3).
+# At most this many for each of the game's (1 to 3; 3 suits a headset at 120 Hz).
 between_most = 2
 # With both: PureDark's AFW add-on makes the other eye of every frame, for smoother movement. Needs
 # PDAFWPlugin.dll beside this file (not included: it is not ours).

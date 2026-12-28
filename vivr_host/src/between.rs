@@ -7,7 +7,7 @@
 //! eye is made with (`othereye.rs`; so `own_other_eye` must be on).
 //!
 //! Two ways. `between`: from the picture before to the last one. What a moving thing uncovers was
-//! seen in the one before, but everything is shown half a game frame later. `ahead`: from the last
+//! seen in the one before, but everything is shown half a game frame later, or a little more. `ahead`: from the last
 //! one on, as if things kept moving the same way. Nothing is shown later, but what is uncovered was
 //! not always seen, and a hand that stops goes a little too far first.
 //!
@@ -63,6 +63,8 @@ pub(crate) struct Clock {
     /// When the last picture of the game came, and the usual time between two (ns).
     came: Option<i64>,
     every: f64,
+    /// (`between`) How long before it the first moment shown is, in game frames.
+    first: f32,
     /// The moment shown last, and how many pictures were made since it came.
     shown: f32,
     made: u32,
@@ -71,11 +73,12 @@ pub(crate) struct Clock {
 /// Times between two pictures that are a pace, and not a stop (ns).
 const PACE: std::ops::RangeInclusive<i64> = 8_000_000..=80_000_000;
 /// Less than this from the moment shown is not worth another picture.
-const LEAST: f32 = 0.12;
+const LEAST: f32 = 0.08;
 
 impl Clock {
     /// A picture of the game came, for the headset frame shown at `now` (ns).
-    pub(crate) fn came(&mut self, now: i64) {
+    /// `period`: the headset's, between two of its frames (ns).
+    pub(crate) fn came(&mut self, now: i64, period: u64) {
         let gap = self.came.map(|c| now - c).filter(|g| PACE.contains(g));
         if let Some(gap) = gap {
             let gap = gap as f64;
@@ -85,6 +88,13 @@ impl Clock {
                 gap
             };
         }
+        // The last headset frame before the next picture comes shows this one as it is: then every
+        // step is as long as the others.
+        self.first = if self.every > 0.0 {
+            (1.0 - (period as f64 / self.every) as f32).clamp(0.5, 0.8)
+        } else {
+            0.5
+        };
         self.came = Some(now);
         self.shown = 0.0;
         self.made = 0;
@@ -100,7 +110,7 @@ impl Clock {
         let gone = (since as f64 / self.every) as f32;
         match way {
             Way::Off => None,
-            Way::Between => Some((0.5 - gone).max(0.0)),
+            Way::Between => Some((self.first - gone).max(0.0)),
             Way::Ahead => Some((-gone).max(-1.0)),
         }
     }
@@ -161,6 +171,8 @@ const SHOW: u32 = 8;
 const READ: usize = 13;
 const WRITTEN: usize = 5;
 const TABLE: usize = READ + WRITTEN;
+/// The newest picture's place in it (t9).
+const COLOR: usize = 9;
 const PASSES: [PCSTR; 4] = [
     s!("field_cs"),
     s!("clear_cs"),
@@ -198,6 +210,9 @@ struct Textures {
 /// The game's picture that can be moved.
 struct Ready {
     stamp: u32,
+    /// The eye the game drew it for.
+    drawn: usize,
+    format: DXGI_FORMAT,
     consts: [Constants; 2],
     /// The game's textures its passes read, in the pixel shaders' state between lists.
     game: [ID3D12Resource; 2],
@@ -226,6 +241,11 @@ impl Tween {
     /// Nothing to move until the next `prepare`.
     pub(crate) fn stale(&mut self) {
         self.ready = None;
+    }
+
+    /// The picture before the one that can be moved.
+    pub(crate) fn before(&self) -> Option<ID3D12Resource> {
+        self.ready.as_ref().map(|r| r.game[1].clone())
     }
 
     /// The frame that can be moved.
@@ -301,8 +321,15 @@ impl Tween {
         if self.dead {
             return false;
         }
-        if frame.stamp != 0 && self.has(frame.stamp) {
-            return true;
+        if let (Some(ready), Some(shaders)) = (self.ready.as_mut(), self.shaders.as_ref()) {
+            if frame.stamp != 0 && ready.stamp == frame.stamp {
+                // (The same frame of the game, presented again: in another texture.)
+                if ready.game[0] != frame.tex {
+                    shaders.color(device, ready.drawn, &frame.tex, ready.format);
+                    ready.game[0] = frame.tex.clone();
+                }
+                return true;
+            }
         }
         self.ready = None;
         match self.made(device) {
@@ -431,6 +458,8 @@ impl Tween {
         self.far_of = Some(frame.stamp);
         self.ready = Some(Ready {
             stamp: frame.stamp,
+            drawn: of.drawn,
+            format: of.format,
             consts,
             game: [frame.tex.clone(), other.tex.clone()],
         });
@@ -538,6 +567,21 @@ impl Shaders {
             };
             device.CreateUnorderedAccessView(*tex, None, Some(&view), at(READ + i));
         }
+    }
+
+    /// Another texture for one eye's newest picture.
+    unsafe fn color(
+        &self,
+        device: &ID3D12Device,
+        eye: usize,
+        tex: &ID3D12Resource,
+        format: DXGI_FORMAT,
+    ) {
+        let at = D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: self.heap.GetCPUDescriptorHandleForHeapStart().ptr
+                + (eye * TABLE + COLOR) * self.increment,
+        };
+        device.CreateShaderResourceView(tex, Some(&render::srv_desc(format)), at);
     }
 
     unsafe fn begin(&self, list: &ID3D12GraphicsCommandList) {

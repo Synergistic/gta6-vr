@@ -125,7 +125,7 @@ void field_cs(uint3 id : SV_DispatchThreadID) {
         float3 own = moved_from(p);
         [branch] if (z < 0) {
             // A colour mixed with the near thing's beside it. If the two go together that says
-            // nothing; if not, it is not used.
+            // nothing; if not, it is not used. (`way` has no eye's shift in it.)
             z = guide.Load(int3(p, 0));
             own = float3(way.Load(int3(p, 0)), z);
             float close = z;
@@ -137,7 +137,6 @@ void field_cs(uint3 id : SV_DispatchThreadID) {
                 float there = guide.Load(int3(q, 0));
                 if (there > close) { close = there; its = way.Load(int3(q, 0)); }
             }
-            its.x += shift * (close - z);
             if (any(abs(its - own.xy) > 1)) z = -1;
         }
         // `way` is the made eye's: the shift goes back in as far as the thing is now, and out as far
@@ -234,6 +233,22 @@ float3 now_px(int2 p) { return color.Load(int3(p.x + int(bar), p.y, 0)).rgb; }
 
 bool alike(float a, float b) { return a >= 0 && abs(a - b) <= 0.06 * max(a, b) + 2e-5; }
 
+// What is kept at a place of its picture: one surface's colour, not a mix with where nothing was.
+float4 kept_at(float2 p) {
+    float2 at = (p + 0.5) * 0.5 - 0.5;
+    int2 base = int2(floor(at)), last = cells() - 1;
+    float2 f = at - float2(base);
+    float own = kept.Load(int3(clamp(int2(round(at)), int2(0, 0), last), 0)).a;
+    float4 sum = 0;
+    [unroll] for (int i = 0; i < 4; i++) {
+        int2 o = int2(i & 1, i >> 1);
+        float4 v = kept.Load(int3(clamp(base + o, int2(0, 0), last), 0));
+        float2 k = lerp(1 - f, f, float2(o));
+        if (v.a >= 0 && abs(v.a - own) <= 0.1 * own + 1e-5) sum += float4(v.rgb, 1) * k.x * k.y;
+    }
+    return own < 0 || sum.a <= 0 ? float4(0, 0, 0, -1) : float4(sum.rgb / sum.a, own);
+}
+
 float4 show(float3 c, float3 mark) { return float4((flags & 8) ? lerp(c, mark, 0.7) : c, 1); }
 
 [numthreads(8, 8, 1)]
@@ -318,9 +333,9 @@ void compose_cs(uint3 id : SV_DispatchThreadID) {
             q += float3(kept_right.w, kept_up.w, kept_back.w) * (guess / near_plane);
             float2 o = seen(q, -1e6);
             if (!in_picture(o)) break;
-            float4 was = kept.Load(int3(clamp(int2((o + 0.5) * 0.5), int2(0, 0), cells() - 1), 0));
+            float4 was = kept_at(o);
             if (was.a < 0 || was.a > z * 1.15 + 2e-5) break;
-            got = float4(kept.SampleLevel(edge, (o + 0.5) * 0.5 / float2(cells()), 0).rgb, was.a);
+            got = was;
             if (abs(was.a - guess) <= 0.02 * guess + 1e-6) break;
             guess = was.a;
         }
