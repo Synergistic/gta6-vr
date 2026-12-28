@@ -6,7 +6,8 @@
 //! once, when the game starts (VI-Ultrawide, built into VODKA since 0.4.13). That file may have the player's own
 //! options for playing on the monitor, so it is put aside for the start and back as soon as the engine's log
 //! says that it has been read, or when the game has closed. If the launcher or the PC stops in between, the
-//! next run of the launcher puts it back: ours is known by its first line.
+//! next run of the launcher puts it back: ours is known by its first line. If the game restarts itself later on,
+//! the new one reads the player's own file again.
 
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ pub const ENTORNO: &[(&str, &str)] = &[
 pub const SIN: &str = "LARP_RESOLUTION";
 
 const MARCA: &str =
-    "// GTA6-VR: for one VR session. Your own file is beside this one, and comes back.";
+    "// GTA6-VR: for one VR session; changes made here are lost. Your own file is beside this one and comes back.";
 
 fn archivo(motor: &Path) -> PathBuf {
     motor.join("ultrawide").join("uw-options.ini")
@@ -59,17 +60,23 @@ pub fn preparar(motor: &Path) -> io::Result<()> {
     if let Some(carpeta) = archivo.parent() {
         std::fs::create_dir_all(carpeta)?;
     }
+    // Written whole under another name first: a power cut never leaves half a file where the engine looks, which
+    // would later be taken for the player's.
+    let nuevo = archivo.with_extension("ini.gta6vr");
+    let mut f = std::fs::File::create(&nuevo)?;
+    f.write_all(texto(TAMANO).as_bytes())?;
+    f.sync_all()?;
+    drop(f);
     match std::fs::rename(&archivo, &apartado) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            let _ = std::fs::remove_file(&nuevo);
+            return Err(e);
+        }
         _ => {}
     }
-    let r = std::fs::File::create(&archivo).and_then(|mut f| {
-        f.write_all(texto(TAMANO).as_bytes())?;
-        f.sync_all()
-    });
+    let r = std::fs::rename(&nuevo, &archivo);
     if r.is_err() {
-        // (Half written it may not have our first line: nothing of anybody else's is there now.)
-        let _ = std::fs::remove_file(&archivo);
+        let _ = std::fs::remove_file(&nuevo);
         let _ = reponer(motor);
     }
     r
@@ -85,7 +92,10 @@ pub fn reponer(motor: &Path) -> io::Result<()> {
             return std::fs::rename(&apartado, &archivo);
         }
         // Somebody wrote a new one meanwhile: that is the one to keep, and the old one stays under another name.
-        return std::fs::rename(&apartado, apartado.with_extension("anterior"));
+        let libre = (1..)
+            .map(|n| apartado.with_extension(format!("anterior{n}")))
+            .find(|p| !p.exists());
+        return libre.map_or(Ok(()), |p| std::fs::rename(&apartado, p));
     }
     if nuestro {
         return std::fs::remove_file(&archivo);
@@ -187,11 +197,18 @@ mod tests {
     #[test]
     fn uno_escrito_durante_la_partida_se_respeta() {
         let motor = montar("nuevo", Some(SUYO));
-        preparar(&motor).unwrap();
-        std::fs::write(archivo(&motor), "auto_res = false\n").unwrap();
-        reponer(&motor).unwrap();
-        assert_eq!(lee(&motor).as_deref(), Some("auto_res = false\n"));
-        assert!(!pendiente(&motor));
+        for n in 1..=2 {
+            // (Twice: what was put aside the first time is not written over.)
+            preparar(&motor).unwrap();
+            std::fs::write(archivo(&motor), "auto_res = false\n").unwrap();
+            reponer(&motor).unwrap();
+            assert_eq!(lee(&motor).as_deref(), Some("auto_res = false\n"));
+            assert!(!pendiente(&motor));
+            assert_eq!(
+                std::fs::read_dir(motor.join("ultrawide")).unwrap().count(),
+                1 + n
+            );
+        }
         std::fs::remove_dir_all(&motor).unwrap();
     }
 

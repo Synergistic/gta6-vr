@@ -11,7 +11,7 @@ Players copy the three DLLs into `<larp>\bin\mods\`: larp loads the host, and th
 Long-term goal: something like VRIK for Skyrim (full body, arm IK, hand aiming, holsters).
 
 The launcher in `launcher/` (`GTA6-VR.exe`, Slint; Spanish or English by Windows language; it only sets
-environment variables, writes the 3D keys of the two `.toml` files, and turns DLSS 5 off in VODKA's `settings.ini` while the game starts, `dlss5.rs`) and three Rust crates, each its own workspace (build them separately, from their own folder):
+environment variables, writes the 3D keys of the two `.toml` files, turns DLSS 5 off in VODKA's `settings.ini` while the game starts, `dlss5.rs`, and for the nearly square picture puts its size in VODKA's `ultrawide\uw-options.ini` meanwhile, `cuadrada.rs`) and three Rust crates, each its own workspace (build them separately, from their own folder):
 
 | Crate | Output | Notes |
 |-------|--------|-------|

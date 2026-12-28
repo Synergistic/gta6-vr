@@ -1,4 +1,5 @@
-//! Starts GTA VI in VR with VODKA without touching its files: everything goes in environment variables.
+//! Starts GTA VI in VR with VODKA: everything goes in environment variables, except the size of the nearly square
+//! picture, which goes in a file of VODKA's for a moment (`cuadrada.rs`).
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -60,14 +61,15 @@ pub fn entorno(a: &Ajustes, mods: &Path) -> Vec<(&'static str, OsString)> {
 /// Opens the game. Its output goes to `registro`.
 pub fn arrancar(a: &Ajustes, mods: &Path, registro: &Path) -> std::io::Result<Child> {
     let log = File::create(registro)?;
+    let copia = log.try_clone()?;
     let motor = motor_en(&a.vodka).unwrap_or_else(|| a.vodka.join(MOTORES[0]));
     let mut orden = Command::new(&motor);
     if a.cuadrada {
         orden.env_remove(cuadrada::SIN);
         cuadrada::preparar(&a.vodka)?;
     } else {
-        // (Nothing to put back, most of the time.)
-        cuadrada::reponer(&a.vodka)?;
+        // (Nothing to put back, most of the time. No reason not to play: the engine does not read that file now.)
+        let _ = cuadrada::reponer(&a.vodka);
     }
     let juego = orden
         .arg("run")
@@ -76,7 +78,7 @@ pub fn arrancar(a: &Ajustes, mods: &Path, registro: &Path) -> std::io::Result<Ch
         .envs(entorno(a, mods))
         .current_dir(&a.juego)
         .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
+        .stdout(copia)
         .stderr(log)
         .creation_flags(SIN_VENTANA)
         .spawn();
