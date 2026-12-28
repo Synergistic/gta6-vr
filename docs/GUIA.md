@@ -29,7 +29,7 @@ Cómo activar la VR, ajustarla y jugar con el mod. Para instalarlo, mira el
 En la lista de la izquierda hay una página para cada parte del mod: Imagen, HUD y radar, Mandos, Cuerpo y vista, Armas, Mundo y vehículos, y Avanzado. También puedes escribir una palabra en **Buscar un ajuste**.
 
 - **Se guardan solos**, en los mismos archivos que usa el menú VR del juego: los dos enseñan los mismos valores.
-- **La flecha junto a un ajuste** vuelve al valor que trae el mod. **Restablecer esta página** lo hace con toda la página, menos tu altura y el largo del brazo, y **Deshacer** lo devuelve.
+- **La flecha junto a un ajuste** vuelve al valor que trae el mod. **Restablecer esta página** lo hace con toda la página, menos tu altura y el largo del brazo. **Deshacer**, abajo, quita el último cambio.
 - **Con el juego abierto**, los de imagen y HUD cambian al momento. Los que el juego solo lee al arrancar quedan bloqueados hasta que lo cierres.
 - La primera vez que cambia un archivo, guarda una copia como `<archivo>.antes-launcher`.
 

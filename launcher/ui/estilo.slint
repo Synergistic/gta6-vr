@@ -183,7 +183,12 @@ export component Barra inherits Rectangle {
     accessible-label: nombre;
     accessible-value: lectura;
     function mover(pasos: float) {
-        // A value outside the bar, or not set yet, goes to its nearest end first.
+        if (root.valor <= 0 && root.minimo > 0) {
+            // Not set yet (an uncalibrated height): from the middle, as in the game's menu.
+            root.cambiado(root.minimo + round((root.maximo - root.minimo) / 2 / root.paso) * root.paso);
+            return;
+        }
+        // A value outside the bar goes to its nearest end first.
         root.cambiado(max(root.minimo, min(root.maximo, max(root.minimo, min(root.maximo, root.valor)) + pasos * root.paso)));
     }
     accessible-action-increment => { if (activo) { mover(1); } }

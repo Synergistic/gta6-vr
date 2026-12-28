@@ -682,8 +682,25 @@ fn fecha(ruta: Option<&Path>) -> Option<SystemTime> {
     std::fs::metadata(ruta?).and_then(|m| m.modified()).ok()
 }
 
-/// A file as it was and as it was left, to undo a change.
-pub struct Deshacer(Vec<(PathBuf, String, String)>);
+/// A file, its text before and its text after.
+type Cambio = (PathBuf, String, String);
+
+/// The files as they were and as they were left, to undo a change.
+pub struct Deshacer(Vec<Cambio>);
+
+impl Deshacer {
+    /// Joins the next change of the same setting, so that both are undone at once: only if nothing else wrote
+    /// in between.
+    pub fn y(self, despues: Deshacer) -> Deshacer {
+        match (self.0.as_slice(), despues.0.as_slice()) {
+            ([(r1, antes, medio)], [(r2, medio2, fin)]) if r1 == r2 && medio == medio2 => {
+                Deshacer(vec![(r1.clone(), antes.clone(), fin.clone())])
+            }
+            (_, []) => self,
+            _ => despues,
+        }
+    }
+}
 
 impl Archivos {
     /// `juego`: the game's folder, if it is known.
@@ -718,11 +735,12 @@ impl Archivos {
     }
 
     /// Writes the settings to their files, read again just before so as not to lose what the in-game menu saved.
+    /// All of them or, if one of the files cannot be written, none.
     pub fn poner(&mut self, valores: &[(&Opcion, f32)]) -> io::Result<Deshacer> {
-        let mut hecho = Vec::new();
+        let mut cambios = Vec::new();
         for (u, donde, seccion) in [
-            (&mut self.gafas, Donde::Gafas, None),
-            (&mut self.guardado, Donde::Mod, SECCION),
+            (&self.gafas, Donde::Gafas, None),
+            (&self.guardado, Donde::Mod, SECCION),
         ] {
             let suyos: Vec<_> = valores.iter().filter(|(o, _)| o.donde == donde).collect();
             let Some(ruta) = u.ruta.clone().filter(|_| !suyos.is_empty()) else {
@@ -733,34 +751,52 @@ impl Archivos {
                 archivos::poner(&x, seccion, o.claves, &o.palabra(*v))
             });
             if despues != antes {
-                if let Some(d) = ruta.parent() {
-                    std::fs::create_dir_all(d)?;
-                }
-                archivos::copia(&ruta)?;
-                archivos::guardar(&ruta, &despues)?;
-                hecho.push((ruta.clone(), antes, despues));
+                cambios.push((ruta, antes, despues));
             }
-            *u = Uno::abrir(Some(ruta));
         }
-        Ok(Deshacer(hecho))
+        let r = escribir_todos(&cambios);
+        self.releer();
+        r.map(|()| Deshacer(cambios))
     }
 
-    /// Back to how the files were, unless something else has written them since.
+    /// Back to how the files were, unless something else has written them since. All of them or none.
     pub fn deshacer(&mut self, d: Deshacer) -> io::Result<()> {
-        for (ruta, antes, despues) in &d.0 {
+        for (ruta, _, despues) in &d.0 {
             if archivos::texto_de(ruta)? != *despues {
                 return Err(io::Error::other(t(
                     "el archivo ha cambiado después",
                     "the file has changed since",
                 )));
             }
-            archivos::guardar(ruta, antes)?;
         }
+        let vuelta: Vec<Cambio> = d.0.into_iter().map(|(r, a, b)| (r, b, a)).collect();
+        let r = escribir_todos(&vuelta);
+        self.releer();
+        r
+    }
+
+    fn releer(&mut self) {
         for u in [&mut self.gafas, &mut self.guardado] {
             *u = Uno::abrir(u.ruta.take());
         }
-        Ok(())
     }
+}
+
+fn escribir_todos(cambios: &[Cambio]) -> io::Result<()> {
+    for (i, (ruta, _, despues)) in cambios.iter().enumerate() {
+        let r = ruta
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| archivos::copia(ruta))
+            .and_then(|()| archivos::guardar(ruta, despues));
+        if r.is_err() {
+            for (ruta, antes, _) in &cambios[..i] {
+                let _ = archivos::guardar(ruta, antes);
+            }
+            return r;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -940,6 +976,26 @@ mod tests {
             (a.valor(giro), a.valor(sentado), a.valor(panel)),
             (30.0, 1.0, 0.0)
         );
+
+        // Two changes of the same setting are undone together.
+        let uno = a.poner(&[(giro, 45.0)]).unwrap();
+        let dos = a.poner(&[(giro, 60.0)]).unwrap();
+        a.deshacer(uno.y(dos)).unwrap();
+        assert_eq!(a.valor(giro), 30.0);
+
+        // If one of the files cannot be undone, neither is the other.
+        let deshacer = a.poner(&[(giro, 90.0), (panel, 1.0)]).unwrap();
+        std::fs::write(&guardado, "[mod]\nsnap_turn = 15\n").unwrap();
+        assert!(a.deshacer(deshacer).is_err());
+        assert_eq!(Archivos::abrir(&mods, None).valor(panel), 1.0);
+
+        // Nor is one written if the other cannot be (here, a file where its folder should be).
+        let roto = d.join("roto");
+        std::fs::create_dir_all(roto.join("mods")).unwrap();
+        std::fs::write(roto.join("mods/vivr"), "").unwrap();
+        let mut b = Archivos::abrir(&mods, Some(&roto));
+        assert!(b.poner(&[(giro, 90.0), (panel, 0.0)]).is_err());
+        assert_eq!(b.valor(panel), 1.0);
 
         // Not over what someone else wrote after.
         let deshacer = a.poner(&[(giro, 90.0)]).unwrap();

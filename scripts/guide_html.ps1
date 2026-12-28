@@ -37,4 +37,4 @@ $body
 Set-Content -Path (Join-Path $Out "$name.html") -Value $html -Encoding utf8
 }
 Copy-Item (Join-Path $docs "guide/*") (Join-Path $Out "guide") -Recurse -Force
-Copy-Item (Join-Path $docs "launcher.png") $Out
+Copy-Item (Join-Path $docs "launcher*.png") $Out

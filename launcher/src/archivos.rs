@@ -1,7 +1,7 @@
 //! The mod's settings files (`key = value` lines, `#` comments): one value read or changed at a time, and
 //! everything else, comments included, left as it is.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// The key and the value (without comment or quotes) of a line that sets one.
@@ -108,10 +108,17 @@ pub fn guardar(archivo: &Path, texto: &str) -> io::Result<()> {
     let mut nombre = archivo.as_os_str().to_owned();
     nombre.push(".nuevo");
     let nuevo = PathBuf::from(nombre);
-    std::fs::write(&nuevo, texto)?;
-    std::fs::rename(&nuevo, archivo).inspect_err(|_| {
+    let r = (|| {
+        let mut f = std::fs::File::create(&nuevo)?;
+        f.write_all(texto.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&nuevo, archivo)
+    })();
+    if r.is_err() {
         let _ = std::fs::remove_file(&nuevo);
-    })
+    }
+    r
 }
 
 /// Keeps the file as it was before the launcher first changed it (`.antes-launcher`).

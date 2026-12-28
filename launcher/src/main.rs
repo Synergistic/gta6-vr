@@ -38,10 +38,10 @@ struct App {
     paginas: Paginas,
 }
 
-/// Whether a game opened by something else is running, and whether that is being watched: asking Windows takes
-/// too long for the window's own thread while someone drags a bar.
+/// Whether a game opened by something else is running, and whether that is being watched (not while playing from
+/// here): asking Windows takes too long for the window's own thread while someone drags a bar.
 static OTRO_JUEGO: AtomicBool = AtomicBool::new(false);
-static VIGILAR: AtomicBool = AtomicBool::new(false);
+static VIGILAR: AtomicBool = AtomicBool::new(true);
 
 impl App {
     fn archivo(&self) -> PathBuf {
@@ -119,7 +119,6 @@ fn conectar_paginas(v: &Ventana, app: &Rc<RefCell<App>>) {
         v.set_mensaje("".into());
         v.set_se_deshace(false);
         if pagina::a_la_vista(v) {
-            VIGILAR.store(a.juego.is_none(), Ordering::Relaxed);
             a.abrir_pagina(v);
             v.invoke_arriba();
         } else {
@@ -137,7 +136,16 @@ fn conectar_paginas(v: &Ventana, app: &Rc<RefCell<App>>) {
             }
         });
     }
-    v.on_busqueda(move |_| mostrar());
+    {
+        let w = v.as_weak();
+        v.on_busqueda(move |x| {
+            // Only spaces is no search.
+            if let Some(v) = w.upgrade().filter(|_| x.trim().is_empty()) {
+                v.set_buscado("".into());
+            }
+            mostrar();
+        });
+    }
     {
         let (w, app) = (v.as_weak(), app.clone());
         v.on_cambiar(move |id, x| {
@@ -409,7 +417,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 jugando || sistema::vodka_abierto()
             });
             let ajustes = pagina::a_la_vista(&v);
-            VIGILAR.store(ajustes && a.juego.is_none(), Ordering::Relaxed);
+            VIGILAR.store(a.juego.is_none(), Ordering::Relaxed);
             if ajustes {
                 v.set_jugando(a.juego.is_some());
                 if a.paginas.vieja(a.abierto()) {

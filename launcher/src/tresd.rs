@@ -27,6 +27,7 @@ fn cambiar(
     if despues == antes {
         return Ok(());
     }
+    archivos::copia(archivo)?;
     archivos::guardar(archivo, &despues)
 }
 

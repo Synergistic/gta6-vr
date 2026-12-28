@@ -55,7 +55,7 @@ Weapons, World and vehicles, and Advanced. You can also type a word in **Find a 
 
 - **Saved automatically**, in the same files the in-game VR menu uses, so both show the same values.
 - **The arrow beside a setting** puts back the value the mod comes with. **Reset this page** does it for the
-  whole page, except your height and arm length, and **Undo** takes it back.
+  whole page, except your height and arm length. **Undo**, at the bottom, takes back the last change.
 - **With the game open**, picture and HUD settings change at once. Those the game only reads when it starts are locked until you close it.
 - The first time it changes a file, it keeps a copy of it as `<file>.antes-launcher`.
 

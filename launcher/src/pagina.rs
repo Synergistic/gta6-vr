@@ -13,7 +13,8 @@ use crate::{Renglon, Ventana};
 pub struct Paginas {
     archivos: Archivos,
     renglones: Rc<VecModel<Renglon>>,
-    deshacer: Option<Deshacer>,
+    /// The last change, and the setting if it was only one.
+    deshacer: Option<(Option<&'static str>, Deshacer)>,
     /// A game is open: what is read only at its start cannot be changed.
     abierto: bool,
 }
@@ -54,6 +55,11 @@ impl Paginas {
         abierto: bool,
     ) {
         self.archivos = Archivos::abrir(mods, juego);
+        if abierto && !self.abierto {
+            // The game has already read its settings: undoing now would do nothing in it.
+            self.deshacer = None;
+            v.set_se_deshace(false);
+        }
         self.abierto = abierto;
         self.pintar(v, alternos);
     }
@@ -222,10 +228,19 @@ impl Paginas {
 
     fn escribir(&mut self, v: &Ventana, valores: &[(&Opcion, f32)]) -> bool {
         v.set_se_deshace(false);
-        self.deshacer = None;
+        let cual = match valores {
+            [(o, _)] => Some(o.clave()),
+            _ => None,
+        };
+        let anterior = self.deshacer.take();
         match self.archivos.poner(valores) {
             Ok(d) => {
-                self.deshacer = Some(d);
+                let d = match anterior {
+                    Some((c, a)) if c.is_some() && c == cual => a.y(d),
+                    _ => d,
+                };
+                self.deshacer = Some((cual, d));
+                v.set_se_deshace(true);
                 v.set_mensaje(
                     if self.abierto {
                         t(
@@ -309,14 +324,13 @@ impl Paginas {
                 }
                 .into(),
             );
-            v.set_se_deshace(true);
         }
         self.pintar(v, alternos);
     }
 
     pub fn deshacer(&mut self, v: &Ventana, alternos: bool) {
         v.set_se_deshace(false);
-        let Some(d) = self.deshacer.take() else {
+        let Some((_, d)) = self.deshacer.take() else {
             return;
         };
         v.set_mensaje(match self.archivos.deshacer(d) {
