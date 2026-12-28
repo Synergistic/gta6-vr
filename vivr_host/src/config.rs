@@ -94,7 +94,8 @@ pub(crate) struct Config {
     /// with the game's jittered depth). render.rs.
     pub stereo_depth_nearest: bool,
     /// (0.5.18) The picture is read with Catmull-Rom, or averaged over the source pixels that
-    /// fall in one headset pixel when it is made smaller. render.rs.
+    /// fall in one headset pixel when it is made smaller. render.rs. (0.5.103) With `own_other_eye`,
+    /// the made eye's last picture too (othereye.hlsl, `old_sharp`); there it is read live.
     pub fine_filter: bool,
     /// (0.5.18) Sharpening (CAS), 0 (off) to 1. render.rs.
     pub sharpen: f32,
