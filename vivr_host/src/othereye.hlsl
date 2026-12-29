@@ -308,6 +308,9 @@ float3 old_sharp(float2 p) {
     float2 after = f * f * (-0.5 + 0.5 * f);
     float2 mid = (base + second / middle) * texel;
     float2 low = (base - 1) * texel, high = (base + 2) * texel;
+    // (Not from the game's black bars.)
+    low.x = max(low.x, (bar + 0.5) * texel.x);
+    high.x = min(high.x, (full - bar - 0.5) * texel.x);
     float4 sum = float4(old_color.SampleLevel(edge, mid, 0).rgb, 1) * middle.x * middle.y;
     sum += float4(old_color.SampleLevel(edge, float2(low.x, mid.y), 0).rgb, 1) * before.x * middle.y;
     sum += float4(old_color.SampleLevel(edge, float2(high.x, mid.y), 0).rgb, 1) * after.x * middle.y;
