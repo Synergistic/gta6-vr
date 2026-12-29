@@ -4,7 +4,6 @@
 
 mod bajar;
 mod config;
-mod cuadrada;
 mod dlss5;
 mod estado;
 mod idioma;
