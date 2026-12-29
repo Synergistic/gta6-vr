@@ -187,6 +187,7 @@ fn step(g: &Game<'_>) -> Result<()> {
     });
     let hash = w.map_or(0, |w| w.hash());
     crate::pose::set_weapon(hash);
+    crate::blade::look(hash);
     // The holds learnt (agarre8): read once from the mod's store, kept there as they are learnt.
     if !GRIPS_READ.swap(true, Ordering::Relaxed) {
         let mut n = 0;
@@ -218,6 +219,14 @@ fn step(g: &Game<'_>) -> Result<()> {
             }
         }
         viper::log!("vr grip: {m} guns' fingers read from the store");
+        let mut a = 0;
+        for (k, v) in g.store().with_prefix("adj.") {
+            let hash = u32::from_str_radix(k.trim(), 16).ok();
+            if let Some((h, v)) = hash.zip(crate::adjust::parse(&v)) {
+                a += u32::from(crate::adjust::set(h, v));
+            }
+        }
+        viper::log!("vr adjust: {a} weapons moved in the hand, read from the store");
     }
     if let Some((h, q, t)) = crate::pose::gh_to_save() {
         let r = g.store().set(
@@ -262,6 +271,10 @@ fn step(g: &Game<'_>) -> Result<()> {
     };
     if PRESSED.swap(false, Ordering::Relaxed) {
         PRESSES.fetch_add(1, Ordering::Relaxed);
+        // (0.9.204) Barrels that tip are opened or shut.
+        if crate::barrels::press(hash, viper_rt::sys::now_us()) {
+            viper::log!("vr barrels: the reload control asks to open or shut {hash:#010x}");
+        }
         // (0.9.187) Reloading by hand the button lets go of the magazine. Its rounds go back to
         // the ones carried; the one in the chamber stays.
         let mut did = "";
@@ -408,6 +421,7 @@ pub fn note() -> alloc::string::String {
         PRESSES.load(Ordering::Relaxed)
     ) + &crate::magazine::note()
         + &crate::action::note()
+        + &crate::barrels::note()
         + &crate::offhand::note()
         + &crate::handback::note()
         + &crate::spread::note()

@@ -84,6 +84,8 @@ pub(crate) const GAME_IN_VEHICLE: u32 = 1 << 8;
 pub(crate) const GAME_SEAT_TOLD: u32 = 1 << 25;
 /// VRG1 flag (mod 0.9.150, fist.rs): on foot with empty hands, VR on, the arms on and the mod's
 /// menu closed: the triggers make fists, a fast swing of a closed hand is a punch (RT).
+/// (0.5.111, vivr 0.9.204, blade.rs) Together with `GAME_NO_FIRE`: a knife or a bat in the right
+/// hand, which alone swings then.
 pub(crate) const GAME_FISTS: u32 = 1 << 9;
 /// VRG1 flag (mod 0.9.164): the player has the phone out: the controllers' right stick is the
 /// direction pad (what the phone is moved with) and B stays B (back).

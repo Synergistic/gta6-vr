@@ -27,7 +27,7 @@ Key modules: `vivr/src/lib.rs` (entry, settings, keys table at the top), `head.r
 the head bone), `pose.rs` (arms after the animation, shots from the gun, aim dot), `strafe.rs` and
 `sidestep.rs` (walking sideways/backwards), `relay.rs` (detours that survive hot reload),
 `lead.rs` + `eyes.rs` (camera leads the body), `body.rs` + `roomstep.rs` (crouch, lean, room
-steps), `fingers.rs`, `twohand.rs`, `holster.rs`, `reload.rs`, `recoil.rs`, `snap.rs`, `car.rs`,
+steps), `fingers.rs`, `twohand.rs`, `holster.rs`, `reload.rs`, `barrels.rs` (break-action shotguns), `blade.rs` (melee), `adjust.rs` (each weapon in the hand), `recoil.rs`, `snap.rs`, `car.rs`,
 `postfx.rs` + `sharp.rs` (picture settings), `vrmenu.rs` (in-game VR menu, VIper's menu movie in
 `assets/`); `force.rs`, `probe.rs`, `watch.rs`, `scan.rs`, `camfind.rs`, `viewport.rs` are research
 experiments behind developer keys.

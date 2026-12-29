@@ -70,7 +70,10 @@
 extern crate alloc;
 
 mod action;
+mod adjust;
 mod arsenal;
+mod barrels;
+mod blade;
 mod body;
 mod cadence;
 mod camfind;
@@ -835,6 +838,10 @@ const GAME_ROOM_STEP: u32 = 1 << 7;
 /// fingers.rs) and presses RT for a moment when a hand with its trigger held swings fast (a
 /// punch), with a buzz in that controller. LT goes to the game as ever (talk, pick up, aim).
 const GAME_FISTS: u32 = 1 << 9;
+/// 0.9.204 (host 0.5.111): with `GAME_NO_FIRE` (action.rs) as well, the hand is not empty but holds
+/// a knife or a bat (blade.rs): the right hand alone swings it, and nothing is a fist.
+/// (An older host takes both for fists that swing: the right one hits just the same.)
+const GAME_BLADE: u32 = GAME_FISTS | action::GAME_NO_FIRE;
 /// 0.9.180: the player sits in a vehicle, and (host 0.5.42) that this mod says so: "not on foot"
 /// alone is not a seat (a scene, a load, the first calls after VR is turned on).
 const GAME_IN_VEHICLE: u32 = 1 << 8;
@@ -978,6 +985,7 @@ impl GameLink {
         on_foot: bool,
         seated: bool,
         fists: bool,
+        blade: bool,
     ) {
         self.try_open(now);
         self.calls = self.calls.wrapping_add(1);
@@ -988,6 +996,7 @@ impl GameLink {
             | if seated { GAME_IN_VEHICLE } else { 0 }
             | if on_foot { GAME_ON_FOOT } else { 0 }
             | if on_foot && fists { GAME_FISTS } else { 0 }
+            | if on_foot && blade { GAME_BLADE } else { 0 }
             | if phone { GAME_PHONE } else { 0 }
             | if phone && on_foot && pedask::HELD_UP.just_no() {
                 GAME_NO_B
@@ -3248,6 +3257,7 @@ impl Frame {
         let now_ms = now_us / 1000;
         let stick = self.hands.right_stick(now_ms);
         let trig = !fingers::fists_wanted()
+            && !(self.config.arms && blade::swings())
             && self.hands.read(now_ms).is_some_and(|h| {
                 h.buttons
                     .iter()
@@ -4052,6 +4062,9 @@ impl Frame {
             .target
             .is_some_and(|t| !t.on_foot && viper_rt::engine::local_ped() == t.ped);
         let fists = cfg.fists && cfg.arms && me.is_some_and(|t| !t.armed) && !phone::out(now_us);
+        // 0.9.204: a knife or a bat hits with the arm's swing too.
+        let blade =
+            cfg.arms && me.is_some_and(|t| t.armed) && blade::swings() && !phone::out(now_us);
         fingers::set_fists(fists && on_foot);
         self.game.turned(
             now_us / 1000,
@@ -4064,6 +4077,7 @@ impl Frame {
             on_foot,
             seated,
             fists && !wheel,
+            blade && !wheel,
         );
         if wheel && turned {
             self.own_view(rot, if driven { self.link.last_seq } else { 0 });
@@ -6555,6 +6569,8 @@ fn register(m: &mut Mod) {
     action::set_slide(bool_setting(m, "rack_slide", true));
     action::set_pump(bool_setting(m, "pump_shots", true));
     action::set_loose(bool_setting(m, "loose_rounds", true));
+    blade::set_on(bool_setting(m, "blade_swing", true));
+    barrels::set_on(bool_setting(m, "break_open", true));
     action::set_bolt(bool_setting(m, "pull_bolt", true));
     magazine::set_drops(bool_setting(m, "mag_drops", true));
     offhand::set_on(bool_setting(m, "gun_on_back", true));
