@@ -67,9 +67,15 @@ struct Constants {
     near_plane: f32,
     bar: f32,
     full: f32,
-    unused: [f32; 3],
+    /// (0.5.107) How far off the middle the made eye's view is (`Cam::shift`), and how many pixels
+    /// further to the side a far point is in it than in the frame.
+    lens: [f32; 2],
+    aside: f32,
     /// The camera of what was kept seen from the last picture's, as `old_camera`.
     kept_camera: [f32; 12],
+    /// The last picture's `extent` and `lens`.
+    old_extent: [f32; 2],
+    old_lens: [f32; 2],
 }
 const CONSTANTS: u32 = (size_of::<Constants>() / 4) as u32;
 
@@ -294,6 +300,7 @@ impl OtherEye {
 
         let aspect = view_aspect(cam.aspect, used[0], used[1]);
         let side = if eye == 0 { baseline } else { -baseline };
+        let shifted = cam.shift != [0.0; 2];
         let old = other.filter(|o| {
             render::drawn_for(o.eye) == Some(1 - eye)
                 && (o.width, o.height, o.format) == (frame.width, frame.height, frame.format)
@@ -306,13 +313,17 @@ impl OtherEye {
         let way = old.and_then(|o| {
             let next = frame.stamp != 0 && o.stamp != 0 && frame.stamp.wrapping_sub(o.stamp) == 1;
             let mut then = o.cam.filter(|c| c.sane() && c.eye == u32::from(o.eye))?;
-            if next {
+            // (0.5.107: nor with a view of its own for each eye, whose shape goes with the shift.)
+            if next || shifted {
                 // (The motion knows of a view that grew or shrank; only a jump is looked for.)
                 (then.fov_deg, then.aspect) = (cam.fov_deg, cam.aspect);
             }
             between(&cam, side, &then, aspect, size[0] as f32).map(|p| (o, next, p))
         });
         let half = (cam.fov_deg.to_radians() * 0.5).tan();
+        // (0.5.107) The made eye's view is the frame's in the mirror.
+        let lens = cam.others_shift();
+        let extent = [half * aspect, half];
         let mut consts = Constants {
             active: used,
             size,
@@ -320,7 +331,11 @@ impl OtherEye {
             motion_scale: depth.mv_scale,
             shift: -side * size[0] as f32 / (2.0 * half * aspect * cam.near),
             old_camera: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            extent: [half * aspect, half],
+            extent,
+            lens,
+            aside: (cam.shift[0] - lens[0]) * 0.5 * size[0] as f32,
+            old_extent: extent,
+            old_lens: lens,
             near_plane: cam.near,
             bar: bar as f32,
             full: frame.width as f32,
@@ -344,6 +359,12 @@ impl OtherEye {
                 consts.flags |= HAS_OLD | if next { MOTION_LEADS } else { 0 };
                 consts.old_jitter = d.jitter.map(|j| j.clamp(-1.0, 1.0));
                 consts.old_camera.copy_from_slice(&p[..12]);
+                if shifted || was.shift != [0.0; 2] {
+                    let half = (was.fov_deg.to_radians() * 0.5).tan();
+                    let aspect = view_aspect(was.aspect, d.used.0, d.used.1);
+                    consts.old_extent = [half * aspect, half];
+                    consts.old_lens = was.shift;
+                }
                 then = Some(Last {
                     from: Source {
                         color: &o.tex,
@@ -353,7 +374,8 @@ impl OtherEye {
                     stamp: o.stamp,
                     cam: was,
                     fits: (was.fov_deg - cam.fov_deg).abs() <= 0.1
-                        && (was.aspect - cam.aspect).abs() <= 0.001,
+                        && (was.aspect - cam.aspect).abs() <= 0.001
+                        && (0..2).all(|k| (was.shift[k] - lens[k]).abs() <= 0.001),
                     aspect,
                 });
             }
@@ -416,7 +438,8 @@ impl OtherEye {
             if let (true, true, Some((stamp, cam))) = (keep, o.fits, before) {
                 // (Nothing over a jump, nor from another view.)
                 let width = consts.size[0] as f32;
-                let way = between(&o.cam, 0.0, &cam, o.aspect, width);
+                let same = (0..2).all(|k| (o.cam.shift[k] - cam.shift[k]).abs() <= 0.001);
+                let way = between(&o.cam, 0.0, &cam, o.aspect, width).filter(|_| same);
                 if let (Some(p), true) = (way, o.stamp.wrapping_sub(stamp) <= KEPT_FOR) {
                     consts.flags |= KEPT_BEFORE;
                     consts.kept_camera.copy_from_slice(&p[..12]);

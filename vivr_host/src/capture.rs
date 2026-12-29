@@ -61,6 +61,8 @@ pub(crate) struct Frame {
     /// (0.5.51) The shape of the view in the picture (width over height, as tangents): narrower
     /// than the picture's own with `square_view`.
     pub aspect: f32,
+    /// (0.5.107) How far off the middle it was drawn (`Cam::shift`).
+    pub shift: [f32; 2],
 }
 
 /// The shape of the view in a picture of `width` x `height`: `drawn`, what the mod says it gave the
@@ -180,6 +182,7 @@ struct Capture {
     /// (0.5.51) What the last frame's camera said of its shape (`Cam::aspect`), and the pictures
     /// since then that came without a camera.
     drawn_aspect: f32,
+    drawn_shift: [f32; 2],
     no_cam: u32,
 }
 
@@ -282,6 +285,7 @@ pub(crate) fn swap_chain_made(chain: IDXGISwapChain1, queue: ID3D12CommandQueue)
         depth_serial: 0,
         depth_age: 0,
         drawn_aspect: 0.0,
+        drawn_shift: [0.0; 2],
         no_cam: 0,
     });
     drop(cap);
@@ -709,8 +713,10 @@ unsafe fn copy_frame(
     };
     if let Some(c) = &cam {
         cap.drawn_aspect = c.aspect;
+        cap.drawn_shift = c.shift;
     } else if cap.no_cam > NO_CAM_MOST {
         cap.drawn_aspect = 0.0;
+        cap.drawn_shift = [0.0; 2];
     }
     let aspect = view_aspect(cap.drawn_aspect, desc.Width as u32, desc.Height);
     // A dump asked for (`dump.rs`): this picture and its depth are also read back, to files.
@@ -721,7 +727,7 @@ unsafe fn copy_frame(
             &back,
             &desc,
             depth.as_ref(),
-            (then.fov_deg, aspect),
+            (then.fov_deg, aspect, cap.drawn_shift),
             then.eye,
         )
     } else {
@@ -766,6 +772,7 @@ unsafe fn copy_frame(
         eye: then.eye,
         stamp: then.count,
         aspect,
+        shift: cap.drawn_shift,
         cam,
     };
     // Published even if the headset thread holds the lock for a moment: the copy is already on

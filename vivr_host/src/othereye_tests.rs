@@ -9,7 +9,9 @@ fn the_constants_are_laid_out_as_in_the_shader() {
     assert_eq!(std::mem::offset_of!(Constants, bar), 108);
     assert_eq!(std::mem::offset_of!(Constants, full), 112);
     assert_eq!(std::mem::offset_of!(Constants, kept_camera), 128);
-    assert_eq!(size_of::<Constants>(), 176);
+    assert_eq!(std::mem::offset_of!(Constants, lens), 116);
+    assert_eq!(std::mem::offset_of!(Constants, old_extent), 176);
+    assert_eq!(size_of::<Constants>(), 192);
 }
 
 /// The passes on a Direct3D 12 device (Windows' own software one will do): a wall and, close to
@@ -67,7 +69,11 @@ fn the_made_eye_sees_what_it_should() {
     // What is seen at a place of the picture (0 to 1): the point, and whether it is the board's.
     let hit = |k: usize, c: &Cam, at: [f64; 2]| -> ([f64; 3], bool) {
         let (a, o) = axes(c);
-        let (u, v) = ((at[0] * 2.0 - 1.0) * tan * SHAPE, (1.0 - at[1] * 2.0) * tan);
+        let [right, up] = c.shift.map(f64::from);
+        let (u, v) = (
+            (at[0] * 2.0 - 1.0 + right) * tan * SHAPE,
+            (1.0 - at[1] * 2.0 + up) * tan,
+        );
         let ray: [f64; 3] = std::array::from_fn(|i| a[0][i] * u + a[1][i] + a[2][i] * v);
         let on = |far: f64| {
             let s = (far - o[1]) / ray[1];
@@ -209,12 +215,21 @@ fn the_made_eye_sees_what_it_should() {
                 stamp,
                 cam: Some(*c),
                 aspect: 0.0,
+                shift: c.shift,
             }
         };
         // (One for all: the shaders take seconds. `rest` leaves nothing of the one before.)
         let own = std::cell::RefCell::new(OtherEye::now(&device));
         // Both ways: the left eye's frame for the right eye, and the right one's for the left.
-        for eye in [1u32, 2] {
+        // Then each eye with a view of its own (`lens_view`), a fifth of which the other does not have.
+        for (eye, lens) in [(1u32, 0.0f32), (2, 0.0), (1, 0.2), (2, 0.2)] {
+            let eye_at = |k: usize, eye: u32| {
+                let mut c = eye_at(k, eye);
+                if lens != 0.0 {
+                    c.shift = [if eye == 1 { -lens } else { lens }, -0.15];
+                }
+                c
+            };
             let (now, then, want) = (eye_at(1, eye), eye_at(0, 3 - eye), eye_at(1, 3 - eye));
             let fresh = frame(1, &now, Some(motion_of(&now, &then)), 8);
             let old = frame(0, &then, None, 7);
@@ -303,6 +318,18 @@ fn the_made_eye_sees_what_it_should() {
                 (wrong, hidden, hidden_wrong, ghosts)
             };
             let judge = |fresh: &Frame, old: Option<&Frame>| judge_after(None, fresh, old);
+            if lens != 0.0 {
+                // (With the motion that leads to the last picture, and by the cameras alone.)
+                for (old, most) in [(&old, W * H / 100), (&older, W * H / 50)] {
+                    let (wrong, _, _, ghosts) = judge(&fresh, Some(old));
+                    assert_eq!(ghosts, 0);
+                    assert!(
+                        wrong < most,
+                        "{wrong} pixels wrong with a view for each eye"
+                    );
+                }
+                continue;
+            }
             let (wrong, hidden, hidden_wrong, ghosts) = judge(&fresh, Some(&old));
             assert_eq!(ghosts, 0);
             assert!(wrong * 100 < W * H, "{wrong} pixels wrong");
@@ -483,8 +510,10 @@ fn kept_frames() {
                     pose_seq: 0,
                     m: k.numbers(" m:").try_into().unwrap(),
                     aspect: k.number("aspect:"),
+                    shift: [0.0; 2],
                 }),
                 aspect: k.number("\naspect"),
+                shift: [0.0; 2],
             }
         };
         for (now, then) in [("b", "a"), ("a", "b"), ("c", "b")] {

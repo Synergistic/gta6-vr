@@ -39,6 +39,10 @@ pub(crate) struct Config {
     pub square_view: bool,
     /// How much wider than that (1: just that), for the head's turns.
     pub square_margin: f32,
+    /// (0.5.107) With `square_view` and pure alternate eyes made by `own_other_eye`: the game draws for
+    /// each eye only what that eye sees (an eye sees further out than towards the nose, and
+    /// further down than up). Needs vivr 0.9.203.
+    pub lens_view: bool,
     /// (0.5.52) In a turn of the head to a side, wider still: by what the head turns in this long
     /// (ms, about what a picture takes to the eyes). 0: never.
     pub square_turn_ms: f32,
@@ -228,6 +232,7 @@ impl Config {
         fov_v_deg: 0.0,
         square_view: true,
         square_margin: 1.2,
+        lens_view: false,
         square_turn_ms: 80.0,
         fov_margin: 1.10,
         image_scale: 1.0,
@@ -557,6 +562,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stereo_alternate_pure" | "ojos_alternos_puros" => {
                 parse_bool(v).map(|x| c.stereo_alternate_pure = x).is_some()
             }
+            "lens_view" => parse_bool(v).map(|x| c.lens_view = x).is_some(),
             "own_other_eye" => parse_bool(v).map(|x| c.own_other_eye = x).is_some(),
             "dlss_per_eye" | "dlss_por_ojo" => parse_bool(v).map(|x| c.dlss_per_eye = x).is_some(),
             "stereo_fill" => parse_f32(v, 0.0, 1.0).map(|x| c.stereo_fill = x).is_some(),
@@ -709,6 +715,7 @@ pub(crate) fn load(first: bool) {
         c.square_margin,
         c.square_turn_ms
     );
+    crate::log!("settings (0.5.107): lens_view={}", c.lens_view);
     crate::log!("settings (0.5.60): dlss_per_eye={}", c.dlss_per_eye);
     crate::log!("settings (0.5.62): own_other_eye={}", c.own_other_eye);
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
@@ -738,6 +745,7 @@ mod tests {
         let (c, _, bad) = parse("puredark = si\npuredark_baseline = 0,064\n");
         assert!(c.puredark && (c.puredark_baseline - 0.064).abs() < 1e-6 && bad.is_empty());
         assert!(parse("own_other_eye = true\n").0.own_other_eye && !parse("").0.own_other_eye);
+        assert!(parse("lens_view = true\n").0.lens_view && !parse("").0.lens_view);
         assert!(parse("dlss_per_eye = true\n").0.dlss_per_eye && !parse("").0.dlss_per_eye);
         assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);
         assert_eq!(parse("").0.move_dir, MoveDir::Hand);

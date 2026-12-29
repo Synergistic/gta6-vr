@@ -2253,6 +2253,7 @@ pub(crate) mod tests {
                     stamp: 0,
                     cam: None,
                     aspect: 1.411,
+                    shift: [0.0; 2],
                 };
                 let look = UiLook {
                     alpha: 0,
@@ -2317,6 +2318,7 @@ pub(crate) mod tests {
                         c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, 6.0, 7.0, 1.0,
                     ],
                     aspect: 1.411,
+                    shift: [0.0; 2],
                 };
                 Some((cam, tan))
             };
@@ -2639,6 +2641,7 @@ pub(crate) mod tests {
                 stamp: 0,
                 cam: None,
                 aspect,
+                shift: [0.0; 2],
             };
             // The other eye's last picture, from its own dump (same sizes).
             let other: Option<Frame> = other_dump.as_ref().map(|dir| {
@@ -2693,6 +2696,7 @@ pub(crate) mod tests {
                     stamp: 0,
                     cam: None,
                     aspect,
+                    shift: [0.0; 2],
                 }
             });
             let mut value = 0u64;

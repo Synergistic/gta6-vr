@@ -91,6 +91,7 @@ mod head;
 mod holster;
 mod kick;
 mod lead;
+mod lens;
 mod lookback;
 mod magazine;
 mod memok;
@@ -306,6 +307,7 @@ fn torso_ease(from: f32, to: f32, now: u64) -> f32 {
 static LEAD_HOOK: AtomicBool = AtomicBool::new(false);
 /// The hook of the view's shape was asked for (viewport.rs, 0.9.190).
 static SHAPE_HOOK: AtomicBool = AtomicBool::new(false);
+static LENS_HOOKS: AtomicBool = AtomicBool::new(false);
 static SCREEN_HOOK: AtomicBool = AtomicBool::new(false);
 /// 0.9.158: when the script last said the body may turn to the view (us; 0: it may not).
 static TURN_OK_US: AtomicU64 = AtomicU64::new(0);
@@ -2989,7 +2991,9 @@ impl Frame {
     fn fov_for(&self, pose: Option<Pose>) -> f32 {
         match pose {
             Some(p) if self.config.fov_from_headset && p.flags & FLAG_FOV != 0 => {
-                let v = (p.fov_left[2] - p.fov_left[3]).to_degrees();
+                // (Of a view with as much up as down, that is as high: the same but with a shift, lens.rs.)
+                let [up, down] = [p.fov_left[2], p.fov_left[3]].map(libm::tanf);
+                let v = 2.0 * libm::atanf((up - down) * 0.5).to_degrees();
                 if v.is_finite() {
                     v.clamp(MIN_FOV, MAX_FOV)
                 } else {
@@ -3070,6 +3074,13 @@ impl Frame {
                     .then(|| shape_of(&p))
                     .flatten()
                     .map(|aspect| (aspect, self.applied_fov)),
+            );
+            // (0.9.203) And only what each eye sees, when the host says it (lens.rs).
+            lens::set(
+                (self.config.fov_from_headset
+                    && !self.config.larpvr_view
+                    && p.flags & FLAG_FOV != 0)
+                    .then_some(p.fov_left),
             );
             return (head_basis(p.orient), Some(p));
         }
@@ -5642,7 +5653,7 @@ impl Frame {
             self.lean.z,
             self.verify.good,
             self.verify.bad,
-            viewport::offset_note(),
+            alloc::format!("{}; lens: {}", viewport::offset_note(), lens::note()),
             lead::head_note(),
             viewport::stamps(),
             body::note(),
@@ -8639,6 +8650,12 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             Ok(how) => viper::log!("vr shape: hook {how}: {}", viewport::shape_note()),
             Err(e) => viper::log!("vr shape: no hook ({e}): the picture stays 16:9"),
         }
+    }
+    // Each eye only what it sees (lens.rs): the game's code that would not know of it, once.
+    if lens::wanted() && !LENS_HOOKS.swap(true, Ordering::AcqRel) {
+        // SAFETY: a script run, the game's code as loaded.
+        let how = unsafe { lens::install() };
+        viper::log!("vr lens: {}; the game's code: {how}", lens::note());
     }
     // A sharp picture while our camera has the screen (sharp.rs).
     sharp::keep(g, cfg.sharp && !lost_screen);

@@ -36,7 +36,7 @@ pub const FRAME_FOV: usize = 0x50;
 const PAGE: usize = 0x1000;
 const FN_SLOT: usize = 0x80;
 const ORIG_SLOT: usize = 0x88;
-const MARK_AT: usize = 0x90;
+pub(crate) const MARK_AT: usize = 0x90;
 const MARK: u64 = u64::from_le_bytes(*b"VRVIEW1\0");
 
 /// push rcx, rdx, r8, r9; sub rsp,0x68; keep xmm0-3; rax = [FN_SLOT]; if rax: call rax (rcx, rdx
@@ -321,7 +321,8 @@ const STAMP_COUNT: usize = 40;
 /// 0 count (written last), 4 eye (0 none, 1 left, 2 right), 8 vertical fov (deg), 12 near,
 /// 16 far, 20 the VRP1 pose seq, 24..88 the frame's matrix (rows right, forward, up, place;
 /// world, Z up; 16 f32 as the game keeps them), 88 (0.9.190, version 2) the aspect the frame is
-/// drawn with when it is not the picture's own (f32, width over height; 0: the picture's).
+/// drawn with when it is not the picture's own (f32, width over height; 0: the picture's), 92 (0.9.203,
+/// version 3) how far off the middle it is drawn (lens.rs, `packed`; 0: a mod that does not say).
 static CAM_BLOCK: AtomicUsize = AtomicUsize::new(0);
 pub const CAM_MAGIC: u32 = 0x3143_5256; // "VRC1"
 pub const CAM_HEAD: usize = 16;
@@ -351,7 +352,7 @@ fn cam_block() -> usize {
 ///
 /// # Safety
 /// `frame` is the game's frame copy of the current call (at least 0x60 bytes).
-unsafe fn publish_cam(frame: usize, eye: u32, seq: u32, count: u32, aspect: f32) {
+unsafe fn publish_cam(frame: usize, eye: u32, seq: u32, count: u32, aspect: f32, shift: u32) {
     let base = cam_block();
     if base == 0 || count == 0 {
         return;
@@ -375,6 +376,7 @@ unsafe fn publish_cam(frame: usize, eye: u32, seq: u32, count: u32, aspect: f32)
     );
     w(20, seq);
     w(88, aspect.to_bits());
+    w(92, shift);
     for k in 0..16 {
         w(
             24 + k * 4,
@@ -893,7 +895,10 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         // the host can be told.
         let fov = f32::from_bits(DRAWN_FOV.load(Ordering::Relaxed));
         let aspect = put_shape(fov, seq != 0 && !external && !paused() && cam_block() != 0);
-        publish_cam(frame, eye, seq, STAMPS.load(Ordering::Relaxed), aspect);
+        // (0.9.203) And only what this eye sees (lens.rs).
+        let shift = crate::lens::put(viewport, eye, aspect != 0.0);
+        let count = STAMPS.load(Ordering::Relaxed);
+        publish_cam(frame, eye, seq, count, aspect, shift);
     }
     IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
 }
@@ -1208,7 +1213,7 @@ fn mark_at(p: usize) -> bool {
 }
 
 /// The mark of the page of ours that would be at `p`.
-fn page_mark(p: usize) -> Option<u64> {
+pub(crate) fn page_mark(p: usize) -> Option<u64> {
     let mut got = alloc::vec::Vec::new();
     if p == 0 || crate::camfind::read_bytes(p + MARK_AT, 8, &mut got) != 8 {
         return None;
@@ -1217,7 +1222,7 @@ fn page_mark(p: usize) -> Option<u64> {
 }
 
 /// A page of executable memory within reach of a rel32 from `site`.
-unsafe fn alloc_near(site: usize) -> Option<usize> {
+pub(crate) unsafe fn alloc_near(site: usize) -> Option<usize> {
     type Alloc = unsafe extern "system" fn(*const c_void, usize, u32, u32) -> *mut u8;
     let alloc: Alloc = core::mem::transmute(proc("VirtualAlloc")?);
     let gran = 0x1_0000usize;
@@ -1242,11 +1247,19 @@ unsafe fn alloc_near(site: usize) -> Option<usize> {
 /// Changes the call's rel32 from `old` to `new` with one locked 16-byte compare-and-swap over the
 /// line holding the whole instruction (a thread running the call sees the old or the new one).
 unsafe fn patch_rel(site: usize, old: i32, new: i32) -> Result<(), String> {
+    patch_line(site + 1, &old.to_le_bytes(), &new.to_le_bytes())
+}
+
+/// Changes the bytes at `at` from `old` to `new` (as many; all in one 16-byte line) the same way.
+pub(crate) unsafe fn patch_line(at: usize, old: &[u8], new: &[u8]) -> Result<(), String> {
+    if old.len() != new.len() || (at & 0xF) + old.len() > 16 {
+        return Err("not within one 16-byte line".into());
+    }
     type Protect = unsafe extern "system" fn(*const c_void, usize, u32, *mut u32) -> i32;
     type Flush = unsafe extern "system" fn(*mut c_void, *const c_void, usize) -> i32;
     type Cur = unsafe extern "system" fn() -> *mut c_void;
     let protect: Protect = core::mem::transmute(proc("VirtualProtect").ok_or("no VirtualProtect")?);
-    let line = site & !0xF;
+    let line = at & !0xF;
     let mut was = 0u32;
     if protect(line as *const c_void, 16, 0x40, &mut was) == 0 {
         return Err("VirtualProtect refused".into());
@@ -1258,11 +1271,11 @@ unsafe fn patch_rel(site: usize, old: i32, new: i32) -> Result<(), String> {
     let mut bytes = [0u8; 16];
     bytes[..8].copy_from_slice(&cur[0].to_le_bytes());
     bytes[8..].copy_from_slice(&cur[1].to_le_bytes());
-    let off = site - line + 1;
-    let ok_before = bytes[off..off + 4] == old.to_le_bytes();
+    let part = at - line..at - line + old.len();
+    let ok_before = bytes[part.clone()] == *old;
     let mut done = false;
     if ok_before {
-        bytes[off..off + 4].copy_from_slice(&new.to_le_bytes());
+        bytes[part].copy_from_slice(new);
         let lo = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
         let hi = u64::from_le_bytes(bytes[8..].try_into().unwrap_or([0; 8]));
         done = cas16(line, cur[0], cur[1], lo, hi);
@@ -1277,7 +1290,7 @@ unsafe fn patch_rel(site: usize, old: i32, new: i32) -> Result<(), String> {
     if done {
         Ok(())
     } else {
-        Err("the call changed while it was patched".into())
+        Err("the code changed while it was patched".into())
     }
 }
 
@@ -1379,6 +1392,7 @@ pub fn unload() {
     set_shape(None);
     let page = PAGE_AT.swap(0, Ordering::AcqRel);
     if page == 0 {
+        crate::lens::unload();
         return;
     }
     // SAFETY: our own page; the slot is an aligned pointer-sized field.
@@ -1389,6 +1403,7 @@ pub fn unload() {
     {
         core::hint::spin_loop();
     }
+    crate::lens::unload();
 }
 
 #[cfg(test)]

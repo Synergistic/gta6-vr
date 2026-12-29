@@ -89,6 +89,7 @@ pub(crate) struct Pending {
     serial: u64,
     fov_deg: f32,
     aspect: f32,
+    shift: [f32; 2],
     /// The eye the mod drew it for (0 none, 1 left, 2 right).
     eye: u8,
     /// Of pictures in a row: 1 the first (subfolder a), 2 the second (b)...; 0 a single one.
@@ -171,7 +172,7 @@ pub(crate) unsafe fn record(
     back: &ID3D12Resource,
     back_desc: &D3D12_RESOURCE_DESC,
     depth: Option<&Depth>,
-    (fov_deg, aspect): (f32, f32),
+    (fov_deg, aspect, shift): (f32, f32, [f32; 2]),
     eye: u8,
 ) -> Option<Pending> {
     let depth = depth?;
@@ -227,6 +228,7 @@ pub(crate) unsafe fn record(
         serial: depth.serial,
         fov_deg,
         aspect,
+        shift,
         eye,
         pair_at,
     })
@@ -294,8 +296,8 @@ pub(crate) fn finish(p: Pending, fence: ID3D12Fence, value: u64) {
                     Some((format!("estereo_motion_{w}x{h}.rg16f"), rows(buffer, fp, 4)?))
                 });
                 let mut info = format!(
-                    "color = {color_name}\ncolor_width = {cw}\ncolor_height = {ch}\ncolor_format = {}\ndepth = {depth_name}\ndepth_width = {dw}\ndepth_height = {dh}\ndepth_used_width = {}\ndepth_used_height = {}\ndepth_serial = {}\nfov_deg = {}\naspect = {}\neye = {}\n",
-                    p.color_format, p.used.0, p.used.1, p.serial, p.fov_deg, p.aspect, p.eye
+                    "color = {color_name}\ncolor_width = {cw}\ncolor_height = {ch}\ncolor_format = {}\ndepth = {depth_name}\ndepth_width = {dw}\ndepth_height = {dh}\ndepth_used_width = {}\ndepth_used_height = {}\ndepth_serial = {}\nfov_deg = {}\naspect = {}\nshift_x = {}\nshift_y = {}\neye = {}\n",
+                    p.color_format, p.used.0, p.used.1, p.serial, p.fov_deg, p.aspect, p.shift[0], p.shift[1], p.eye
                 );
                 info.push_str(&p.of);
                 if let Some((name, _)) = &motion {

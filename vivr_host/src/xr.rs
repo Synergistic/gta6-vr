@@ -541,6 +541,34 @@ struct Chain {
     released: bool,
 }
 
+/// What the runtime says of the eyes: how far apart (m), how high they see (radians) and how far to
+/// a side either does (a tangent); and each one's angles (left, right, up, down; radians).
+#[derive(Clone, Copy)]
+struct Eyes {
+    ipd: f32,
+    vertical: f32,
+    side: f32,
+    each: [[f32; 4]; 2],
+}
+
+/// The view a picture was drawn with: how high (degrees), its shape and its shift.
+#[derive(Clone, Copy)]
+struct Lens {
+    fov_deg: f32,
+    aspect: f32,
+    shift: [f32; 2],
+}
+
+impl Lens {
+    fn of(f: &Frame) -> Lens {
+        Lens {
+            fov_deg: f.fov_deg,
+            aspect: f.aspect,
+            shift: f.shift,
+        }
+    }
+}
+
 /// The picture in the headset's swapchain now.
 #[derive(Clone, Copy)]
 struct Shown {
@@ -551,6 +579,8 @@ struct Shown {
     height: u32,
     /// (0.5.51) The shape of the view in it (`Frame::aspect`).
     aspect: f32,
+    /// (0.5.107) The view in each eye's picture (left, right; the same, in the one for both).
+    lens: [Lens; 2],
     /// It is in the two eye swapchains (a picture for each eye), not in the one for both.
     stereo: bool,
     /// (0.5.12, pure alternate eyes) Each eye's picture is its own, drawn with its own head pose
@@ -663,6 +693,11 @@ struct Session<'a> {
     /// the picture is around the head with the interface out of it.
     square: f32,
     square_ok: bool,
+    /// (0.5.107) Each eye's own view is asked for (`lens_view`), how many times that changed, and the
+    /// last picture was drawn for one eye.
+    lens: bool,
+    lens_times: u32,
+    turns: bool,
     /// (0.5.52) Wider while the head turns (`square_turn_ms`).
     turn_wide: crate::turnwide::TurnWide,
     pose_published: bool,
@@ -884,6 +919,9 @@ impl<'a> Session<'a> {
             game_fov_deg: 0.0,
             square: 0.0,
             square_ok: false,
+            lens: false,
+            lens_times: 0,
+            turns: false,
             turn_wide: crate::turnwide::TurnWide::default(),
             pose_published: false,
             last_head_seq: 0,
@@ -1148,7 +1186,7 @@ impl<'a> Session<'a> {
 
     /// The distance between the eyes, the headset's vertical field of view (radians) and how far
     /// to a side either eye sees (a tangent), when the runtime says.
-    unsafe fn locate_eyes(&self, time: xr::Time) -> Option<(f32, f32, f32)> {
+    unsafe fn locate_eyes(&self, time: xr::Time) -> Option<Eyes> {
         let info = xr::ViewLocateInfo {
             ty: xr::StructureType::VIEW_LOCATE_INFO,
             next: std::ptr::null(),
@@ -1197,7 +1235,14 @@ impl<'a> Session<'a> {
             .fold(0.0f32, f32::max)
             .min(1.4)
             .tan();
-        (ipd.is_finite() && vertical.is_finite() && vertical > 0.1).then_some((ipd, vertical, side))
+        let angles = |f: &xr::Fovf| [f.angle_left, f.angle_right, f.angle_up, f.angle_down];
+        let each = [angles(&views[0].fov), angles(&views[1].fov)];
+        (ipd.is_finite() && vertical.is_finite() && vertical > 0.1).then_some(Eyes {
+            ipd,
+            vertical,
+            side,
+            each,
+        })
     }
 
     /// Publishes the head for the mod and remembers it by its sequence number.
@@ -1206,14 +1251,14 @@ impl<'a> Session<'a> {
         cfg: &Config,
         head: Option<Pose>,
         placed: bool,
-        eyes: Option<(f32, f32, f32)>,
+        eyes: Option<Eyes>,
         at: xr::Time,
     ) {
         let wanted = if cfg.fov_v_deg > 0.0 {
             cfg.fov_v_deg
         } else {
             match eyes {
-                Some((_, vertical, _)) => vertical.to_degrees() * cfg.fov_margin,
+                Some(e) => e.vertical.to_degrees() * cfg.fov_margin,
                 None => 0.0,
             }
         };
@@ -1237,22 +1282,44 @@ impl<'a> Session<'a> {
                 && crate::cam::ready();
             let square = eyes
                 .filter(|_| cfg.square_view && self.square_ok && !cfg.fov_horizontal)
-                .and_then(|(_, _, side)| {
-                    math::square_aspect(side, half_v.tan(), cfg.square_margin, 16.0 / 9.0)
+                .and_then(|e| {
+                    math::square_aspect(e.side, half_v.tan(), cfg.square_margin, 16.0 / 9.0)
                 });
             if (square.unwrap_or(0.0) - self.square).abs() > 0.02 {
                 self.square = square.unwrap_or(0.0);
                 log!(
                     "headset: the game is asked for a view of shape {:.3} (the eyes see up to {:.3} to a side and {:.3} up, as tangents)",
                     square.unwrap_or(16.0 / 9.0),
-                    eyes.map_or(0.0, |e| e.2),
+                    eyes.map_or(0.0, |e| e.side),
                     half_v.tan()
                 );
+            }
+            let lens = eyes
+                .filter(|_| square.is_some() && self.lens_ok(cfg))
+                .and_then(|e| math::EyeView::of(e.each[0], e.each[1]))
+                .map(|v| v.times(cfg.square_margin, cfg.fov_margin))
+                .filter(|v| (GAME_FOV_MIN..GAME_FOV_MAX).contains(&v.fov_deg()));
+            if lens.is_some() != self.lens {
+                self.lens = lens.is_some();
+                self.lens_times += 1;
+                // (Off and on with the weapon wheel: not a line each time.)
+                if self.lens_times <= 6 {
+                    log!(
+                        "headset: lens_view: {} (the eyes see, in degrees left, right, up, down: {:.1?} and {:.1?})",
+                        match lens {
+                            Some(v) => format!("the game is asked for each eye's own view, {v:.3?}"),
+                            None => "the same view for both eyes".into(),
+                        },
+                        eyes.map_or([0.0; 4], |e| e.each[0].map(f32::to_degrees)),
+                        eyes.map_or([0.0; 4], |e| e.each[1].map(f32::to_degrees)),
+                    );
+                }
             }
             // (0.5.52) Wider while the head turns: the picture must still cover the eyes when it
             // gets to them. (Not in the log above: it would be a line at each turn.)
             let shape = match (square, eyes) {
-                (Some(usual), Some((_, _, side))) => {
+                _ if lens.is_some() => 16.0 / 9.0,
+                (Some(usual), Some(Eyes { side, .. })) => {
                     let tv = half_v.tan();
                     let shape = self.turn_wide.step(
                         head,
@@ -1271,6 +1338,19 @@ impl<'a> Session<'a> {
             let half_h = (half_v.tan() * shape).atan();
             fov = [-half_h, half_h, half_v, -half_v];
             flags |= shm::FLAG_FOV;
+            // (0.5.107) Of each eye, only what it sees.
+            if let (Some(v), Some(Eyes { side, .. })) = (lens, eyes) {
+                let tv = v.half().1;
+                let v = v.turned(self.turn_wide.step(
+                    head,
+                    at.as_nanos(),
+                    side,
+                    v.out,
+                    cfg.square_turn_ms,
+                ));
+                self.game_fov_deg = v.fov_deg();
+                fov = v.angles(math::asked_shape(v.half().0 / tv));
+            }
         }
         let mut pose = head.unwrap_or(Pose::IDENTITY);
         // Out of focus (headset off, the runtime's menu) or just after a recentre, the head's
@@ -1320,7 +1400,7 @@ impl<'a> Session<'a> {
             time_us: self.started.elapsed().as_micros() as u64,
             orient: pose.q,
             pos: pose.p,
-            ipd: eyes.map_or(0.0, |e| e.0),
+            ipd: eyes.map_or(0.0, |e| e.ipd),
             fov,
             frame: self.frame_no,
         });
@@ -1330,6 +1410,21 @@ impl<'a> Session<'a> {
             self.history[(seq as usize >> 1) % HISTORY] = (seq, pose);
         }
         self.head = head;
+    }
+
+    /// (0.5.107) The game can be asked for a view of its own for each eye now: every picture is drawn for
+    /// one eye, and the other's is made by us or is its own last one; and the mod knows how. Not with
+    /// the weapon wheel or the markers open: they are kept in the world from one picture to the next.
+    fn lens_ok(&self, cfg: &Config) -> bool {
+        cfg.lens_view
+            && cfg.stereo
+            && cfg.stereo_alternate
+            && cfg.stereo_alternate_pure
+            && cfg.own_other_eye
+            && cfg.fov_v_deg <= 0.0
+            && self.turns
+            && crate::cam::knows_shift()
+            && !crate::pad::weapon_wheel()
     }
 
     fn pose_of(&self, seq: u32) -> Option<Pose> {
@@ -2235,7 +2330,9 @@ impl<'a> Session<'a> {
                             o.slot != frame.slot
                                 && (o.fov_deg - frame.fov_deg).abs() < cuts::FOV_JUMP_DEG
                                 // (0.5.51) Both eyes are shown with one shape.
-                                && (o.aspect - frame.aspect).abs() < 0.001
+                                // (0.5.107: but for each eye's own view, shown as it was drawn.)
+                                && ((o.aspect - frame.aspect).abs() < 0.001
+                                    || cfg.stereo_alternate_pure && frame.shift != [0.0; 2])
                                 // (0.5.104) At a cut of a scene the other eye's is of the shot
                                 // before: that eye's is made from this one instead.
                                 && !(shm::scene()
@@ -2293,6 +2390,7 @@ impl<'a> Session<'a> {
         let ui_drawn = ui_index.is_some() && taken.as_ref().is_some_and(|(f, _, _)| f.ui.is_some());
         // (0.5.12) Pure alternate eyes: which pictures went to which eye, for their poses.
         let mut pure_pair: Option<(usize, u32)> = None;
+        let mut lens = taken.as_ref().map(|(f, _, _)| [Lens::of(f); 2]);
         let drawn = match &taken {
             // (A frame that came without its depth in between is drawn the same for both eyes.)
             Some((frame, fence, value)) if stereo => {
@@ -2310,6 +2408,9 @@ impl<'a> Session<'a> {
                             == crate::render::Alt::OwnOld
                         {
                             pure_pair = other.as_ref().map(|f| (e, f.pose_seq));
+                            if let (Some(l), Some(f)) = (lens.as_mut(), other.as_ref()) {
+                                l[o] = Lens::of(f);
+                            }
                             self.stats.alternate_pure += 1;
                         }
                     }
@@ -2327,6 +2428,14 @@ impl<'a> Session<'a> {
                     // (0.5.19) PureDark made the other eye from this frame: both eyes have its pose.
                     pure_pair = None;
                     self.stats.puredark += 1;
+                    // (0.5.107) With the shape of this frame, for that eye.
+                    if let Some(e) = crate::render::drawn_for(frame.eye) {
+                        let own = Lens::of(frame);
+                        let [x, y] = own.shift;
+                        let mut l = [own; 2];
+                        l[1 - e].shift = [-x, y];
+                        lens = Some(l);
+                    }
                 }
                 r
             }
@@ -2408,12 +2517,14 @@ impl<'a> Session<'a> {
                 );
             }
         }
+        self.turns = frame.eye != 0;
         self.shown = Some(Shown {
             pose,
             fov_deg: frame.fov_deg,
             width: frame.width,
             height: frame.height,
             aspect: frame.aspect,
+            lens: lens.unwrap_or([Lens::of(&frame); 2]),
             stereo,
             eye_poses,
             pose_seq: frame.pose_seq,
@@ -2513,8 +2624,8 @@ impl<'a> Session<'a> {
             let _ = held;
         }
         let eyes = self.locate_eyes(time);
-        if let Some((ipd, _, _)) = eyes {
-            self.ipd = ipd;
+        if let Some(e) = eyes {
+            self.ipd = e.ipd;
         }
         self.publish(&cfg, head, placed, eyes, ahead);
         // (0.5.18) `aim_eye`: while aiming the parallax goes to the other eye over 120 ms (idea from
@@ -2590,7 +2701,7 @@ impl<'a> Session<'a> {
             image_array_index: 0,
         };
         // The field of view a picture drawn by the game with `shown` covers.
-        let tangents = |shown: &Shown| {
+        let tangents = |shown: &Lens| {
             let fov_deg = if shown.fov_deg >= GAME_FOV_MIN * 0.5 {
                 shown.fov_deg
             } else {
@@ -2598,13 +2709,13 @@ impl<'a> Session<'a> {
             };
             math::fov_tangents(fov_deg, shown.aspect, cfg.fov_horizontal, cfg.image_scale)
         };
-        let fov_of = |shown: &Shown| {
-            let (th, tv) = tangents(shown);
+        let fov_of = |shown: &Lens| {
+            let [left, right, up, down] = math::covers(tangents(shown), shown.shift);
             xr::Fovf {
-                angle_left: -th.atan(),
-                angle_right: th.atan(),
-                angle_up: tv.atan(),
-                angle_down: -tv.atan(),
+                angle_left: left,
+                angle_right: right,
+                angle_up: up,
+                angle_down: down,
             }
         };
         let mut in_scope = false;
@@ -2616,7 +2727,6 @@ impl<'a> Session<'a> {
                 // The pose the game drew the picture with; each eye's picture was made for that
                 // eye's own place, half the distance between the eyes to its side.
                 let pose = shown.pose.or(self.head).unwrap_or(Pose::IDENTITY);
-                let fov = fov_of(&shown);
                 let view = |eye: usize| {
                     // (0.5.12) Pure alternate eyes: each eye's own picture with its own pose.
                     let pose = shown.eye_poses.and_then(|p| p[eye]).unwrap_or(pose);
@@ -2634,7 +2744,7 @@ impl<'a> Session<'a> {
                         ty: xr::StructureType::COMPOSITION_LAYER_PROJECTION_VIEW,
                         next: std::ptr::null(),
                         pose: to_xr(at),
-                        fov,
+                        fov: fov_of(&shown.lens[eye]),
                         sub_image: sub_image(&eyes[eye]),
                     }
                 };
@@ -2726,7 +2836,7 @@ impl<'a> Session<'a> {
                     // The pose the game drew this picture with; without one (forced VR mode, or a
                     // label too old), the head now: the picture then moves with the head.
                     let pose = shown.pose.or(self.head).unwrap_or(Pose::IDENTITY);
-                    let fov = fov_of(&shown);
+                    let fov = fov_of(&shown.lens[0]);
                     // One flat picture for both eyes, from the head's own place: it is seen far away.
                     let view = || xr::CompositionLayerProjectionView {
                         ty: xr::StructureType::COMPOSITION_LAYER_PROJECTION_VIEW,
@@ -2864,7 +2974,7 @@ impl<'a> Session<'a> {
                 let over = self
                     .ui_of
                     .filter(|_| self.ui_markers && !in_scope)
-                    .and_then(|s| s.pose.map(|p| (p, tangents(&s))));
+                    .and_then(|s| s.pose.map(|p| (p, tangents(&s.lens[0]))));
                 if let Some((drawn, tan)) = over {
                     let quad =
                         |(at, size): (Pose, [f32; 2]), px: [i32; 4]| xr::CompositionLayerQuad {

@@ -795,6 +795,8 @@ fn clip_to_clip(now: &Cam, then: &Cam, aspect: f64, frames: u32) -> Option<[f32;
         return None;
     }
     // (1 / tan across, 1 / tan up, and depth = b / distance - a.)
+    // (0.5.107) And how far off the middle each was drawn (`lens_view`).
+    let (sa, sb) = (now.shift.map(f64::from), then.shift.map(f64::from));
     let lens = |c: &Cam| {
         let up = 1.0 / (f64::from(c.fov_deg).to_radians() * 0.5).tan();
         let shape = if c.aspect > 0.0 {
@@ -811,7 +813,7 @@ fn clip_to_clip(now: &Cam, then: &Cam, aspect: f64, frames: u32) -> Option<[f32;
         [1.0 / nx, 0.0, 0.0, 0.0],
         [0.0, 1.0 / ny, 0.0, 0.0],
         [0.0, 0.0, 0.0, 1.0 / nb],
-        [0.0, 0.0, -1.0, na / nb],
+        [sa[0] / nx, sa[1] / ny, -1.0, na / nb],
     ];
     let mut view = [[0f64; 4]; 4];
     for (i, r) in view.iter_mut().enumerate().take(3) {
@@ -826,7 +828,7 @@ fn clip_to_clip(now: &Cam, then: &Cam, aspect: f64, frames: u32) -> Option<[f32;
     let to_clip = [
         [tx, 0.0, 0.0, 0.0],
         [0.0, ty, 0.0, 0.0],
-        [0.0, 0.0, ta, -1.0],
+        [sb[0], sb[1], ta, -1.0],
         [0.0, 0.0, tb, 0.0],
     ];
     let mul = |x: &[[f64; 4]; 4], y: &[[f64; 4]; 4]| -> [[f64; 4]; 4] {

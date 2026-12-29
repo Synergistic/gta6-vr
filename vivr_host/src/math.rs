@@ -108,6 +108,84 @@ pub(crate) fn square_aspect(side: f32, tv: f32, margin: f32, widest: f32) -> Opt
         .then_some(aspect.max(0.75))
 }
 
+/// (0.5.107) What an eye sees, as tangents: out to its own side, towards the nose, up and down. The
+/// other eye's is the same in the mirror.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct EyeView {
+    pub out: f32,
+    pub nose: f32,
+    pub up: f32,
+    pub down: f32,
+}
+
+impl EyeView {
+    /// All that either eye sees, from each one's angles (left, right, up, down; radians). `None`: not a view
+    /// that a picture can be made of.
+    pub(crate) fn of(left: [f32; 4], right: [f32; 4]) -> Option<EyeView> {
+        let most = |a: f32, b: f32| a.max(b).min(1.4).tan();
+        let v = EyeView {
+            out: most(-left[0], right[1]),
+            nose: most(left[1], -right[0]),
+            up: most(left[2], right[2]),
+            down: most(-left[3], -right[3]),
+        };
+        let all = [v.out, v.nose, v.up, v.down];
+        all.iter()
+            .all(|t| t.is_finite() && (0.2..6.0).contains(t))
+            .then_some(v)
+    }
+
+    /// Wider to both sides by `side` and higher both ways by `tall` (times).
+    pub(crate) fn times(self, side: f32, tall: f32) -> EyeView {
+        EyeView {
+            out: self.out * side,
+            nose: self.nose * side,
+            up: self.up * tall,
+            down: self.down * tall,
+        }
+    }
+
+    /// Wider to both sides by as many degrees as takes the outer one to the tangent `out`.
+    pub(crate) fn turned(self, out: f32) -> EyeView {
+        let more = (out.atan() - self.out.atan()).max(0.0);
+        EyeView {
+            out: self.out.max(out),
+            nose: (self.nose.atan() + more).min(1.4).tan(),
+            ..self
+        }
+    }
+
+    /// Half its width and half its height.
+    pub(crate) fn half(&self) -> (f32, f32) {
+        ((self.out + self.nose) * 0.5, (self.up + self.down) * 0.5)
+    }
+
+    /// The vertical angle of a view as high with as much up as down (degrees).
+    pub(crate) fn fov_deg(&self) -> f32 {
+        2.0 * self.half().1.atan().to_degrees()
+    }
+
+    /// The left eye's angles as the mod takes them (left, right, up, down; radians), of the shape
+    /// `aspect` (about the same middle).
+    pub(crate) fn angles(&self, aspect: f32) -> [f32; 4] {
+        let half = self.half().1 * aspect;
+        let middle = (self.nose - self.out) * 0.5;
+        [middle - half, middle + half, self.up, -self.down].map(f32::atan)
+    }
+}
+
+/// The angles a picture covers (left, right, up, down; radians): half its width and height as
+/// tangents, and its shift (`Cam::shift`).
+pub(crate) fn covers((th, tv): (f32, f32), shift: [f32; 2]) -> [f32; 4] {
+    [
+        th * (shift[0] - 1.0),
+        th * (shift[0] + 1.0),
+        tv * (shift[1] + 1.0),
+        tv * (shift[1] - 1.0),
+    ]
+    .map(f32::atan)
+}
+
 /// (0.5.54) The shape as it is asked of the mod. vivr takes them up to 2.6 (viewport.rs), and 16:9 is
 /// how it is told to leave the game's own: one that is really wanted goes a little over it (with a
 /// picture that is not 16:9 the game's own would be narrower).
@@ -466,6 +544,32 @@ impl Markers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_eye_is_asked_what_it_sees() {
+        let rad = |a: [f32; 4]| a.map(f32::to_radians);
+        let (left, right) = ([-54.0, 42.0, 44.0, -55.0], [-42.0, 54.0, 44.0, -55.0]);
+        let v = EyeView::of(rad(left), rad(right)).unwrap();
+        let ((tx, ty), a) = (v.half(), v.angles(v.half().0 / v.half().1));
+        for (a, want) in a.iter().zip(rad(left)) {
+            assert!((a - want).abs() < 1e-5);
+        }
+        assert!((v.fov_deg() - 100.2).abs() < 0.2 && (tx / ty - 0.951).abs() < 0.002);
+        // What it covers is what was asked, from the shift the mod draws it with.
+        let shift = [(v.nose - v.out) / (2.0 * tx), (v.up - v.down) / (2.0 * ty)];
+        for (a, want) in covers((tx, ty), shift).iter().zip(rad(left)) {
+            assert!((a - want).abs() < 1e-5);
+        }
+        // No shift: as it always was.
+        let c = covers((1.2, 0.9), [0.0; 2]);
+        assert_eq!([c[0], c[3]], [-c[1], -c[2]]);
+        // Wider in a turn: by the same angle to both sides.
+        let t = v.turned(60f32.to_radians().tan());
+        assert!((t.nose.atan().to_degrees() - 48.0).abs() < 1e-3 && t.up == v.up);
+        assert_eq!(v.turned(0.1), v);
+        assert!(EyeView::of([0.0; 4], [0.0; 4]).is_none());
+        assert!(EyeView::of([f32::NAN; 4], [f32::NAN; 4]).is_none());
+    }
 
     #[test]
     fn the_markers_open_when_held_and_close_when_told() {

@@ -34,10 +34,14 @@ cbuffer C : register(b0) {
     float near_plane;
     float bar;           // the picture's black bar at each side, left out (pixels)
     float full;          // the picture's width with them
-    float3 unused;
+    float2 lens;         // how far off the middle the made eye's view is (parts of half the picture, right and up)
+    float aside;         // pixels further to the side a far point is in it than in the frame, whose view is the
+                         // other eye's (as `shift`, and always to the same side as it)
     float4 kept_right;   // the camera of what was kept seen from the last picture's (rows; w: the way there)
     float4 kept_up;
     float4 kept_back;
+    float2 old_extent;   // the last picture's `extent` and `lens`
+    float2 old_lens;
 };
 
 Texture2D<float>  depth     : register(t0);
@@ -77,15 +81,20 @@ bool goes_to(float before, float a, float b, float after) {
 
 // How a still point of the made picture moved since the made eye's last one, from the cameras.
 // `z` 0: only what the turn of the head did.
-float2 between(float2 at, float z, float4 right, float4 up, float4 back) {
+// `from` and `to`: the extent (xy) and the lens (zw) of the two pictures.
+float2 between(float2 at, float z, float4 right, float4 up, float4 back, float4 from, float4 to) {
     float2 p = at + 0.5;
-    float3 v = float3((p / float2(size) * 2 - 1) * float2(extent.x, -extent.y), -1);
+    float3 v = float3(((p / float2(size) * 2 - 1) * float2(1, -1) + from.zw) * from.xy, -1);
     float3 q = float3(dot(right.xyz, v), dot(up.xyz, v), dot(back.xyz, v));
     q += float3(right.w, up.w, back.w) * (z / near_plane);
     if (-q.z <= 0.1) return 0;
-    return (0.5 + float2(0.5, -0.5) / extent * q.xy / -q.z) * float2(size) - p;
+    return (0.5 + float2(0.5, -0.5) * (q.xy / -q.z / to.xy - to.zw)) * float2(size) - p;
 }
-float2 with_head(float2 at, float z) { return between(at, z, old_right, old_up, old_back); }
+float2 with_head(float2 at, float z) {
+    return between(at, z, old_right, old_up, old_back, float4(extent, lens), float4(old_extent, old_lens));
+}
+// How many pixels to the side of its place in the frame a point is in the made picture.
+float over(float z) { return aside + shift * z; }
 
 // --- 1 ---
 
@@ -158,14 +167,14 @@ void guide_cs(uint3 id : SV_DispatchThreadID) {
         // (The motion leads to the picture before, the other eye's: from there the eye's shift
         // is taken out again, and what is left is how the point moved for the made eye.)
         float2 m = motion.Load(int3(t[n], 0)).xy * motion_scale * ratio;
-        if (!all(abs(m) < float2(size))) m = float2(shift * z[n], 0);
-        total += float4(z[n], m.x - shift * z[n], m.y, 1) * w[n];
+        if (!all(abs(m) < float2(size))) m = float2(over(z[n]), 0);
+        total += float4(z[n], m.x - over(z[n]), m.y, 1) * w[n];
     }
     total /= max(total.w, 1e-6);
     if (!(flags & 2)) {
         // The last picture is older than the motion: as if the world stood still, and what is
         // nearer than a metre went with the head.
-        total.yz = with_head(float2(float(id.x) + shift * total.x, id.y), total.x < near_plane ? total.x : 0);
+        total.yz = with_head(float2(float(id.x) + over(total.x), id.y), total.x < near_plane ? total.x : 0);
     }
     out_guide[id.xy] = total.x;
     out_way[id.xy] = clamp(total.yz, -16000.0, 16000.0);
@@ -221,7 +230,7 @@ void scatter_cs(uint3 id : SV_DispatchThreadID) {
     float z0 = shaped.Load(int3(x, y, 0));
     if (z0 < 0) return;
     float z1 = x + 1 < int(size.x) ? shaped.Load(int3(x + 1, y, 0)) : -1;
-    float a = float(x) + shift * z0;
+    float a = float(x) + over(z0);
     float before = x > 0 ? shaped.Load(int3(x - 1, y, 0)) : -1;
     float after = x + 2 < int(size.x) ? shaped.Load(int3(x + 2, y, 0)) : -1;
     if (!goes_to(before, z0, z1, after)) {
@@ -232,7 +241,7 @@ void scatter_cs(uint3 id : SV_DispatchThreadID) {
         if (p >= 0 && p < int(size.x)) InterlockedMax(out_landed[int2(p, y)], packed(z0, x));
         return;
     }
-    float b = float(x + 1) + shift * z1;
+    float b = float(x + 1) + over(z1);
     if (b < a) return; // the side turned away
     int from = max(int(ceil(a)), 0), to = min(min(int(floor(b)), from + 64), int(size.x) - 1);
     [loop] for (int q = from; q <= to; q++) {
@@ -392,7 +401,7 @@ void keep_cs(uint3 id : SV_DispatchThreadID) {
     [branch] if (flags & 8) {
         float z = 0;
         [loop] for (int k = 0; k < 5; k++) {
-            float2 o = p + between(p, z, kept_right, kept_up, kept_back);
+            float2 o = p + between(p, z, kept_right, kept_up, kept_back, float4(old_extent, old_lens), float4(old_extent, old_lens));
             if (any(o < -0.5) || any(o > float2(size) - 0.5)) break;
             float4 was = kept_there(kept_old, o);
             if (was.a < 0) break;
@@ -505,7 +514,7 @@ float3 frame_at(int2 p) {
     float before = x > 0 ? shaped.Load(int3(x - 1, p.y, 0)) : -1;
     float after = x + 2 <= last ? shaped.Load(int3(x + 2, p.y, 0)) : -1;
     if (!goes_to(before, z0, z1, after)) return c0;
-    float a = shift * z0, b = 1 + shift * z1;
+    float a = over(z0), b = 1 + over(z1);
     float t = b > a ? saturate((float(p.x - x) - a) / (b - a)) : 0;
     float3 c1 = frame_px(int2(min(x + 1, last), p.y));
     float3 d0 = frame_px(int2(max(x - 1, 0), p.y));
@@ -520,14 +529,14 @@ float4 show(float3 c, float3 mark) { return float4((flags & 4) ? lerp(c, mark, 0
 // A thing this far at this column of the made picture is past the frame's border: that the frame does
 // not show it says nothing.
 bool past_border(int x, float z) {
-    float at = float(x) - shift * z;
+    float at = float(x) - over(z);
     return at < 0 || at > size.x - 1.0;
 }
 
 // Can a thing this far be at this point of the made picture? The frame would show it, if nothing nearer
 // was before it there.
 bool could_be(int2 p, float z) {
-    float at = float(p.x) - shift * z;
+    float at = float(p.x) - over(z);
     if (at < 0 || at > size.x - 1.0) return true;
     int x = int(round(at)), last = int(size.x) - 1;
     float most = max(guide.Load(int3(x, p.y, 0)),
@@ -729,6 +738,34 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 }
                 break;
             }
+        }
+    }
+
+    // Where the frame's view ends and this eye's goes on (`lens_view`): however far, nothing there is in
+    // the frame. This eye's own last picture had it, where the cameras say; what is within reach went with
+    // the head's turn alone (as for a last picture that the motion does not lead to).
+    [branch] if (hole && (flags & 1) && aside != 0 && past_border(p.x, 0)) {
+        float2 o = pf + with_head(pf, 0), last = -1;
+        float z = 0, last_z = -1;
+        bool found = false;
+        [loop] for (int k = 0; k < 5 && in_old(o); k++) {
+            float there = old_z(o);
+            found = there > near_plane || abs(there - z) <= 0.02 * z + 1e-6;
+            if (found) break;
+            // (At an edge it goes from one thing to the other and back: the nearer one, then.)
+            if (k == 4) {
+                if (last_z > there) o = last;
+                found = true;
+                break;
+            }
+            last = o;
+            last_z = there;
+            z = there;
+            o = pf + with_head(pf, z);
+        }
+        if (found) {
+            result[p] = show(old_sharp(o), float3(0.2, 0.4, 1));
+            return;
         }
     }
 
