@@ -7,10 +7,13 @@ use serde::{Deserialize, Serialize};
 /// DLSS quality: the size the game draws at before upscaling.
 pub const CALIDADES: [(&str, &str, f32); 4] = [
     ("Rendimiento", "Performance", 0.5),
-    ("Equilibrado (recomendado)", "Balanced (recommended)", 0.58),
+    ("Equilibrado", "Balanced", 0.58),
     ("Calidad", "Quality", 0.67),
     ("Ultra rendimiento", "Ultra performance", 0.33),
 ];
+
+/// The order they are shown in, from the smallest to the largest (`gta6-vr.json` keeps the index above).
+pub const ORDEN: [usize; 4] = [3, 0, 1, 2];
 
 /// The smooth profile: a smaller picture, nearer to the shape each eye sees. Measured on an RTX 4090 it saves
 /// about 3.5 ms a frame; the title's quality levels, all at their lowest, only 1 ms. The engine takes few sizes
