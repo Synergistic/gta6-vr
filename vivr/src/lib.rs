@@ -6591,6 +6591,7 @@ fn register(m: &mut Mod) {
     fingers::set_gun_poses(bool_setting(m, "gun_fingers", true));
     wheel::set_on(bool_setting(m, "wheel_3d", true));
     scene::set_on(bool_setting(m, "scenes_3d", true));
+    scene::set_tilt(bool_setting(m, "scenes_tilt", true));
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
     wall::set_doors(bool_setting(m, "eye_doors", true));

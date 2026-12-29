@@ -15,6 +15,8 @@
 //!   more than 69 degrees), and the new shot starts in front of where the player looks, from the
 //!   very place it is filmed from;
 //! - the field of view is the headset's in every shot, narrow ones too (there from 30 degrees on);
+//! - a shot filmed steeply from above or below starts tilted that way (`scenes_tilt`, 0.9.202; there
+//!   what it shows stays under the view, or over it), and stays so until the next one;
 //! - a frame that comes back with our own view in it (the frozen one of the synced eyes) is not taken
 //!   for the scene's camera.
 
@@ -44,6 +46,17 @@ pub fn set_on(on: bool) {
 
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
+}
+
+static TILT: AtomicBool = AtomicBool::new(true);
+
+/// The setting `scenes_tilt`: shots filmed from above or below start turned that way.
+pub fn set_tilt(on: bool) {
+    TILT.store(on, Ordering::Relaxed);
+}
+
+pub fn tilt() -> bool {
+    TILT.load(Ordering::Relaxed)
 }
 
 /// A scene is on and is to be drawn around the head: the per-call update gives the view meanwhile.
@@ -154,6 +167,10 @@ const STANDS: u8 = 3;
 const LEASH: f32 = 0.87;
 /// The head's movement in a shot, at most (m).
 const REACH: f32 = 1.0;
+/// What is filmed this far above or below the level (radians, 20 degrees) is well in sight with a
+/// level horizon. Only what a shot has besides is made up for by tilting it, so the ground leans no
+/// more than it must.
+const LEVEL: f32 = 0.35;
 /// The place frames are counted from moves in tiles of this (viewport.rs, `TILE_M`): not a jump.
 const TILE_M: f32 = 32.0;
 
@@ -163,6 +180,10 @@ struct Shot {
     set: bool,
     /// The world's heading of the headset's own heading 0.
     turn: f32,
+    /// How far the shot is tilted (radians, positive: up), and the headset's own heading it is
+    /// tilted along. Both stay for the whole shot: a horizon that moves makes sick.
+    tilt: f32,
+    along: f32,
     /// Where the head was when the shot began.
     from: Option<[f32; 3]>,
     /// The scene's camera in the frame before, its last step (`None`: none yet in this shot) and its
@@ -181,6 +202,8 @@ impl Shot {
     const NEW: Self = Self {
         set: false,
         turn: 0.0,
+        tilt: 0.0,
+        along: 0.0,
         from: None,
         yaw: 0.0,
         at: [0.0; 3],
@@ -193,8 +216,8 @@ impl Shot {
 
     /// One frame of the scene's camera `game` (rows right, forward, up, place; the fourth of each is
     /// not ours): the same with the player's view in it, and whether a shot began. `None`: no
-    /// camera's.
-    fn frame(&mut self, game: &[f32; 16], v: &View) -> Option<([f32; 16], bool)> {
+    /// camera's. `tilt`: a steep shot starts tilted.
+    fn frame(&mut self, game: &[f32; 16], v: &View, tilt: bool) -> Option<([f32; 16], bool)> {
         let row = |r: usize| [game[r * 4], game[r * 4 + 1], game[r * 4 + 2]];
         let (yaw, at) = (heading(row(1), row(2))?, row(3));
         let head = heading(v.axes[1], v.axes[2])?;
@@ -222,6 +245,8 @@ impl Shot {
             *self = Self {
                 set: true,
                 turn: wrap(yaw - head),
+                tilt: if tilt { beyond_level(game[6]) } else { 0.0 },
+                along: head,
                 from: v.at,
                 yaw,
                 at,
@@ -254,7 +279,16 @@ impl Shot {
             self.from = v.at;
         }
         let (s, c) = libm::sincosf(self.turn);
-        let to_world = |a: [f32; 3]| [a[0] * c - a[1] * s, a[0] * s + a[1] * c, a[2]];
+        let (st, ct) = libm::sincosf(self.tilt);
+        let (sa, ca) = libm::sincosf(self.along);
+        // The tilt is about the level line across the way the shot began, in the headset's own axes:
+        // the view may be turned later (the leash) without leaning to a side.
+        let to_world = |a: [f32; 3]| {
+            let (x, y) = (a[0] * ca + a[1] * sa, a[1] * ca - a[0] * sa);
+            let (y, z) = (y * ct - a[2] * st, y * st + a[2] * ct);
+            let (x, y) = (x * ca - y * sa, x * sa + y * ca);
+            [x * c - y * s, x * s + y * c, z]
+        };
         let moved = match (v.at, self.from) {
             (Some(now), Some(from)) => {
                 let d: [f32; 3] = core::array::from_fn(|k| now[k] - from[k]);
@@ -272,6 +306,13 @@ impl Shot {
         }
         out.iter().all(|x| x.is_finite()).then_some((out, cut))
     }
+}
+
+/// How much steeper than `LEVEL` something looks (radians, positive: up), from the height of its
+/// forward axis.
+fn beyond_level(up: f32) -> f32 {
+    let pitch = libm::asinf(up.clamp(-1.0, 1.0));
+    pitch - pitch.clamp(-LEVEL, LEVEL)
 }
 
 fn length(v: [f32; 3]) -> f32 {
@@ -331,7 +372,7 @@ pub fn put(game: &[f32; 16], ours: bool) -> Option<([f32; 16], View)> {
     if !ours {
         *kept = Some(*game);
     }
-    let done = kept.as_ref().and_then(|g| shot.frame(g, &v));
+    let done = kept.as_ref().and_then(|g| shot.frame(g, &v, tilt()));
     BUSY.store(false, Ordering::Release);
     let (out, cut) = done?;
     FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -352,6 +393,13 @@ pub fn counts() -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Shot {
+        /// As [`Shot::frame`] with `scenes_tilt` on, as it is by default.
+        fn see(&mut self, game: &[f32; 16], v: &View) -> Option<([f32; 16], bool)> {
+            self.frame(game, v, true)
+        }
+    }
 
     /// Axes looking along the heading `yaw` and up by `pitch` (radians).
     fn axes(yaw: f32, pitch: f32) -> [[f32; 3]; 3] {
@@ -389,9 +437,9 @@ mod tests {
     #[test]
     fn a_shot_starts_in_front_from_where_it_is_filmed() {
         let mut s = Shot::NEW;
-        let game = camera(2.0, -0.5, [10.0, 20.0, 30.0]);
+        let game = camera(2.0, -0.3, [10.0, 20.0, 30.0]);
         let (m, cut) = s
-            .frame(&game, &head(-1.1, 0.2, [0.3, 0.4, 1.6]))
+            .see(&game, &head(-1.1, 0.2, [0.3, 0.4, 1.6]))
             .expect("a camera");
         assert!(cut);
         let (yaw, pitch) = look(&m);
@@ -406,18 +454,62 @@ mod tests {
     fn the_head_turns_and_moves_the_view() {
         let mut s = Shot::NEW;
         let game = camera(1.0, 0.0, [0.0, 0.0, 5.0]);
-        s.frame(&game, &head(0.5, 0.0, [0.0, 0.0, 1.6])).unwrap();
+        s.see(&game, &head(0.5, 0.0, [0.0, 0.0, 1.6])).unwrap();
         // 0.4 to the left, and 0.2 m along the headset's own heading.
         let fwd = axes(0.5, 0.0)[1].map(|x| x * 0.2);
         let v = head(0.9, 0.0, [fwd[0], fwd[1], 1.7]);
-        let (m, cut) = s.frame(&game, &v).unwrap();
+        let (m, cut) = s.see(&game, &v).unwrap();
         assert!(!cut && near(look(&m).0, 1.4));
         let want = axes(1.0, 0.0)[1].map(|x| x * 0.2);
         assert!((m[12] - want[0]).abs() < 1e-4 && (m[13] - want[1]).abs() < 1e-4);
         assert!((m[14] - 5.1).abs() < 1e-4);
         // Never far from where the scene is filmed.
-        let (m, _) = s.frame(&game, &head(0.9, 0.0, [9.0, 0.0, 1.6])).unwrap();
+        let (m, _) = s.see(&game, &head(0.9, 0.0, [9.0, 0.0, 1.6])).unwrap();
         assert!((length([m[12], m[13], m[14] - 5.0]) - REACH).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_shot_from_above_starts_tilted_and_stays_so() {
+        for (pitch, tilt) in [(-1.1, -1.1 + LEVEL), (0.9, 0.9 - LEVEL), (-0.3, 0.0)] {
+            let mut s = Shot::NEW;
+            let game = camera(2.0, pitch, [1.0, 2.0, 3.0]);
+            let v = |yaw, pitch| head(yaw, pitch, [0.0; 3]);
+            let (m, _) = s.see(&game, &v(-1.1, 0.0)).unwrap();
+            let (yaw, seen) = look(&m);
+            assert!(near(yaw, 2.0) && near(seen, tilt), "{yaw} {seen}");
+            // Not leaning to a side, and still three axes at right angles.
+            assert!(m[2].abs() < 1e-3);
+            for (a, b, want) in [
+                (0, 0, 1.0),
+                (4, 4, 1.0),
+                (8, 8, 1.0),
+                (0, 4, 0.0),
+                (4, 8, 0.0),
+            ] {
+                let dot: f32 = (0..3).map(|k| m[a + k] * m[b + k]).sum();
+                assert!((dot - want).abs() < 1e-3);
+            }
+            // The head looks up and down from there, and the camera's own height changes nothing.
+            let (m, cut) = s
+                .see(&camera(2.0, pitch + 0.2, [1.0, 2.0, 3.0]), &v(-1.1, 0.2))
+                .unwrap();
+            assert!(!cut && near(look(&m).1, tilt + 0.2));
+            // The next shot is level again.
+            let (m, cut) = s
+                .see(&camera(0.0, 0.0, [9.0, 9.0, 3.0]), &v(-1.1, 0.0))
+                .unwrap();
+            assert!(cut && near(look(&m).1, 0.0));
+        }
+        // Turned with the camera (the leash), it does not lean to a side.
+        let mut s = Shot::NEW;
+        let v = head(0.6, 0.0, [0.0; 3]);
+        for n in 0..40 {
+            let (m, _) = s.see(&camera(n as f32 * 0.05, -1.0, [0.0; 3]), &v).unwrap();
+            assert!(m[2].abs() < 1e-3 && near(look(&m).1, -1.0 + LEVEL));
+        }
+        // The setting off: level, as larp-vr.
+        let m = Shot::NEW.frame(&camera(0.0, -1.1, [0.0; 3]), &v, false);
+        assert!(near(look(&m.unwrap().0).1, 0.0));
     }
 
     #[test]
@@ -427,7 +519,7 @@ mod tests {
         let mut yaw = 0.0;
         let mut seen = 0.0;
         for _ in 0..40 {
-            let (m, _) = s.frame(&camera(yaw, 0.0, [0.0; 3]), &v).unwrap();
+            let (m, _) = s.see(&camera(yaw, 0.0, [0.0; 3]), &v).unwrap();
             seen = look(&m).0;
             if yaw < LEASH {
                 assert!(near(seen, 0.0), "at {yaw} the view turned to {seen}");
@@ -438,7 +530,7 @@ mod tests {
         let off = wrap(yaw - 0.05 - seen);
         assert!((LEASH - 0.06..LEASH + 0.01).contains(&off), "{off}");
         // And stays as the camera comes back.
-        let (m, _) = s.frame(&camera(yaw - 0.10, 0.0, [0.0; 3]), &v).unwrap();
+        let (m, _) = s.see(&camera(yaw - 0.10, 0.0, [0.0; 3]), &v).unwrap();
         assert!(near(look(&m).0, seen));
     }
 
@@ -449,7 +541,7 @@ mod tests {
         // A camera that goes at 30 m/s: one shot.
         let cuts = (0..30)
             .filter(|&n| {
-                s.frame(&camera(0.0, 0.0, [n as f32 * 1.5, 0.0, 0.0]), &v)
+                s.see(&camera(0.0, 0.0, [n as f32 * 1.5, 0.0, 0.0]), &v)
                     .unwrap()
                     .1
             })
@@ -458,14 +550,14 @@ mod tests {
         // The world's origin moved by a tile meanwhile.
         let mut s = Shot::NEW;
         for _ in 0..2 {
-            s.frame(&camera(0.0, 0.0, [40.0, 3.0, 0.0]), &v).unwrap();
+            s.see(&camera(0.0, 0.0, [40.0, 3.0, 0.0]), &v).unwrap();
         }
-        assert!(!s.frame(&camera(0.0, 0.0, [8.0, 3.0, 0.0]), &v).unwrap().1);
+        assert!(!s.see(&camera(0.0, 0.0, [8.0, 3.0, 0.0]), &v).unwrap().1);
         // Two people talking, filmed by turns; and only a step to the side.
-        let (m, cut) = s.frame(&camera(2.5, 0.0, [9.0, 5.0, 0.0]), &v).unwrap();
+        let (m, cut) = s.see(&camera(2.5, 0.0, [9.0, 5.0, 0.0]), &v).unwrap();
         assert!(cut && near(look(&m).0, 2.5));
-        s.frame(&camera(2.5, 0.0, [9.01, 5.0, 0.0]), &v).unwrap();
-        assert!(s.frame(&camera(2.5, 0.0, [10.0, 5.0, 0.0]), &v).unwrap().1);
+        s.see(&camera(2.5, 0.0, [9.01, 5.0, 0.0]), &v).unwrap();
+        assert!(s.see(&camera(2.5, 0.0, [10.0, 5.0, 0.0]), &v).unwrap().1);
     }
 
     #[test]
@@ -477,7 +569,7 @@ mod tests {
             let mut x = 0.0;
             let mut go = |s: &mut Shot, dt: f32, v: &View| {
                 x += speed * dt;
-                s.frame(&camera(0.0, 0.0, [0.0, x, 0.0]), v).unwrap()
+                s.see(&camera(0.0, 0.0, [0.0, x, 0.0]), v).unwrap()
             };
             assert!(go(&mut s, 0.0, &ahead).1);
             for dt in [0.033, 0.033, 0.066, 0.033, 0.033, 0.0, 0.0, 0.0, 0.0, 0.01] {
@@ -489,20 +581,20 @@ mod tests {
         let v = head(0.0, 0.0, [0.0; 3]);
         let mut s = Shot::NEW;
         for x in [0.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0] {
-            s.frame(&camera(0.0, 0.0, [x, 0.0, 0.0]), &v).unwrap();
+            s.see(&camera(0.0, 0.0, [x, 0.0, 0.0]), &v).unwrap();
         }
-        assert!(s.frame(&camera(0.0, 0.0, [3.0, 0.0, 0.0]), &v).unwrap().1);
+        assert!(s.see(&camera(0.0, 0.0, [3.0, 0.0, 0.0]), &v).unwrap().1);
     }
 
     #[test]
     fn a_camera_that_shakes_does_not_turn_the_view() {
         let mut s = Shot::NEW;
-        s.frame(&camera(0.0, 0.0, [0.0; 3]), &head(0.0, 0.0, [0.0; 3]))
+        s.see(&camera(0.0, 0.0, [0.0; 3]), &head(0.0, 0.0, [0.0; 3]))
             .unwrap();
         let v = head(1.2, 0.0, [0.0; 3]);
         for n in 0..300 {
             let shake = (n as f32 * 0.3).sin() * 0.005;
-            let (m, _) = s.frame(&camera(shake, 0.0, [0.0; 3]), &v).unwrap();
+            let (m, _) = s.see(&camera(shake, 0.0, [0.0; 3]), &v).unwrap();
             assert!((look(&m).0 - 1.2).abs() < 0.006, "frame {n}");
         }
     }
@@ -516,7 +608,7 @@ mod tests {
             // 0.7 m a step, twice each frame, as with the synced eyes.
             let game = camera(0.0, 0.0, [n as f32 * 0.7, 0.0, 0.0]);
             for _ in 0..2 {
-                cuts += u32::from(s.frame(&game, &v).unwrap().1);
+                cuts += u32::from(s.see(&game, &v).unwrap().1);
             }
         }
         assert_eq!(cuts, 1);
@@ -532,7 +624,7 @@ mod tests {
         }
         assert!(heading([0.0; 3], [0.0; 3]).is_none());
         let mut s = Shot::NEW;
-        assert!(s.frame(&[0.0; 16], &head(0.0, 0.0, [0.0; 3])).is_none());
+        assert!(s.see(&[0.0; 16], &head(0.0, 0.0, [0.0; 3])).is_none());
     }
 
     #[test]
