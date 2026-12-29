@@ -122,6 +122,9 @@ impl EyeView {
     /// All that either eye sees, from each one's angles (left, right, up, down; radians). `None`: not a view
     /// that a picture can be made of.
     pub(crate) fn of(left: [f32; 4], right: [f32; 4]) -> Option<EyeView> {
+        if !left.iter().chain(&right).all(|a| a.is_finite()) {
+            return None;
+        }
         let most = |a: f32, b: f32| a.max(b).min(1.4).tan();
         let v = EyeView {
             out: most(-left[0], right[1]),
@@ -135,13 +138,14 @@ impl EyeView {
             .then_some(v)
     }
 
-    /// Wider to both sides by `side` and higher both ways by `tall` (times).
+    /// Wider to both sides by `side` (times the tangents, as `square_margin`) and higher both ways by
+    /// `tall` (times the angles, as `fov_margin`: the view without a shift is as high).
     pub(crate) fn times(self, side: f32, tall: f32) -> EyeView {
         EyeView {
             out: self.out * side,
             nose: self.nose * side,
-            up: self.up * tall,
-            down: self.down * tall,
+            up: (self.up.atan() * tall).min(1.4).tan(),
+            down: (self.down.atan() * tall).min(1.4).tan(),
         }
     }
 
@@ -524,6 +528,10 @@ const MARKERS_AFTER: std::time::Duration = std::time::Duration::from_millis(200)
 const MARKERS_FADE: std::time::Duration = std::time::Duration::from_millis(350);
 
 impl Markers {
+    pub(crate) fn open(&self) -> bool {
+        self.open
+    }
+
     pub(crate) fn step(&mut self, told: bool, held: bool, now: std::time::Instant) -> bool {
         let since = |t: std::time::Instant| now.duration_since(t);
         if !held {
@@ -567,6 +575,11 @@ mod tests {
         let t = v.turned(60f32.to_radians().tan());
         assert!((t.nose.atan().to_degrees() - 48.0).abs() < 1e-3 && t.up == v.up);
         assert_eq!(v.turned(0.1), v);
+        // With a margin it is about as high as the view without a shift: no other camera's.
+        for margin in [1.0f32, 1.1, 1.2] {
+            let plain = 99.0 * margin;
+            assert!((v.times(1.0, margin).fov_deg() - plain).abs() < 3.0);
+        }
         assert!(EyeView::of([0.0; 4], [0.0; 4]).is_none());
         assert!(EyeView::of([f32::NAN; 4], [f32::NAN; 4]).is_none());
     }

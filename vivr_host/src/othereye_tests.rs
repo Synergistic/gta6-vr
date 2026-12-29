@@ -322,6 +322,14 @@ fn the_made_eye_sees_what_it_should() {
                 // (With the motion that leads to the last picture, and by the cameras alone.)
                 for (old, most) in [(&old, W * H / 100), (&older, W * H / 50)] {
                     let (wrong, _, _, ghosts) = judge(&fresh, Some(old));
+                    // (The head turns: a line at the edge was in neither picture.)
+                    let out = |c: &Cam, p| !seen(c, p).0.iter().all(|v| (0.0..1.0).contains(v));
+                    let never = (0..W * H)
+                        .map(|i| hit(1, &want, centre(i % W, i / W, W, H, [0.0; 2])).0)
+                        .filter(|p| out(&now, *p) && out(&then, *p))
+                        .count();
+                    assert!(never * 50 < W * H, "{never} never seen");
+                    let wrong = wrong.saturating_sub(never);
                     assert_eq!(ghosts, 0);
                     assert!(
                         wrong < most,

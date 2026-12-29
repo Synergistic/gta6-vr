@@ -5640,7 +5640,7 @@ impl Frame {
         let (sh, sa) = self.scales();
         let (c_eyes, c_arm) = lead::character(self.applied_off.map_or(0.0, |o| o.z));
         alloc::format!(
-            "lead: eye point {} (stance changes {}); body {}; character eyes {:.2} arm {:.2}; scales head {:.2} arms {:.2}; headset moved ({:.2}, {:.2}, {:.2}); viewport check {} good {} bad; {}; {}; frames stamped for the host {}; {} | eyes: follow {}, shift ({:.2}, {:.2}, {:.2}), snaps {} | screen kept {} | {} | {}",
+            "lead: eye point {} (stance changes {}); body {}; character eyes {:.2} arm {:.2}; scales head {:.2} arms {:.2}; headset moved ({:.2}, {:.2}, {:.2}); viewport check {} good {} bad; {}; lens: {}; {}; frames stamped for the host {}; {} | eyes: follow {}, shift ({:.2}, {:.2}, {:.2}), snaps {} | screen kept {} | {} | {}",
             self.eye.anchor.map_or(String::from("-"), |a| alloc::format!("({:.2}, {:.2}, {:.2})", a.x, a.y, a.z)),
             self.eye.relevels,
             self.body().map_or(String::from("not measured"), |c| alloc::format!("{:.2} m, arm {:.2}", c.height, c.arm)),
@@ -5653,7 +5653,8 @@ impl Frame {
             self.lean.z,
             self.verify.good,
             self.verify.bad,
-            alloc::format!("{}; lens: {}", viewport::offset_note(), lens::note()),
+            viewport::offset_note(),
+            lens::note(),
             lead::head_note(),
             viewport::stamps(),
             body::note(),

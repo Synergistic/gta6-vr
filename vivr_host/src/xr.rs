@@ -1425,6 +1425,7 @@ impl<'a> Session<'a> {
             && self.turns
             && crate::cam::knows_shift()
             && !crate::pad::weapon_wheel()
+            && !self.markers.open()
     }
 
     fn pose_of(&self, seq: u32) -> Option<Pose> {

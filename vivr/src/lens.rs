@@ -468,16 +468,17 @@ fn widen(code: &mut Vec<u8>, (reg, r14, shift, all): (u8, bool, usize, bool)) {
 /// The page's code for a place: its instructions, the widening, and back to what follows.
 fn tangents_code(t: &Tangents, back: usize) -> Vec<u8> {
     let mut code = Vec::from(t.code);
-    // pushfq; push rax; sub rsp,0x20; vmovups [rsp],xmm14; vmovups [rsp+0x10],xmm15
-    code.extend_from_slice(&[0x9C, 0x50, 0x48, 0x83, 0xEC, 0x20]);
-    code.extend_from_slice(&[0xC5, 0x78, 0x11, 0x34, 0x24]);
-    code.extend_from_slice(&[0xC5, 0x78, 0x11, 0x7C, 0x24, 0x10]);
+    // pushfq; push rax; sub rsp,0x40; vmovups [rsp],ymm14; vmovups [rsp+0x20],ymm15 (whole: what is
+    // done to their lower half clears the upper one)
+    code.extend_from_slice(&[0x9C, 0x50, 0x48, 0x83, 0xEC, 0x40]);
+    code.extend_from_slice(&[0xC5, 0x7C, 0x11, 0x34, 0x24]);
+    code.extend_from_slice(&[0xC5, 0x7C, 0x11, 0x7C, 0x24, 0x20]);
     for r in t.read {
         widen(&mut code, *r);
     }
-    code.extend_from_slice(&[0xC5, 0x78, 0x10, 0x7C, 0x24, 0x10]);
-    code.extend_from_slice(&[0xC5, 0x78, 0x10, 0x34, 0x24]);
-    code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x20, 0x58, 0x9D]);
+    code.extend_from_slice(&[0xC5, 0x7C, 0x10, 0x7C, 0x24, 0x20]);
+    code.extend_from_slice(&[0xC5, 0x7C, 0x10, 0x34, 0x24]);
+    code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x40, 0x58, 0x9D]);
     // jmp qword ptr [rip+0]; the address
     code.extend_from_slice(&[0xFF, 0x25, 0, 0, 0, 0]);
     code.extend_from_slice(&(back as u64).to_le_bytes());
