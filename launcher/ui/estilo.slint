@@ -1,0 +1,278 @@
+// Colours and controls shared by the pages. The controls keep no value of their own: they show the one they
+// are given and say what the person asked for, so what is on screen is always what is in the files.
+
+export global Idioma { in property <bool> es: true; }
+
+export global Tono {
+    out property <color> fondo: #0f1419;
+    out property <color> lateral: #131a22;
+    out property <color> panel: #18202a;
+    out property <color> hueco: #0f151c;
+    out property <color> borde: #2a3644;
+    out property <color> texto: #f2f5f8;
+    out property <color> suave: #a9b7c6;
+    out property <color> acento: #ff7a59;
+    out property <color> sobre-acento: #1a0f0b;
+    out property <color> bien: #52c98a;
+    out property <color> aviso: #f0b04c;
+    out property <color> falta: #ec6a72;
+}
+
+export component Boton inherits Rectangle {
+    in property <string> texto;
+    in property <bool> principal;
+    in property <bool> activo: true;
+    callback pulsado;
+    height: principal ? 56px : 34px;
+    min-width: t.preferred-width + (principal ? 40px : 28px);
+    border-radius: 8px;
+    border-width: foco.has-focus ? 2px : principal ? 0px : 1px;
+    border-color: foco.has-focus ? Tono.texto : Tono.borde;
+    background: principal
+        ? (!activo ? Tono.borde : zona.has-hover ? Tono.acento.brighter(12%) : Tono.acento)
+        : (zona.has-hover ? Tono.borde : Tono.panel);
+    accessible-role: button;
+    accessible-label: texto;
+    accessible-action-default => { if (activo) { pulsado(); } }
+    foco := FocusScope {
+        enabled: root.activo;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.pulsado(); return accept; }
+            reject
+        }
+    }
+    t := Text {
+        text: root.texto;
+        color: root.principal ? (root.activo ? Tono.sobre-acento : Tono.suave) : Tono.texto;
+        font-size: root.principal ? 18px : 13px;
+        font-weight: root.principal ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    zona := TouchArea {
+        enabled: root.activo;
+        mouse-cursor: pointer;
+        clicked => { root.pulsado(); }
+    }
+}
+
+export component Interruptor inherits Rectangle {
+    in property <bool> puesto;
+    in property <bool> activo: true;
+    in property <string> nombre;
+    callback cambiado(bool);
+    width: 46px;
+    height: 26px;
+    border-radius: 13px;
+    border-width: foco.has-focus ? 2px : 1px;
+    border-color: foco.has-focus ? Tono.texto : puesto ? Tono.acento : Tono.borde;
+    background: puesto ? Tono.acento : Tono.hueco;
+    animate background { duration: 120ms; }
+    accessible-role: switch;
+    accessible-label: nombre;
+    accessible-checkable: true;
+    accessible-checked: puesto;
+    accessible-action-default => { if (activo) { cambiado(!puesto); } }
+    foco := FocusScope {
+        enabled: root.activo;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") { root.cambiado(!root.puesto); return accept; }
+            reject
+        }
+    }
+    Rectangle {
+        width: 18px; height: 18px; border-radius: 9px;
+        y: 4px;
+        x: root.puesto ? root.width - self.width - 4px : 4px;
+        background: root.puesto ? Tono.sobre-acento : Tono.suave;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+    TouchArea {
+        enabled: root.activo;
+        mouse-cursor: pointer;
+        clicked => { root.cambiado(!root.puesto); }
+    }
+}
+
+/// One of a few, all in sight.
+export component Eleccion inherits Rectangle {
+    in property <[string]> opciones;
+    in property <int> elegida;
+    in property <bool> activo: true;
+    in property <string> nombre;
+    callback cambiada(int);
+    height: 34px;
+    border-radius: 8px;
+    border-width: foco.has-focus ? 2px : 1px;
+    border-color: foco.has-focus ? Tono.texto : Tono.borde;
+    background: Tono.hueco;
+    accessible-role: groupbox;
+    accessible-label: nombre;
+    foco := FocusScope {
+        enabled: root.activo;
+        key-pressed(e) => {
+            if (e.text == Key.LeftArrow && root.elegida > 0) { root.cambiada(root.elegida - 1); return accept; }
+            if (e.text == Key.RightArrow && root.elegida < root.opciones.length - 1) { root.cambiada(root.elegida + 1); return accept; }
+            reject
+        }
+    }
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for o[i] in root.opciones: Rectangle {
+            property <bool> esta: i == root.elegida;
+            border-radius: 6px;
+            background: esta ? Tono.acento : z.has-hover ? Tono.borde : transparent;
+            min-width: tx.preferred-width + 14px;
+            horizontal-stretch: 1;
+            accessible-role: radio-button;
+            accessible-label: o;
+            accessible-checkable: true;
+            accessible-checked: esta;
+            accessible-action-default => { if (root.activo) { root.cambiada(i); } }
+            tx := Text {
+                text: o;
+                color: parent.esta ? Tono.sobre-acento : Tono.texto;
+                font-size: 13px;
+                font-weight: parent.esta ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            z := TouchArea {
+                enabled: root.activo;
+                mouse-cursor: pointer;
+                clicked => { if (!parent.esta) { root.cambiada(i); } }
+            }
+        }
+    }
+}
+
+component Paso inherits Rectangle {
+    in property <string> signo;
+    in property <bool> activo;
+    callback pulsado;
+    width: 26px; height: 26px;
+    border-radius: 6px;
+    background: activo && z.has-hover ? Tono.borde : transparent;
+    // Two strokes, not letters: the same in any font.
+    Rectangle { width: 10px; height: 2px; background: root.activo ? Tono.texto : Tono.borde; }
+    if root.signo == "+": Rectangle { width: 2px; height: 10px; background: root.activo ? Tono.texto : Tono.borde; }
+    z := TouchArea {
+        enabled: root.activo;
+        mouse-cursor: pointer;
+        clicked => { root.pulsado(); }
+    }
+}
+
+/// A number: a bar to drag and a button at each side for one step. It says the value when the bar is let go.
+export component Barra inherits Rectangle {
+    in property <float> valor;
+    in property <float> minimo;
+    in property <float> maximo: 1;
+    in property <float> paso: 0.1;
+    in property <bool> activo: true;
+    in property <string> nombre;
+    in property <string> lectura;
+    pure callback leer(float) -> string;
+    callback cambiado(float);
+    private property <bool> en-mano;
+    private property <float> llevado;
+    private property <float> visto: en-mano ? llevado : max(minimo, min(maximo, valor));
+    height: 34px;
+    accessible-role: slider;
+    accessible-label: nombre;
+    accessible-value: lectura;
+    function mover(pasos: float) {
+        if (root.valor <= 0 && root.minimo > 0) {
+            // Not set yet (an uncalibrated height): from the middle, as in the game's menu.
+            root.cambiado(root.minimo + round((root.maximo - root.minimo) / 2 / root.paso) * root.paso);
+            return;
+        }
+        // A value outside the bar goes to its nearest end first.
+        root.cambiado(max(root.minimo, min(root.maximo, max(root.minimo, min(root.maximo, root.valor)) + pasos * root.paso)));
+    }
+    accessible-action-increment => { if (activo) { mover(1); } }
+    accessible-action-decrement => { if (activo) { mover(-1); } }
+    HorizontalLayout {
+        spacing: 4px;
+        VerticalLayout {
+            alignment: center;
+            Paso { signo: "-"; activo: root.activo && root.valor > root.minimo; pulsado => { root.mover(-1); } }
+        }
+        carril := Rectangle {
+            horizontal-stretch: 1;
+            min-width: 90px;
+            private property <length> util: self.width - 16px;
+            private property <float> parte: root.maximo > root.minimo ? (root.visto - root.minimo) / (root.maximo - root.minimo) : 0;
+            Rectangle { x: 8px; width: carril.util; height: 4px; border-radius: 2px; background: Tono.borde; }
+            Rectangle { x: 8px; width: carril.util * carril.parte; height: 4px; border-radius: 2px; background: Tono.acento; }
+            Rectangle {
+                x: carril.util * carril.parte;
+                width: 16px; height: 16px; border-radius: 8px;
+                background: foco.has-focus || z.has-hover || root.en-mano ? Tono.texto : Tono.acento;
+            }
+            foco := FocusScope {
+                enabled: root.activo;
+                key-pressed(e) => {
+                    if (e.text == Key.LeftArrow) { root.mover(-1); return accept; }
+                    if (e.text == Key.RightArrow) { root.mover(1); return accept; }
+                    reject
+                }
+            }
+            z := TouchArea {
+                enabled: root.activo;
+                mouse-cursor: pointer;
+                function sitio() -> float {
+                    let f = max(0, min(1, (self.mouse-x - 8px) / carril.util));
+                    return root.minimo + round(f * (root.maximo - root.minimo) / root.paso) * root.paso;
+                }
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        root.llevado = self.sitio();
+                        root.en-mano = true;
+                        foco.focus();
+                    } else if (root.en-mano && e.kind == PointerEventKind.up) {
+                        root.cambiado(root.llevado);
+                        root.en-mano = false;
+                    } else if (e.kind == PointerEventKind.cancel) {
+                        root.en-mano = false;
+                    }
+                }
+                moved => { if (root.en-mano) { root.llevado = self.sitio(); } }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Paso { signo: "+"; activo: root.activo && root.valor < root.maximo; pulsado => { root.mover(1); } }
+        }
+        Text {
+            width: 66px;
+            text: root.en-mano ? root.leer(root.llevado) : root.lectura;
+            color: Tono.texto;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// Back to the value the mod comes with.
+export component Reponer inherits Rectangle {
+    in property <string> nombre;
+    callback pulsado;
+    width: 26px; height: 26px;
+    border-radius: 6px;
+    background: z.has-hover ? Tono.borde : transparent;
+    accessible-role: button;
+    accessible-label: nombre;
+    accessible-action-default => { pulsado(); }
+    Path {
+        width: 14px; height: 14px;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: z.has-hover ? Tono.texto : Tono.suave;
+        stroke-width: 2px;
+        commands: "M 4 4 L 4 10 L 10 10 M 4.6 10 A 8.5 8.5 0 1 1 4 15";
+    }
+    z := TouchArea { mouse-cursor: pointer; clicked => { root.pulsado(); } }
+}

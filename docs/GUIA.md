@@ -24,6 +24,15 @@ Cómo activar la VR, ajustarla y jugar con el mod. Para instalarlo, mira el
 - **3D de ojos alternos (experimental):** el juego dibuja un ojo cada vez y la profundidad es más real. Va más fluido con el complemento de PureDark, que se descarga desde el propio lanzador.
 - **DLSS 5:** si lo tienes encendido en VODKA, el lanzador lo apaga solo para esa partida en VR. Vuelve a encender el ajuste en cuanto el juego lo ha leído, y si algo se cierra de golpe antes, lo hace al abrir otra vez el lanzador. Para dejarlo encendido también en VR, pon `"dlss5": true` en `gta6-vr.json` con el lanzador cerrado.
 
+### Los ajustes en el lanzador
+
+En la lista de la izquierda hay una página para cada parte del mod: Imagen, HUD y radar, Mandos, Cuerpo y vista, Armas, Mundo y vehículos, y Avanzado. También puedes escribir una palabra en **Buscar un ajuste**.
+
+- **Se guardan solos**, en los mismos archivos que usa el menú VR del juego: los dos enseñan los mismos valores.
+- **La flecha junto a un ajuste** vuelve al valor que trae el mod. **Restablecer esta página** lo hace con toda la página, menos tu altura y el largo del brazo. **Deshacer**, abajo, quita el último cambio.
+- **Con el juego abierto**, los de imagen y HUD cambian al momento. Los que el juego solo lee al arrancar quedan bloqueados hasta que lo cierres.
+- La primera vez que cambia un archivo, guarda una copia como `<archivo>.antes-launcher`.
+
 ## Activar la VR
 
 1. Abre el juego. Primero lo verás en una pantalla plana grande.
@@ -172,7 +181,7 @@ Se abre apretando los **dos sticks** o con **Ctrl + Alt + M**. El stick izquierd
 
 ## Archivos de ajustes
 
-Están en la carpeta de mods, junto a los DLL, y el menú los escribe por ti: `vivr_host.toml` (imagen, HUD y mandos), `vivr.toml` (cámara, cuerpo y armas) y `vivr_hud.toml` (HUD).
+Están en la carpeta de mods, junto a los DLL, y el menú y el lanzador los escriben por ti: `vivr_host.toml` (imagen, HUD y mandos), `vivr.toml` (cámara, cuerpo y armas) y `vivr_hud.toml` (HUD).
 
 ## Si algo va mal
 

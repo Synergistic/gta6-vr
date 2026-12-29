@@ -28,10 +28,10 @@ How to turn VR on, set it up and play. To install the mod, see the
 `vodka-continued.exe`. It comes in English and
 Spanish, following Windows.
 
-<img src="launcher.png" alt="The launcher: checks, picture quality, 3D mode and the Play in VR button" width="480">
+<img src="launcher.png" alt="The launcher: checks, picture quality, 3D mode and the Play in VR button" width="640">
 
 - **Green, yellow, red:** ready, playable with something missing, or something to fix first.
-- **Picture:** how large the game draws before DLSS enlarges it. Performance is the
+- **Picture:** how large the game draws before DLSS enlarges it. Balanced is the
   recommended one.
 - **Profile:** Most detail leaves the picture as you have it. Smooth (more fps) draws that VR session at
   2880x1920 instead of 3840x2160: a few more frames per second for slightly softer leaves and distance.
@@ -45,6 +45,19 @@ Spanish, following Windows.
 - **DLSS 5:** if it is on in VODKA, the launcher turns it off for that VR session only. It puts the setting
   back as soon as the game has read it; if something closes badly before that, it does so the next time you
   open the launcher. To keep it on in VR too, set `"dlss5": true` in `gta6-vr.json` with the launcher closed.
+
+### Settings in the launcher
+
+The list on the left has a page for each part of the mod: Picture, HUD and radar, Controllers, Body and view,
+Weapons, World and vehicles, and Advanced. You can also type a word in **Find a setting**.
+
+<img src="launcher-settings.png" alt="The Weapons page of the launcher, with switches, bars and choices" width="640">
+
+- **Saved automatically**, in the same files the in-game VR menu uses, so both show the same values.
+- **The arrow beside a setting** puts back the value the mod comes with. **Reset this page** does it for the
+  whole page, except your height and arm length. **Undo**, at the bottom, takes back the last change.
+- **With the game open**, picture and HUD settings change at once. Those the game only reads when it starts are locked until you close it.
+- The first time it changes a file, it keeps a copy of it as `<file>.antes-launcher`.
 
 ## Turning VR on
 
@@ -279,8 +292,8 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 
 ## Settings files
 
-Everything is in `<larp>\bin\mods\`, beside the DLLs. The menu writes them for you; edit them by
-hand only for things the menu doesn't have (each line is explained in the file):
+Everything is in `<larp>\bin\mods\`, beside the DLLs. The menu and the launcher write them for you;
+edit them by hand only for things they don't have (each line is explained in the file):
 
 - `vivr_host.toml`: picture in the headset, stereo, HUD panel, controllers.
   Saved changes apply at once, even with the game running.
