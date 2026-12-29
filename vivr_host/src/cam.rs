@@ -77,6 +77,14 @@ impl Cam {
     }
 }
 
+/// (0.5.104) Two frames one after the other of a cutscene are of the same shot: the camera did not
+/// jump in between. (30 m/s at 20 frames a second are 1.5 m, a fast turn of the head 15 degrees.)
+pub(crate) fn same_shot(a: &Cam, b: &Cam) -> bool {
+    let dot: f32 = (4..7).map(|k| a.m[k] * b.m[k]).sum();
+    let way: f32 = (12..15).map(|k| (a.m[k] - b.m[k]).powi(2)).sum();
+    dot > 0.95 && way < 2.5 * 2.5
+}
+
 /// Makes the block (once; a fresh mapping is zero-filled). Returns whether it is there.
 pub(crate) fn create() -> bool {
     if BLOCK.load(Ordering::Acquire) != 0 {
@@ -178,5 +186,19 @@ mod tests {
             r[0] * u[1] - r[1] * u[0],
         ];
         assert_eq!(cross, b);
+        // The other eye, a step on, is the same shot; the face opposite is another, and so is the
+        // same view from further off, and one that is no number.
+        let moved = |by: [f32; 3], turned: bool| {
+            let mut o = c;
+            (0..3).for_each(|k| o.m[12 + k] += by[k]);
+            if turned {
+                (0..2).for_each(|r| (0..3).for_each(|k| o.m[r * 4 + k] = -o.m[r * 4 + k]));
+            }
+            o
+        };
+        assert!(same_shot(&c, &moved([0.064, 1.5, 0.0], false)));
+        assert!(!same_shot(&c, &moved([0.064, 0.0, 0.0], true)));
+        assert!(!same_shot(&c, &moved([0.0, 4.0, 0.0], false)));
+        assert!(!same_shot(&c, &moved([f32::NAN; 3], false)));
     }
 }

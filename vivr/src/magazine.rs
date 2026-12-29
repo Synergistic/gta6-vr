@@ -58,6 +58,13 @@ const SKIN2_CODE: [u8; 17] = [
     0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x10, 0x01, 0x00,
     0x00,
 ];
+/// In an entity: its drawing data; in that, the list of its parts; in that list, how many they are
+/// and the bits of the hidden ones.
+const E_DRAWN: usize = 0x28;
+const D_PARTS: usize = 0x140;
+const P_COUNT: usize = 0x10;
+const P_HIDDEN: usize = 0x30;
+const PARTS_VTABLE_RVA: usize = 0x061F_A6D0;
 /// In the task: its ped.
 const TASK_PED: usize = 0x10;
 /// Plays a sound on a sound entity (it, the sound, two that may be 0).
@@ -200,6 +207,8 @@ static FINGERS_US: AtomicU64 = AtomicU64::new(0);
 static WRITES: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static UNDONE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static REFUSED: AtomicU32 = AtomicU32::new(0);
+/// Times the round in the hand was among the parts the game hides.
+static SHOWN_PARTS: AtomicU32 = AtomicU32::new(0);
 static OUTS: AtomicU32 = AtomicU32::new(0);
 static BLOCKED: AtomicU32 = AtomicU32::new(0);
 
@@ -226,6 +235,8 @@ pub fn set_only_hand(on: bool) {
 #[derive(Clone, Copy)]
 struct Part {
     entry: usize,
+    /// The part of the weapon it belongs to, when the whole part does.
+    of: Option<usize>,
     object: Bone,
     local: Bone,
     parent: Option<usize>,
@@ -605,6 +616,11 @@ unsafe fn read_gun(
             }
             out.push(Part {
                 entry: e,
+                of: all
+                    .iter()
+                    .position(|n| n.first && n.part == all[i].part)
+                    .filter(|first| belongs(*first))
+                    .map(|_| all[i].part),
                 object,
                 local,
                 parent: parent(i).and_then(entry),
@@ -1107,6 +1123,39 @@ unsafe fn put_locals(buffer: usize, objects: usize, parts: &[Part], home: bool) 
     }
 }
 
+/// The word of an entity's list of hidden parts, a bit each (its drawing data, their list, the
+/// bits), and how many parts that list has.
+unsafe fn hidden_parts(entity: usize) -> Option<(usize, usize)> {
+    let list = get::<usize>(get::<usize>(entity + E_DRAWN)? + D_PARTS)?;
+    let of_the_game = get::<usize>(list)? == viper_rt::link::game_base() + PARTS_VTABLE_RVA;
+    let count = get::<u32>(list + P_COUNT)? as usize;
+    let bits = get::<usize>(list + P_HIDDEN)?;
+    (of_the_game && (1..=32).contains(&count) && bits % 4 == 0 && writable(bits, 4))
+        .then_some((bits, count))
+}
+
+/// The bits of these parts, among `count`.
+fn bits_of(parts: impl Iterator<Item = usize>, count: usize) -> u32 {
+    parts
+        .filter(|p| *p < count.min(32))
+        .fold(0, |bits, p| bits | 1 << p)
+}
+
+/// (0.9.199) A launcher that takes a single grenade has it as a part of its own, and the game
+/// hides that part while the gun is empty: every frame, so nothing is to be put back. It is drawn
+/// all the same while the hand has it. Says whether it was hidden.
+unsafe fn unhide(entity: usize, parts: &[Part]) -> bool {
+    let Some((at, count)) = hidden_parts(entity) else {
+        return false;
+    };
+    let ours = bits_of(parts.iter().filter_map(|p| p.of), count);
+    let word = &*(at as *const AtomicU32);
+    ours != 0 && word.load(Ordering::Relaxed) & ours != 0 && {
+        word.fetch_and(!ours, Ordering::AcqRel);
+        true
+    }
+}
+
 /// Writes the magazine of `entity` where it is to be seen. `route`: 0 before the draw, 1 after,
 /// 2 before its matrices are made.
 unsafe fn put(entity: usize, route: usize) {
@@ -1174,6 +1223,9 @@ unsafe fn put(entity: usize, route: usize) {
             core::ptr::write_volatile(at as *mut Bone, b);
         }
         put_locals(buffer, objects, &g.parts, home);
+        if g.loose {
+            SHOWN_PARTS.fetch_add(u32::from(unhide(entity, &g.parts)), Ordering::Relaxed);
+        }
         WRITES[route].fetch_add(1, Ordering::Relaxed);
         if undone {
             UNDONE[route].fetch_add(1, Ordering::Relaxed);
@@ -1392,11 +1444,11 @@ pub fn sounds() {
 pub fn note() -> String {
     let c = |a: &AtomicU32| a.load(Ordering::Relaxed);
     format!(
-        " | magazine (shown {}, sounds {}, only by hand {}): taken {} times, written {} before the draw ({} undone by the game) and {} after ({}) and {} before its matrices ({}), refused {}; the game's own reload kept from starting {} times",
+        " | magazine (shown {}, sounds {}, only by hand {}): taken {} times, written {} before the draw ({} undone by the game) and {} after ({}) and {} before its matrices ({}), refused {}, hidden by the game {}; the game's own reload kept from starting {} times",
         if show_on() { "on" } else { "off" },
         if sounds_on() { "on" } else { "off" },
         if only_hand() { "on" } else { "off" },
-        c(&OUTS), c(&WRITES[0]), c(&UNDONE[0]), c(&WRITES[1]), c(&UNDONE[1]), c(&WRITES[2]), c(&UNDONE[2]), c(&REFUSED), c(&BLOCKED)
+        c(&OUTS), c(&WRITES[0]), c(&UNDONE[0]), c(&WRITES[1]), c(&UNDONE[1]), c(&WRITES[2]), c(&UNDONE[2]), c(&REFUSED), c(&SHOWN_PARTS), c(&BLOCKED)
     )
 }
 
@@ -1416,6 +1468,13 @@ mod tests {
         assert!(t.y > 0.05 && t.y < 0.10);
     }
 
+    #[test]
+    fn only_the_rounds_own_part_is_shown() {
+        // The Boomer: all its bones of the round's own part, 5 of 7.
+        assert_eq!(bits_of([5, 5, 5].into_iter(), 7), 0x20);
+        assert_eq!(bits_of([3, 3, 5].into_iter(), 7), 0x28);
+        assert_eq!(bits_of([7, 40].into_iter(), 7), 0);
+    }
     #[test]
     fn the_guns_up_is_its_bones_y() {
         near(

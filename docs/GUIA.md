@@ -42,7 +42,7 @@ En la lista de la izquierda hay una página para cada parte del mod: Imagen, HUD
 
 <img src="guide/es/calibrate.svg" alt="Calibrar: de pie con los brazos en cruz, pulsa A y quédate quieto 4 segundos" width="900">
 
-En las escenas, llamadas y tiendas se vuelve solo a la pantalla plana, y después regresa la VR.
+En las escenas estás dentro, en 3D: las ves desde donde se graban, miras alrededor con la cabeza y cada plano nuevo empieza delante de ti. Si las prefieres en la pantalla plana, apaga **Picture** > **Scenes in 3D**. En las llamadas y tiendas se vuelve solo a la pantalla plana, y después regresa la VR.
 
 ## Los mandos a pie
 
@@ -203,4 +203,3 @@ Si el juego se cierra, manda `vivr_host.log` y `vivr.log` en un [aviso de fallo]
 - Las granadas cegadoras están sin probar.
 - Al mirar recto hacia abajo agachado, aún se puede cortar una esquina de la manga.
 - Todo lo nuevo desde la 0.9.175 solo se ha probado con unas gafas simuladas.
-- Al recargar el lanzagranadas Boomer, la granada no se ve en la mano.

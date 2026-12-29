@@ -1,7 +1,7 @@
 //! 0.9.198 (`eye_walls`): the eyes stay on the player's side of a wall. The game keeps the
 //! character's middle about 0.35 m from it, but crouched or leaning the head is 0.4 m ahead of
 //! that and the eyes further still (read in the game: 0.39 m and 0.10 m), and the headset leans
-//! on top: walking against a building the picture was inside it.
+//! on top: walking against a building the picture was inside it. 0.9.199 (`eye_doors`): doors too.
 //!
 //! The script looks (a ray or two, every [`EVERY_US`]) from over the character's middle to the
 //! eyes and a little past them; every frame the picture is held [`KEEP_M`] before what it met,
@@ -33,6 +33,12 @@ const EVERY_US: u64 = 45_000;
 const FRESH_US: u64 = 500_000;
 /// A surface this near level (its normal's part along the world's up) is a floor or a ceiling.
 const LEVEL: f32 = 0.7;
+/// At most this many loose things are looked past on one ray, and this far into each (m).
+const PAST_LOOSE: u32 = 4;
+const STEP_M: f32 = 0.05;
+/// The least a door is tall and wide (m).
+const DOOR_TALL_M: f32 = 1.7;
+const DOOR_WIDE_M: f32 = 0.5;
 
 fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, v.y, 0.0)
@@ -66,6 +72,47 @@ impl Wall {
     fn over(&self, eye: Vec3) -> f32 {
         KEEP_M - (eye - self.at).dot(self.out)
     }
+}
+
+/// The nearest thing on the way from `from` to `to` that counts as a wall. `cast` is a ray: where
+/// it met something, that surface's normal, and whether it counts. What does not (the gun in the
+/// hands, a bottle on a table) is looked past, a few times at most.
+pub fn past_loose(
+    from: Vec3,
+    to: Vec3,
+    mut cast: impl FnMut(Vec3, Vec3) -> Option<(Vec3, Vec3, bool)>,
+) -> Option<(Vec3, Vec3)> {
+    let dir = unit(to - from)?;
+    let mut a = from;
+    for _ in 0..PAST_LOOSE {
+        let (at, normal, counts) = cast(a, to)?;
+        if counts {
+            return Some((at, normal));
+        }
+        // Always onwards, also from inside it.
+        let gone = (at - a).dot(dir).max(0.0) + STEP_M;
+        if !(gone < (to - a).dot(dir)) {
+            return None;
+        }
+        a = a + dir * gone;
+    }
+    None
+}
+
+/// The one of two rays from `from` that met something first.
+pub fn first(from: Vec3, a: Option<(Vec3, Vec3)>, b: Option<(Vec3, Vec3)>) -> Option<(Vec3, Vec3)> {
+    match (a, b) {
+        (Some(x), Some(y)) if (y.0 - from).length() < (x.0 - from).length() => Some(y),
+        (Some(x), _) => Some(x),
+        (None, y) => y,
+    }
+}
+
+/// Whether an object of this box is a door or as good as a wall: as tall as a person and as wide
+/// as half of one, however it opens. (The gun in the hands and loose things are far smaller.)
+pub fn like_a_door(lo: Vec3, hi: Vec3) -> bool {
+    let d = hi - lo;
+    d.is_finite() && d.z >= DOOR_TALL_M && d.x.max(d.y) >= DOOR_WIDE_M
 }
 
 /// The walls between the character and its eyes: at most two, a corner of a room. `cast` is a
@@ -157,9 +204,10 @@ impl Hold {
     /// For the report.
     pub fn line(&self) -> alloc::string::String {
         alloc::format!(
-            "eyes held before a wall {} times, {:.2} m at most",
+            "eyes held before a wall {} times, {:.2} m at most; doors met {}",
             self.times,
-            self.most
+            self.most,
+            MET_DOORS.load(Ordering::Relaxed)
         )
     }
 
@@ -189,6 +237,9 @@ impl Hold {
 // --- Between the script (the rays) and the hook (the picture) --------------------------------------
 
 static ON: AtomicBool = AtomicBool::new(true);
+static DOORS: AtomicBool = AtomicBool::new(true);
+/// How many looks met a door before a wall, for the log.
+static MET_DOORS: AtomicU32 = AtomicU32::new(0);
 /// The eyes (world) before they are held, and when (us; 0: not to be looked at).
 static EYE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static EYE_US: AtomicU64 = AtomicU64::new(0);
@@ -202,6 +253,20 @@ pub fn set_on(on: bool) {
 
 pub fn on() -> bool {
     ON.load(Ordering::Relaxed)
+}
+
+/// Doors stop the eyes too (`eye_doors`).
+pub fn set_doors(on: bool) {
+    DOORS.store(on, Ordering::Relaxed);
+}
+
+pub fn doors() -> bool {
+    DOORS.load(Ordering::Relaxed)
+}
+
+/// Counts one more look that met a door; the count before it.
+pub fn met_door() -> u32 {
+    MET_DOORS.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Every frame: where the eyes are (`None`: not on foot, no headset, ...).
@@ -381,6 +446,63 @@ mod tests {
         assert_eq!(held(&[end], out), out);
         let counter = (v(-9.0, 0.35, 0.0), v(9.0, 1.0, 1.1));
         assert_eq!(held(&[counter], v(0.0, 0.5, 1.4)), v(0.0, 0.5, 1.4));
+    }
+
+    #[test]
+    fn a_door_behind_the_gun_in_the_hands_holds_the_eyes() {
+        // The gun 0.2 m ahead, a closed door at 0.35 m, a wall well behind it.
+        let gun = (v(-0.03, 0.20, 1.3), v(0.03, 0.26, 1.5));
+        let door = (v(-0.5, 0.35, 0.0), v(0.5, 0.40, 2.2));
+        let wall = (v(-9.0, 0.80, 0.0), v(9.0, 9.0, 9.0));
+        let look_at = |loose: &[(Vec3, Vec3)], eye: Vec3| {
+            let w = look(PED, eye, |a, b| {
+                let d = past_loose(a, b, |a, b| {
+                    let (p, n) = ray(loose, a, b)?;
+                    let of = |o: &&(Vec3, Vec3)| {
+                        (p.x, p.y, p.z) >= (o.0.x - 1e-3, o.0.y - 1e-3, o.0.z - 1e-3)
+                            && p.y <= o.1.y + 1e-3
+                            && p.y >= o.0.y - 1e-3
+                    };
+                    let o = loose.iter().find(of)?;
+                    Some((p, n, like_a_door(o.0, o.1)))
+                });
+                first(a, ray(&[wall], a, b), d)
+            });
+            eye + push(&w, eye)
+        };
+        let e = look_at(&[gun, door], v(0.0, 0.49, 1.4));
+        assert!((e - v(0.0, 0.20, 1.4)).length() < 1e-3, "{e:?}");
+        // Without the door the gun alone holds nothing.
+        assert_eq!(look_at(&[gun], v(0.0, 0.49, 1.4)), v(0.0, 0.49, 1.4));
+        // Standing open, edge on beside the way: free.
+        let open = (v(0.45, 0.35, 0.0), v(0.50, 1.35, 2.2));
+        assert_eq!(look_at(&[gun, open], v(0.0, 0.49, 1.4)), v(0.0, 0.49, 1.4));
+    }
+
+    #[test]
+    fn looking_past_loose_things_ends() {
+        let mut n = 0;
+        let to = v(0.0, 2.0, 0.0);
+        let from = v(0.0, 0.0, 0.0);
+        // Always the same loose thing, met where the ray starts.
+        let met = past_loose(from, to, |a, _| {
+            n += 1;
+            Some((a, v(0.0, -1.0, 0.0), false))
+        });
+        assert!(met.is_none() && n == PAST_LOOSE);
+        assert!(past_loose(from, from, |_, _| panic!()).is_none());
+    }
+
+    #[test]
+    fn a_door_of_any_kind_counts_and_what_a_hand_holds_does_not() {
+        assert!(like_a_door(v(0.0, -0.05, -1.1), v(1.0, 0.05, 1.1)));
+        // Sliding, or one of a pair: its origin in the middle.
+        assert!(like_a_door(v(-0.5, -0.05, 0.0), v(0.5, 0.05, 2.2)));
+        // A rifle, a chair, a lamp post's thin pole.
+        assert!(!like_a_door(v(-0.4, -0.04, -0.1), v(0.5, 0.04, 0.2)));
+        assert!(!like_a_door(v(-0.3, -0.3, 0.0), v(0.3, 0.3, 1.0)));
+        assert!(!like_a_door(v(-0.1, -0.1, 0.0), v(0.1, 0.1, 4.0)));
+        assert!(!like_a_door(v(0.0, 0.0, 0.0), v(f32::NAN, 1.0, 2.0)));
     }
 
     #[test]

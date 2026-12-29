@@ -25,7 +25,8 @@ cbuffer C : register(b0) {
     float shift;         // pixels to the side for a point at the near plane
     uint flags;          // 1: there is a last picture, 2: the motion leads to it, 4: colours show what was used,
                          // 8: something was kept before,
-                         // 16: what is kept fits the last picture's view
+                         // 16: what is kept fits the last picture's view,
+                         // 32: the last picture is read with Catmull-Rom
     float4 old_right;    // the last picture's camera seen from the made eye's (rows; w: the way there)
     float4 old_up;
     float4 old_back;
@@ -290,6 +291,40 @@ float2 old_wide(float2 p) {
 }
 bool in_old(float2 p) { return (flags & 1) && all(p >= 0) && all(p <= float2(size) - 1); }
 float3 old_at(float2 p) { return old_color.SampleLevel(edge, (p + float2(0.5 + bar, 0.5)) / float2(full, size.y), 0).rgb; }
+
+// The same for what is shown over many pixels and in every picture (near things that hardly moved, what
+// is behind a hole): a place between pixels is read with Catmull-Rom (`fine_filter`), as a plain mix
+// would make every second picture of the eye softer than the one the game drew for it. Five reads
+// for the sixteen pixels, the corners left out (they weigh next to nothing).
+float3 old_sharp(float2 p) {
+    [branch] if (!(flags & 32)) return old_at(p);
+    float2 texel = 1 / float2(full, size.y);
+    float2 at = p + float2(0.5 + bar, 0.5);
+    float2 base = floor(at - 0.5) + 0.5;
+    float2 f = at - base;
+    float2 before = f * (-0.5 + f * (1 - 0.5 * f));
+    float2 second = f * (0.5 + f * (2 - 1.5 * f));
+    float2 middle = 1 + f * f * (-2.5 + 1.5 * f) + second;
+    float2 after = f * f * (-0.5 + 0.5 * f);
+    float2 mid = (base + second / middle) * texel;
+    float2 low = (base - 1) * texel, high = (base + 2) * texel;
+    // (Not from the game's black bars.)
+    low.x = max(low.x, (bar + 0.5) * texel.x);
+    high.x = min(high.x, (full - bar - 0.5) * texel.x);
+    float4 sum = float4(old_color.SampleLevel(edge, mid, 0).rgb, 1) * middle.x * middle.y;
+    sum += float4(old_color.SampleLevel(edge, float2(low.x, mid.y), 0).rgb, 1) * before.x * middle.y;
+    sum += float4(old_color.SampleLevel(edge, float2(high.x, mid.y), 0).rgb, 1) * after.x * middle.y;
+    sum += float4(old_color.SampleLevel(edge, float2(mid.x, low.y), 0).rgb, 1) * middle.x * before.y;
+    sum += float4(old_color.SampleLevel(edge, float2(mid.x, high.y), 0).rgb, 1) * middle.x * after.y;
+    // (Kept within the four pixels around: no halo beside an edge.)
+    int2 t = int2(base);
+    int2 last = int2(int(full), int(size.y)) - 1;
+    float3 a = old_color.Load(int3(clamp(t, int2(0, 0), last), 0)).rgb;
+    float3 b = old_color.Load(int3(clamp(t + int2(1, 0), int2(0, 0), last), 0)).rgb;
+    float3 c = old_color.Load(int3(clamp(t + int2(0, 1), int2(0, 0), last), 0)).rgb;
+    float3 d = old_color.Load(int3(clamp(t + int2(1, 1), int2(0, 0), last), 0)).rgb;
+    return clamp(sum.rgb / sum.a, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+}
 
 // Whether a near thing goes on, in the last picture, from its edge (`from`, as far as `z`) to `to`:
 // its hidden side can lie much farther than its edge (a gun held up to the eye), but the way there
@@ -637,7 +672,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             sides = its;
             mark = float3(1, 0.3, 0.6);
         }
-        result[p] = show(old_at(sides), mark);
+        result[p] = show(old_sharp(sides), mark);
         return;
     }
 
@@ -880,7 +915,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
                 }
             }
             if (in_old(q) && abs(old_wide(q).y - z) < 0.12 * z + 1e-5) {
-                result[p] = show(old_at(q), float3(1, 0, 1));
+                result[p] = show(old_sharp(q), float3(1, 0, 1));
                 return;
             }
         }
@@ -904,7 +939,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
             // (Beside where the hand was, that thing's soft edge would be left as a line.)
             float edge_z = z < near_plane / 1.5 ? old_wide(q).y : 0;
             if (in_old(q) && edge_z < max(near_plane / 1.5, z * 1.15) && (abs(old_z(q) - z) < 0.12 * z || abs(r.x - z) < 0.08 * z || abs(r.y - z) < 0.08 * z)) {
-                result[p] = show(lerp(frame_at(p), old_at(q), slant), float3(0.5, 0.5, 0));
+                result[p] = show(lerp(frame_at(p), old_sharp(q), slant), float3(0.5, 0.5, 0));
                 return;
             }
         }
@@ -957,7 +992,7 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     bool deeper = seen && old_z(q) < (other_x < 0 ? min(far_z * 0.8, near_plane / 1.5) : far_z * 0.8);
     if (other_x < 0) far_limit = near_plane / 1.5;
     if (behind && !deeper) {
-        result[p] = show(old_at(q), float3(0, 1, 0));
+        result[p] = show(old_sharp(q), float3(0, 1, 0));
         return;
     }
     // What is behind says how near what is seen there can be; not if it is the hand too, that moved.

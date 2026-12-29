@@ -575,6 +575,53 @@ fn same_tile(eye: f32, game: f32) -> f32 {
     }
 }
 
+/// The frame's matrix is the one last put on the global camera, not the game's.
+fn from_global(m: &[f32; 16]) -> bool {
+    (0..12).all(|k| {
+        let v = m[k / 3 * 4 + k % 3].to_bits();
+        v == OWN_GLOBAL[k].load(Ordering::Relaxed)
+    })
+}
+
+/// (0.9.200) A cutscene as the player sees it from its camera's place (scene.rs). Returns the pose
+/// it was made with, or `None` with nothing changed.
+///
+/// # Safety
+/// `frame` is the game's frame copy of the current call.
+unsafe fn put_scene(frame: usize) -> Option<u32> {
+    if !crate::scene::wanted() {
+        return None;
+    }
+    let m = core::ptr::read_unaligned(frame as *const [f32; 16]);
+    if !basis_ok(&m) {
+        return None;
+    }
+    let (out, v) = crate::scene::put(&m, from_global(&m)).filter(|(m, _)| basis_ok(m))?;
+    core::ptr::write_unaligned(frame as *mut [f32; 16], out);
+    lens(frame, v.fov, v.near);
+    Some(v.seq)
+}
+
+/// The frame's field of view (degrees) and near plane, and no depth of field.
+///
+/// # Safety
+/// `frame` is the game's frame copy of the current call.
+unsafe fn lens(frame: usize, fov: f32, near: f32) {
+    let was = core::ptr::read_unaligned((frame + FRAME_FOV) as *const f32);
+    let fov = if was > 0.0 && was < 3.2 {
+        fov.to_radians()
+    } else {
+        fov
+    };
+    core::ptr::write_unaligned((frame + FRAME_FOV) as *mut f32, fov);
+    core::ptr::write_unaligned((frame + FRAME_NEAR) as *mut f32, near);
+    if (0.0..=1.0).contains(&core::ptr::read_unaligned(
+        (frame + FRAME_DOF) as *const f32,
+    )) {
+        core::ptr::write_unaligned((frame + FRAME_DOF) as *mut f32, 0.0);
+    }
+}
+
 /// Puts our view on the frame. Returns the pose it was made with, or `None` with nothing changed.
 ///
 /// # Safety
@@ -591,11 +638,7 @@ unsafe fn put_own(frame: usize) -> Option<u32> {
     let m = core::ptr::read_unaligned(frame as *const [f32; 16]);
     let eye = [same_tile(eye[0], m[12]), same_tile(eye[1], m[13]), eye[2]];
     let (out, deg, far) = own_matrix(m, &o.axes, eye)?;
-    let ours = (0..12).all(|k| {
-        let v = m[k / 3 * 4 + k % 3].to_bits();
-        v == OWN_GLOBAL[k].load(Ordering::Relaxed)
-    });
-    if !ours {
+    if !from_global(&m) {
         OWN_OFF[0].store(deg.to_bits(), Ordering::Relaxed);
         OWN_OFF[1].store(far.to_bits(), Ordering::Relaxed);
         if deg < OWN_SAME_DEG && far < OWN_SAME_M {
@@ -606,19 +649,7 @@ unsafe fn put_own(frame: usize) -> Option<u32> {
     }
     let out = offset_by(out, o.moved).unwrap_or(out);
     core::ptr::write_unaligned(frame as *mut [f32; 16], out);
-    let was = core::ptr::read_unaligned((frame + FRAME_FOV) as *const f32);
-    let fov = if was > 0.0 && was < 3.2 {
-        o.fov.to_radians()
-    } else {
-        o.fov
-    };
-    core::ptr::write_unaligned((frame + FRAME_FOV) as *mut f32, fov);
-    core::ptr::write_unaligned((frame + FRAME_NEAR) as *mut f32, o.near);
-    if (0.0..=1.0).contains(&core::ptr::read_unaligned(
-        (frame + FRAME_DOF) as *const f32,
-    )) {
-        core::ptr::write_unaligned((frame + FRAME_DOF) as *mut f32, 0.0);
-    }
+    lens(frame, o.fov, o.near);
     OWN_DONE.fetch_add(1, Ordering::Relaxed);
     Some(o.seq)
 }
@@ -687,6 +718,11 @@ pub fn set_applied_seq(seq: u32) {
     APPLIED_SEQ.store(seq, Ordering::Release);
 }
 
+/// The viewport's hook is in.
+pub fn hooked() -> bool {
+    PAGE_AT.load(Ordering::Acquire) != 0
+}
+
 /// Frames stamped for the host so far.
 pub fn stamps() -> u32 {
     STAMPS.load(Ordering::Relaxed)
@@ -747,11 +783,16 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         let external = EXTERNAL.load(Ordering::Relaxed) != 0;
         // (0.9.188) The mod's own view while the weapon wheel is open: before the stamp, which
         // says the field of view and the pose the frame is drawn with.
-        let own = if external { None } else { put_own(frame) };
+        // (0.9.200) Or a cutscene from the head (scene.rs).
+        let own = if external {
+            None
+        } else {
+            put_own(frame).or_else(|| put_scene(frame))
+        };
         // Wanted and not put on (another ped...): the picture is no view of the headset's.
         let seq = match own {
             Some(seq) => seq,
-            None if OWN_PED.load(Ordering::Acquire) != 0 => 0,
+            None if OWN_PED.load(Ordering::Acquire) != 0 || crate::scene::wanted() => 0,
             None => APPLIED_SEQ.load(Ordering::Acquire),
         };
         stamp(frame, eye, seq);

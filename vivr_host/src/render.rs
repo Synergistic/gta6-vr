@@ -259,6 +259,46 @@ float4 ps_remember(V i) : SV_Target {
     return c;
 }
 
+// (0.5.106) The game's cinema bars, over and under a cutscene that is seen around the head, would be
+// two black stripes in the air. As larp-vr finds them (`is_letterbox_bar` in its vrstereo.hlsl,
+// v0.9.42, GPL-3.0): rows black at both sides, over a middle that is not. Changed for this mod: only
+// in the rows near the top and the bottom, and what is written on a bar stays: the bar's black is
+// taken out from under it, down to what covers the whole picture (a fade to black, a menu).
+static const float BARS_REACH = 0.2;
+
+float4 ui_at(float2 uv) {
+    float4 c = saturate(src.SampleLevel(smp, uv, 0));
+    if (view == 2) c.a = 1.0 - c.a;
+    if (view == 1) c.rgb *= c.a;
+    return c;
+}
+
+float brightest(float4 c) {
+    return max(c.r, max(c.g, c.b));
+}
+
+// How much black there is on both sides of a row, at the most.
+float black_beside(float y) {
+    float2 a = float2(0.0, 0.0);
+    [loop] for (int n = 0; n < 6; n++) {
+        float x = n % 3 == 0 ? 0.015 : (n % 3 == 1 ? 0.05 : 0.12);
+        float4 c = ui_at(float2(n < 3 ? x : 1.0 - x, y));
+        if (brightest(c) < 0.025) {
+            if (n < 3) a.x = max(a.x, c.a);
+            else a.y = max(a.y, c.a);
+        }
+    }
+    return min(a.x, a.y);
+}
+
+float4 without_bar(float4 c, float y) {
+    if (y > BARS_REACH && y < 1.0 - BARS_REACH) return c;
+    float everywhere = max(ui_at(float2(0.015, 0.5)).a, ui_at(float2(0.985, 0.5)).a);
+    if (black_beside(y) <= everywhere + 0.02) return c;
+    c.a = min(c.a, max(brightest(c), everywhere));
+    return c;
+}
+
 float4 ps_ui(V i) : SV_Target {
     float there = 1.0;
     float behind = 0.0;
@@ -285,6 +325,7 @@ float4 ps_ui(V i) : SV_Target {
     float4 c = saturate(src.SampleLevel(smp, i.uv, 0));
     if (view == 2) c.a = 1.0 - c.a;
     if (view == 1) c.rgb *= c.a;
+    if (steps == 4) c = without_bar(c, i.uv.y);
     if (behind > 0.0) {
         c *= 1.0 - behind;
         if (cam_up.w > 0.0) c += remembered(i.uv) * behind;
@@ -606,6 +647,8 @@ pub(crate) struct UiLook {
     pub brightness: f32,
     /// (0.5.16) Radius of the hole over the centre reticle, in heights of the picture (0: none).
     pub hide_center: f32,
+    /// (0.5.106) A cutscene seen around the head: the game's cinema bars are left out.
+    pub no_bars: bool,
     /// (0.5.86) The markers are open: their parts are drawn too, below (`math::markers_at`).
     pub markers: bool,
     /// (0.5.95) The camera the interface was drawn for, and the tangents of its view (to a side,
@@ -1509,6 +1552,8 @@ impl Renderer {
         constants[0] = u32::from(is_linear_source(src.format));
         constants[1] = u32::from(is_srgb_target(t.format));
         constants[2] = look.alpha.min(2);
+        // (1 to 3: the markers' parts, below.)
+        constants[3] = if look.no_bars { 4 } else { 0 };
         constants[5] = look.brightness.clamp(0.2, 3.0).to_bits();
         constants[6] = look.hide_center.clamp(0.0, 0.2).to_bits();
         let own = [0, 0, t.width as i32, t.height as i32];
@@ -2182,6 +2227,7 @@ pub(crate) mod tests {
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
             let mut value = 0;
             let mut view = None;
+            let no_bars = std::cell::Cell::new(false);
             let mut draw = |data: &[u8], markers: bool, view| -> Vec<u8> {
                 let tex = upload(&device, &queue, W as u32, H as u32, rgba, data);
                 let frame = Frame {
@@ -2212,6 +2258,7 @@ pub(crate) mod tests {
                     alpha: 0,
                     brightness: 1.0,
                     hide_center: 0.0,
+                    no_bars: no_bars.get(),
                     markers,
                     view,
                 };
@@ -2339,6 +2386,47 @@ pub(crate) mod tests {
             let not = draw(&radar(false), true, view);
             assert_eq!(over(&not, 220, 800), orange);
             assert_eq!(part(&not, 220, 800), [0; 4]);
+
+            // (0.5.106) The cinema bars of a cutscene, 54 rows each; words on the lower one and over
+            // the picture; `everywhere`: what the game covers all of it with.
+            let scene = |everywhere: u8| {
+                let mut p = [0, 0, 0, everywhere].repeat(W * H);
+                for y in (0..54).chain(H - 54..H) {
+                    for x in 0..W {
+                        p[(y * W + x) * 4 + 3] = 255;
+                    }
+                }
+                for (y0, y1) in [(900, 930), (1040, 1060)] {
+                    for y in y0..y1 {
+                        for x in 800..1100 {
+                            let c = if x < 820 { [0, 0, 0, 255] } else { [230; 4] };
+                            p[(y * W + x) * 4..][..4].copy_from_slice(&c);
+                        }
+                    }
+                }
+                p
+            };
+            let at = |p: &[u8], x: usize, y: usize| {
+                let i = (y * W + x) * 4;
+                [p[i], p[i + 1], p[i + 2], p[i + 3]]
+            };
+            assert_eq!(draw(&scene(0), false, None)[..W * H * 4], scene(0)[..]);
+            no_bars.set(true);
+            let clear = draw(&scene(0), false, None);
+            for y in [2, 30, 52, H - 52, H - 3] {
+                assert_eq!(at(&clear, 300, y), [0; 4], "row {y}");
+            }
+            assert!(close(at(&clear, 900, 1050), [230; 4]));
+            assert!(close(at(&clear, 900, 915), [230; 4]));
+            assert_eq!(at(&clear, 810, 915), [0, 0, 0, 255]);
+            // Half way to black, the bars go with the rest; all black (or a menu) is left as it is.
+            let half = draw(&scene(128), false, None);
+            assert!(close(at(&half, 300, 30), [0, 0, 0, 128]));
+            assert!(close(at(&half, 300, 540), [0, 0, 0, 128]));
+            assert_eq!(draw(&scene(255), false, None)[..W * H * 4], scene(255)[..]);
+            // Without bars nothing changes.
+            assert_eq!(draw(&made(true), false, None)[..W * H * 4], made(true)[..]);
+            no_bars.set(false);
 
             for e in std::env::var("VR_UI")
                 .into_iter()

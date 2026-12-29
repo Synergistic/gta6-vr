@@ -94,15 +94,18 @@ fn the_made_eye_sees_what_it_should() {
             (on(6.0), false)
         }
     };
+    // (Fine lines on the board, five pixels each, to see how sharp the made picture is.)
+    let fine = std::cell::Cell::new(false);
     // The board is red and the wall blue, with waves to see things out of place by.
     let paint = |k: usize, (p, near): ([f64; 3], bool)| -> [f64; 3] {
         let wave = |a: f64| 0.5 + 0.25 * a.sin();
         if near {
             let b = board(k);
+            let lines = if fine.get() { 500.0 } else { 120.0 };
             [
                 0.9,
-                wave((p[0] - b[0]) * 120.0 + p[1] * 40.0),
-                wave((p[2] - b[2]) * 120.0),
+                wave((p[0] - b[0]) * lines + p[1] * 40.0),
+                wave((p[2] - b[2]) * lines),
             ]
         } else {
             [0.1, wave(p[0] * 7.0), wave(p[2] * 7.0)]
@@ -216,7 +219,9 @@ fn the_made_eye_sees_what_it_should() {
             let fresh = frame(1, &now, Some(motion_of(&now, &then)), 8);
             let old = frame(0, &then, None, 7);
             let older = frame(0, &then, None, 5);
-            let truth = picture(1, &want);
+            let truth = std::cell::RefCell::new(picture(1, &want));
+            // How far off the board's colours were in the last picture judged, its edges left out.
+            let board_off = std::cell::Cell::new(0.0);
             // (`before`: a frame and a last picture made one from the other earlier.)
             let judge_after = |before: Option<(&Frame, &Frame)>,
                                fresh: &Frame,
@@ -243,6 +248,8 @@ fn the_made_eye_sees_what_it_should() {
                 let out = download(&device, &queue, &made.tex, READABLE);
                 let (mut wrong, mut hidden, mut hidden_wrong, mut ghosts) = (0, 0, 0, 0);
                 let (mut side, mut side_wrong) = (0, 0);
+                let truth = truth.borrow();
+                let (mut inner, mut inner_off) = (0u32, 0u32);
                 for y in 0..H {
                     for x in 0..W {
                         let i = (y * W + x) * 4;
@@ -256,6 +263,15 @@ fn the_made_eye_sees_what_it_should() {
                         if !h.1 && inside && hit(1, &now, from).1 {
                             hidden += 1;
                             hidden_wrong += usize::from(off);
+                        }
+                        if h.1 && h.0[1] > 0.41 {
+                            let by = [h.0[0] - board(1)[0], h.0[2] - 1.66 - board(1)[2]];
+                            if by[0].abs() < 0.08 && by[1].abs() < 0.1 {
+                                inner += 1;
+                                inner_off += (1..3)
+                                    .map(|n| u32::from(out[i + n].abs_diff(truth[i + n])))
+                                    .sum::<u32>();
+                            }
                         }
                         // The bar's side that only this eye sees.
                         if h.1 && h.0[1] > 0.2501 && h.0[1] < 0.41 {
@@ -277,6 +293,7 @@ fn the_made_eye_sees_what_it_should() {
                     }
                 }
                 println!("eye {eye}: {wrong} of {} wrong; hidden wall {hidden}, {hidden_wrong} of it wrong; {ghosts} repeated; the bar's side {side}, {side_wrong} of it wrong", W * H);
+                board_off.set(f64::from(inner_off) / f64::from(inner.max(1)));
                 assert!(side > 200, "the bar's side is too small");
                 // (It is ten pixels wide here, half of them edges.)
                 if ours && first.get() == [0.0; 3] && old.is_some_and(|o| o.stamp == 7) {
@@ -336,6 +353,29 @@ fn the_made_eye_sees_what_it_should() {
                 "{with} wrong with it, {without} without"
             );
             first.set([0.0; 3]);
+            // Fine lines on what is held near: the last picture read between its pixels leaves them
+            // clearer with Catmull-Rom than with a plain mix.
+            fine.set(true);
+            *truth.borrow_mut() = picture(1, &want);
+            let fresh = frame(1, &now, Some(motion_of(&now, &then)), 8);
+            let old = frame(0, &then, None, 7);
+            let off = [true, false].map(|on| {
+                crate::config::update(|c| c.fine_filter = on);
+                judge(&fresh, Some(&old));
+                board_off.get()
+            });
+            crate::config::update(|c| c.fine_filter = true);
+            // (Not `println`: seen in a run that passes too.)
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr(),
+                format!(
+                    "own_other_eye: fine lines, eye {eye}: off by {:.2} with fine_filter, {:.2} without\n",
+                    off[0], off[1]
+                )
+                .as_bytes(),
+            );
+            assert!(off[0] < off[1] * 0.9, "{off:?}");
+            fine.set(false);
         }
     }
 }
