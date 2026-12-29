@@ -30,7 +30,7 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 
 **Upgrading from 0.9.198:** replace the `.dll` files and `GTA6-VR.exe`. Your settings are kept, and the new ones start turned on. The launcher keeps a copy of each settings file (`<file>.antes-launcher`) before it changes it for the first time.
 
-**Not tested yet:** all of this on a real Quest 3, and the settings pages of the launcher and that last fix in the game. The cutscenes were tried with the simulated headset, in one long scene with 14 shots, at about 42 frames a second (45 on the flat screen).
+**Not tested yet:** all of this on a real Quest 3, and the settings pages of the launcher and that last fix in the game. The cutscenes were tried with the simulated headset, in one long scene with 14 shots, at about 42 frames a second (45 on the flat screen). That was with alternate eyes and the experimental second eye turned on, not with the settings in this zip.
 
 **Seen in our tests, in cutscenes:**
 
