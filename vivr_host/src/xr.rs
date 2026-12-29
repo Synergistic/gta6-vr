@@ -2272,6 +2272,7 @@ impl<'a> Session<'a> {
             view,
             alpha: cfg.ui_alpha,
             brightness: cfg.ui_brightness,
+            no_bars: shm::scene() && !shm::game_paused(),
             // (0.5.31) Not in the game's menu or map: the place chosen on the map is there. Nor with
             // the weapon wheel open (0.5.49): what is chosen is written in its middle.
             // Nor with the markers, whose ring is there (0.5.95: also while they fade).
