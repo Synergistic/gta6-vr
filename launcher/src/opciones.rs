@@ -160,7 +160,10 @@ pub static PAGINAS: &[Pagina] = &[
                     ("Segundo ojo hecho por el mod", "Second eye made by the mod"),
                     ("Manos y coches más enteros al moverse, sin depender de PureDark.", "Hands and cars stay whole as they move, without needing PureDark.")).con(Con::Alternos),
             ]},
-            Grupo { nombre: ("Pantalla plana de menús y escenas", "Flat screen for menus and scenes"), opciones: &[
+            Grupo { nombre: ("Escenas y pantalla plana", "Scenes and the flat screen"), opciones: &[
+                op(&["scenes_3d"], M, SI, ON,
+                    ("Escenas en 3D", "Scenes in 3D"),
+                    ("Estás dentro de la escena y miras con la cabeza. Apagado, se ve en la pantalla plana.", "You are inside the scene and look round with your head. Off, it is on the flat screen.")),
                 op(&["screen_distance"], G, Tipo::Numero(0.5, 6.0, 0.1, 1, "m"), 2.2,
                     ("Distancia", "Distance"),
                     ("A cuánto está la pantalla de ti.", "How far from you the screen is.")),
@@ -304,6 +307,9 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["eye_walls"], M, SI, ON,
                     ("No atravesar paredes", "No looking through walls"),
                     ("Tus ojos se quedan a este lado del muro.", "Your eyes stay on your side of the wall.")),
+                op(&["eye_doors"], M, SI, ON,
+                    ("Ni puertas", "Nor through doors"),
+                    ("Lo mismo delante de una puerta. Necesita el ajuste de arriba.", "The same before a door. It needs the setting above.")),
                 op(&["head_hide"], M, SI, ON,
                     ("Ocultar tu cabeza", "Hide your head"),
                     ("Para que no tape la vista.", "So that it does not block the view.")),
@@ -472,7 +478,7 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["mode"], G, Tipo::Lista(&[
                         (("Automático", "Automatic"), 0.0, "auto"), (("Pantalla", "Screen"), 1.0, "screen|pantalla"), (("VR", "VR"), 2.0, "vr")]), 0.0,
                     ("Lo que ves en las gafas", "What the headset shows"),
-                    ("Automático: VR al jugar y pantalla plana en menús y escenas.", "Automatic: VR while playing, a flat screen in menus and scenes.")),
+                    ("Automático: VR al jugar y pantalla plana en los menús.", "Automatic: VR while playing, a flat screen in menus.")),
                 op(&["controllers", "mandos"], G, SI, ON,
                     ("Usar los mandos de las gafas", "Use the headset's controllers"),
                     ("Apagado, juegas con mando de Xbox o teclado.", "Off, you play with an Xbox pad or the keyboard.")).al_abrir(),

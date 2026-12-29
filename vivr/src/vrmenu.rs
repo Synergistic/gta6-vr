@@ -956,8 +956,9 @@ fn attributes(path: &str) -> u32 {
     }
 }
 
-/// Where the host reads its settings: `<program folder>\mods` when it exists (as the host
-/// decides), else beside `viper_vr_host.dll`. `None`: no host loaded.
+/// Where the host reads its settings, as the host itself decides (`logger.rs` there): beside its DLL
+/// when they are there (the launcher's own folder), else `<program folder>\mods` when it exists,
+/// else beside the DLL. `None`: no host loaded.
 fn host_toml() -> Option<String> {
     let handle: GetModuleHandleW = api!("GetModuleHandleW" as GetModuleHandleW);
     // `vivr_host.dll`, or the old name `viper_vr_host.dll`.
@@ -974,7 +975,11 @@ fn host_toml() -> Option<String> {
             let a = attributes(d);
             a != NO_ATTRIBUTES && a & DIRECTORY != 0
         });
-    let dir = beside_game.or_else(|| module_dir(host))?;
+    let beside_dll = module_dir(host);
+    let own_folder = beside_dll
+        .clone()
+        .filter(|d| attributes(&alloc::format!("{d}\\vivr_host.toml")) != NO_ATTRIBUTES);
+    let dir = own_folder.or(beside_game).or(beside_dll)?;
     // The host reads `vivr_host.toml`, or the old `viper_vr_host.toml` while the new one is missing.
     let new = alloc::format!("{dir}\\vivr_host.toml");
     let old = alloc::format!("{dir}\\viper_vr_host.toml");

@@ -1,5 +1,5 @@
 **Alpha version of a VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
-Mod 0.9.198 · host 0.5.102 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1 only.
+Mod 0.9.202 · host 0.5.106 · HUD 0.2.4 · launcher 0.3.1 · game build 1.0.2.1 only.
 
 ### Install
 
@@ -7,7 +7,7 @@ Mod 0.9.198 · host 0.5.102 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1
 
 **By hand** (larp, or VODKA without the launcher):
 
-1. Download `gta6-vr-v0.9.198.zip` below.
+1. Download `gta6-vr-v0.9.202.zip` below.
 2. Copy everything in its `mods` folder into `<larp folder>\bin\mods\` (create it if needed). With VODKA: into the `mods` folder beside `vodka.exe` or `vodka-continued.exe`.
 3. Frame generation **off**, HDR **off**.
 4. Connect the headset with Virtual Desktop **before** starting the game, then start the game as usual.
@@ -17,20 +17,35 @@ Mod 0.9.198 · host 0.5.102 · HUD 0.2.4 · launcher 0.2.4 · game build 1.0.2.1
 
 Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Controls and settings: [play guide](https://github.com/vilaherba-design/gta6-vr/blob/main/docs/GUIDE.md).
 
-> **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun, and nothing new in 0.9.198 has been tried on one yet. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
+> **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun, and nothing new in 0.9.202 has been confirmed on one yet. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
 
-### New since 0.9.196
+### New since 0.9.198
+
+- **Cutscenes in 3D**: you are inside the scene, as in [larp-vr](https://github.com/egaliTechnology/larp-vr). You see it from where it is filmed, look around with your head, and every new shot starts in front of you. The black cinema bars are left out and the subtitles stay. VR menu > Picture > "Scenes in 3D" (also in the launcher) puts them back on the flat screen. Phone calls and shops still use the flat screen.
+- **New launcher**: "VR picture settings" used to open a text file. Now there is a page for each part of the mod, with some 85 settings as switches, bars and choices, each explained in a line, in English and Spanish. You can search, undo, and go back to the original values.
+- **Your eyes stay on your side of a door** too, not only of walls (`eye_doors` in `vivr.toml`).
+- **Boomer launcher**: its grenade can now be seen in your hand while you reload.
+- **The experimental second eye** (`own_other_eye`, still off by default): hands, the gun and the inside of the car come out a little sharper (`fine_filter`).
+- **Fixed**: with the launcher, and a `mods` folder in VODKA as well, the VR menu could save the picture, HUD and controller settings in a file that the mod was not reading.
+
+**Upgrading from 0.9.198:** replace the `.dll` files and `GTA6-VR.exe`. Your settings are kept, and the new ones start turned on. The launcher keeps a copy of each settings file (`<file>.antes-launcher`) before it changes it for the first time.
+
+**Not tested yet:** all of this on a real Quest 3, and the settings pages of the launcher and that last fix in the game. The cutscenes were tried with the simulated headset, in one long scene with 14 shots, at about 42 frames a second (45 on the flat screen).
+
+**Seen in our tests, in cutscenes:**
+
+- The top and the bottom 5 % of the view are black.
+- When the picture fades to black, a black rectangle can show in the middle for up to a quarter of a second.
+- When a shot is filmed from straight above, you have to look down to see what it shows. `scenes_tilt = true` in `vivr.toml` turns those shots towards you instead, but the ground leans and that can make you sick.
+
+### New in 0.9.198
 
 - **Look back**: pull the right stick back. On foot you turn round at once; in a vehicle you see what is behind you while you hold it. VR menu > Controllers > "Look back" turns it off.
 - **The game's markers over their places**: with the right stick pressed in and held down, each marker is now drawn over the place it marks, and stays there as you turn your head. `markers_in_world = false` in `vivr_host.toml` puts them back on the panel.
-- **Your eyes stay on your side of a wall** or of a parked vehicle when you lean into it (`eye_walls` in `vivr.toml`). Doors and other objects do not count as walls yet.
+- **Your eyes stay on your side of a wall** or of a parked vehicle when you lean into it (`eye_walls` in `vivr.toml`).
 - **Holsters**: they no longer hold weapons you don't carry, and the second pistol always comes out.
 - **Ducking in a car** (B held): the view goes down with you in about a second, or almost three with the pistol out. It used to stay up and then jump.
 - **The experimental second eye** (`own_other_eye`, still off by default): no fingers repeated when a fast hand stops, and cleaner edges round the gun and the hand. While the markers or the weapon wheel blur the picture, PureDark's add-on makes that eye if you have it turned on, so the gun keeps no outline while you hold still.
-
-**Upgrading from 0.9.196:** replace the `.dll` files. Your settings are kept, and the new ones start turned on.
-
-**Not tested yet:** all of this on a real Quest 3. With the simulated headset, host 0.5.102 was played only with alternate eyes and the experimental second eye turned on, not with the settings in this zip.
 
 **Seen in our tests:**
 
@@ -84,7 +99,6 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 - With both hands on the wheel, a hand is sometimes drawn in the lap or off the rim. The car still turns properly.
 - In a lorry, the shirt can cross the view for a moment a few seconds after you sit down.
 - Flash grenades and setting a destination from inside a car are untested.
-- Reloading the Boomer launcher works, but its round can't be seen in the hand.
 - Torn or repeated bits can show beside the gun, the hands and cars with alternate eyes and PureDark.
 - Looking straight down while crouched, a corner of the sleeve can still be cut.
 

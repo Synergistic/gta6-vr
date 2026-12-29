@@ -395,7 +395,7 @@ mod tests {
     use super::*;
 
     impl Shot {
-        /// As [`Shot::frame`] with `scenes_tilt` on, as it is by default.
+        /// As [`Shot::frame`] with `scenes_tilt` on.
         fn see(&mut self, game: &[f32; 16], v: &View) -> Option<([f32; 16], bool)> {
             self.frame(game, v, true)
         }
