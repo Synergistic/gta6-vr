@@ -43,6 +43,8 @@ turn_smooth = true
 room_follow = true
 # The view stays on your side of a wall, however far ahead the character or you lean.
 eye_walls = true
+# So it does before a door (needs eye_walls).
+eye_doors = true
 keep_screen = true
 
 # Sidestep without a weapon: on foot with VR on, the stick to a side or back walks sideways or
@@ -120,6 +122,12 @@ scope_zoom = 4.0
 virtual_stock = 2
 # The weapon wheel opens over the VR view (false: on a flat screen).
 wheel_3d = true
+# The game's cutscenes in 3D around you, seen from where they are filmed; you look with your head
+# (as larp-vr does it). false: on the flat screen.
+scenes_3d = true
+# Scenes filmed steeply from above or below start turned that way, so that you see what they show; the
+# ground leans meanwhile. false: always level, and you look down yourself (as larp-vr).
+scenes_tilt = true
 # Rings that show where to take the magazine, and doors and things in reach.
 guides = true
 # Doors moved with your hand.

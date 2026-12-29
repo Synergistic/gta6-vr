@@ -45,6 +45,8 @@ const SHOW: u32 = 4;
 const KEPT_BEFORE: u32 = 8;
 /// What is kept (now with that picture in it) is of the frame's view: it can be used.
 const KEPT_FITS: u32 = 16;
+/// The last picture is read with Catmull-Rom between its pixels (`fine_filter`; 0.5.103).
+const FINE: u32 = 32;
 /// What was kept this many frames before is still gone on with (a hitch or two).
 const KEPT_FOR: u32 = 8;
 
@@ -325,8 +327,12 @@ impl OtherEye {
             ..Default::default()
         };
         let asked = cfg!(test) && std::env::var_os("VIVR_SHOW").is_some();
-        if crate::config::get().stereo_show_depth || asked {
+        let cfg = crate::config::get();
+        if cfg.stereo_show_depth || asked {
             consts.flags |= SHOW;
+        }
+        if cfg.fine_filter {
+            consts.flags |= FINE;
         }
         let now = Source {
             color: &frame.tex,

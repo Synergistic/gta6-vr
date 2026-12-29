@@ -62,7 +62,7 @@ Proton turns that bridge on only after it finds an **OpenVR runtime**. Install
    window on the PC has the keyboard focus.
 
 Until VR is on, the headset shows the game on a flat screen in front of you. That is the mod's
-view in menus, in cutscenes and with VR off, not a problem.
+view in menus and with VR off, not a problem.
 
 ## What play_vr_vodka.sh sets
 
