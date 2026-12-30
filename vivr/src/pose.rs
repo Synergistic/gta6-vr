@@ -6960,6 +6960,7 @@ pub unsafe fn prepare(ped: usize) -> Option<String> {
             c.store(0, Ordering::Relaxed);
         }
     }
+    crate::hands::set(h as u32);
     RIG.write(Rig {
         skel,
         head: h as u16,
@@ -8309,16 +8310,19 @@ static GH_ON: AtomicBool = AtomicBool::new(true);
 /// The weapon in the player's hand (reload.rs, ten times a second) and since when (us).
 static GH_WEAPON: AtomicU32 = AtomicU32::new(0);
 static GH_WEAPON_US: AtomicU64 = AtomicU64::new(0);
-const GH_SLOTS: usize = 32;
+/// More than the guns there are (0.9.207: 32 were full, and the others were never learnt).
+const GH_SLOTS: usize = 64;
 /// A hold is kept in the store once it has this many looks (and again when it is full).
 const GH_SAVE_AT: u32 = 12;
 const GH_LEARNT: u32 = 12;
 const GH_AFTER_SHOT_US: u64 = 600_000;
 const GH_AFTER_DRAW_US: u64 = 1_200_000;
 /// Once a weapon has this many looks, a look this far from the mean is odd and not taken in.
+/// (0.9.207: 3 degrees and 8 mm, before 8 and 15: poses of the game's 5 to 8 degrees off, one
+/// after another, pulled a pistol's hold 8 degrees away and its fingers up to 40.)
 const GH_ODD_FROM: u32 = 10;
-const GH_ODD_DEG: f32 = 8.0;
-const GH_ODD_M: f32 = 0.015;
+const GH_ODD_DEG: f32 = 3.0;
+const GH_ODD_M: f32 = 0.008;
 /// The hold stops learning at this many looks.
 const GH_FULL: u32 = 300;
 /// Looks this soon after a shot are the kick, not the hold.
@@ -8541,7 +8545,10 @@ unsafe fn gh_seen(
     let shots = V_MINE.load(Ordering::Relaxed);
     let hash = GH_WEAPON.load(Ordering::Relaxed);
     let since_draw = now.saturating_sub(GH_WEAPON_US.load(Ordering::Relaxed));
-    let armed = crate::reload::armed(now) && hash != 0;
+    // (0.9.207) Only while the holds loaded are this body's.
+    let body = crate::hands::ready();
+    let armed = crate::reload::armed(now) && hash != 0 && body.is_some();
+    let known = body.and_then(|b| crate::hands::pistol(b, hash)).is_some();
     let gun = grip
         .filter(|g| g.ok[1] != 0 && u32::from(g.bone[1]) < n && u32::from(hand) < n)
         .map(|g| (rd_x(object(hand)), rd_x(object(g.bone[1]))));
@@ -8641,6 +8648,10 @@ unsafe fn gh_seen(
                     sl.odd += 1;
                     return;
                 }
+                // (0.9.207) How the game holds the pistols is known: nothing to learn.
+                if known {
+                    return;
+                }
                 // A good look at the game aiming this gun (also for its fingers, agarre11).
                 GH_GOOD_HASH.store(hash, Ordering::Relaxed);
                 GH_GOOD_US.store(now, Ordering::Relaxed);
@@ -8686,8 +8697,15 @@ fn gh_holds(k: usize, gr: &Grip, now: u64, count: bool) -> (Lies, Option<Lies>) 
             .then(|| crate::adjust::on_hold(hash, h.0, h.1))
             .flatten()
     };
+    let body = crate::hands::ready();
+    let known = body
+        .filter(|_| on)
+        .and_then(|b| crate::hands::pistol(b, hash))
+        .and_then(|p| Some((unit_q(p.q)?, Vec3::new(p.t[0], p.t[1], p.t[2]))));
     let (raw, own) = GH.with(|s| {
-        let got = if on {
+        let got = if known.is_some() {
+            known
+        } else if on && body.is_some() {
             s.slots
                 .iter()
                 .find(|sl| sl.hash == hash && hash != 0)
@@ -10493,11 +10511,18 @@ pub fn gh_load(hash: u32, q: [f32; 4], t: [f32; 3]) -> bool {
     })
 }
 
+/// (0.9.207) Another body is played: the holds learnt of the last one are dropped.
+pub fn gh_forget() {
+    GH.with(|s| s.slots = [GhSlot::NEW; GH_SLOTS]);
+}
+
 /// A hold to keep in the store now (weapon, turn, place), if one has just got enough looks.
 pub fn gh_to_save() -> Option<(u32, [f32; 4], [f32; 3])> {
+    let body = crate::hands::ready()?;
     GH.with(|s| {
         let sl = s.slots.iter_mut().find(|sl| {
             sl.hash != 0
+                && crate::hands::pistol(body, sl.hash).is_none()
                 && ((sl.saved_n == 0 && sl.n >= GH_SAVE_AT)
                     || (sl.saved_n != 0
                         && sl.saved_n < GH_FULL

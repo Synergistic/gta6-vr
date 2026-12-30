@@ -23,7 +23,7 @@ static BY_GAME: AtomicU32 = AtomicU32::new(0);
 static PRESSES: AtomicU32 = AtomicU32::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// The holds kept in the store were read (once per load).
-static GRIPS_READ: AtomicBool = AtomicBool::new(false);
+static ADJUST_READ: AtomicBool = AtomicBool::new(false);
 /// The two-hands test left the clip at 2 rounds once since it started (so the hand can fill it).
 static TEST_EMPTIED: AtomicBool = AtomicBool::new(false);
 /// When the weapon in the hand or its clip last changed (us).
@@ -188,10 +188,13 @@ fn step(g: &Game<'_>) -> Result<()> {
     let hash = w.map_or(0, |w| w.hash());
     crate::pose::set_weapon(hash);
     crate::blade::look(hash);
-    // The holds learnt (agarre8): read once from the mod's store, kept there as they are learnt.
-    if !GRIPS_READ.swap(true, Ordering::Relaxed) {
+    // The holds learnt (agarre8): read from the mod's store, kept there as they are learnt;
+    // (0.9.207) read again when another body is played, each with its own.
+    if let Some(body) = crate::hands::to_load() {
+        crate::pose::gh_forget();
+        crate::fingers::grips_forget();
         let mut n = 0;
-        for (k, v) in g.store().with_prefix("grip.") {
+        for (k, v) in g.store().with_prefix(&crate::hands::key(body, "grip.")) {
             let Ok(h) = u32::from_str_radix(k.trim(), 16) else {
                 continue;
             };
@@ -204,9 +207,9 @@ fn step(g: &Game<'_>) -> Result<()> {
                 n += 1;
             }
         }
-        viper::log!("vr grip: {n} holds read from the store");
+        viper::log!("vr grip: {n} holds read from the store (body {body})");
         let mut m = 0;
-        for (k, v) in g.store().with_prefix("fing.") {
+        for (k, v) in g.store().with_prefix(&crate::hands::key(body, "fing.")) {
             let Ok(h) = u32::from_str_radix(k.trim(), 16) else {
                 continue;
             };
@@ -219,6 +222,9 @@ fn step(g: &Game<'_>) -> Result<()> {
             }
         }
         viper::log!("vr grip: {m} guns' fingers read from the store");
+        crate::hands::loaded(body);
+    }
+    if !ADJUST_READ.swap(true, Ordering::Relaxed) {
         let mut a = 0;
         for (k, v) in g.store().with_prefix("adj.") {
             let hash = u32::from_str_radix(k.trim(), 16).ok();
@@ -228,9 +234,10 @@ fn step(g: &Game<'_>) -> Result<()> {
         }
         viper::log!("vr adjust: {a} weapons moved in the hand, read from the store");
     }
+    let body = crate::hands::ready().unwrap_or(crate::hands::LUCIA);
     if let Some((h, q, t)) = crate::pose::gh_to_save() {
         let r = g.store().set(
-            &alloc::format!("grip.{h:08x}"),
+            &alloc::format!("{}{h:08x}", crate::hands::key(body, "grip.")),
             alloc::format!(
                 "{:.5},{:.5},{:.5},{:.5},{:.5},{:.5},{:.5}",
                 q[0],
@@ -255,7 +262,10 @@ fn step(g: &Game<'_>) -> Result<()> {
             }
             s.push_str(&alloc::format!("{v:.4}"));
         }
-        let r = g.store().set(&alloc::format!("fing.{h:08x}"), s);
+        let r = g.store().set(
+            &alloc::format!("{}{h:08x}", crate::hands::key(body, "fing.")),
+            s,
+        );
         viper::log!("vr grip: the fingers on {h:#010x} kept in the store ({r:?})");
     }
     if hash != 0 {

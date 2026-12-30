@@ -82,6 +82,8 @@ pub(crate) struct Cuts {
     pub last_place: Option<([f32; 3], Instant)>,
     /// When the last headset frame's wait came back.
     pub last_wait: Option<Instant>,
+    /// (0.5.115) How long the last headset frame spent on the game's picture.
+    pub picture_took: Duration,
     /// When the last new game picture was taken, and its field of view.
     pub last_picture: Option<Instant>,
     pub last_fov: f32,

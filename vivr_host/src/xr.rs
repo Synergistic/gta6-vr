@@ -2567,10 +2567,12 @@ impl<'a> Session<'a> {
             predicted_display_period: xr::Duration::from_nanos(0),
             should_render: xr::FALSE,
         };
+        let asked = Instant::now();
         check(
             "xrWaitFrame",
             (api.wait_frame)(self.handle, std::ptr::null(), &mut state),
         )?;
+        let waited = asked.elapsed();
         crate::pace::set_period(state.predicted_display_period.as_nanos());
         check(
             "xrBeginFrame",
@@ -2585,8 +2587,10 @@ impl<'a> Session<'a> {
             if gap > cuts::WAIT_GAP {
                 cut!(
                     self.cuts,
-                    "el bucle del visor estuvo parado {} ms",
-                    gap.as_millis()
+                    "el bucle del visor estuvo parado {} ms ({} esperando al visor, {} con la imagen del juego)",
+                    gap.as_millis(),
+                    waited.as_millis(),
+                    self.cuts.picture_took.as_millis()
                 );
             }
         }
@@ -2661,9 +2665,11 @@ impl<'a> Session<'a> {
         crate::center::AROUND.store(render && around, Ordering::Relaxed);
         crate::view::publish(around);
         self.marks.look();
+        let began = Instant::now();
         if render {
             self.take_picture(&cfg)?;
         }
+        self.cuts.picture_took = began.elapsed();
 
         // (0.5.42) The rings for the picture shown now.
         let rings: Vec<crate::marks::Mark> = match self.shown {

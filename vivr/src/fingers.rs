@@ -1593,7 +1593,8 @@ mod tests {
 
 // ---- agarre11: with a gun, the fingers as the game has them when it aims that gun ----
 
-const GRIPS: usize = 16;
+/// More than the guns there are (0.9.207: 16 were full, and the others were never learnt).
+const GRIPS: usize = 64;
 /// Looks needed before a gun's fingers are used, and before they are kept in the store.
 const GRIP_LOOKS: u32 = 3;
 const GRIP_SAVE_AT: u32 = 12;
@@ -1614,7 +1615,7 @@ const NO_GRIP: GunGrip = GunGrip {
     saved: 0,
     q: [[[0.0, 0.0, 0.0, 1.0]; JOINTS]; FINGERS],
 };
-static GUN_GRIPS: Seq<[GunGrip; GRIPS]> = Seq::new([NO_GRIP; GRIPS]);
+static GUN_GRIPS: [Seq<GunGrip>; GRIPS] = [const { Seq::new(NO_GRIP) }; GRIPS];
 /// How far the index is over to the learnt grip (on the trigger), per hand (f32 bits).
 static GRIP_MIX: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static GRIP_USED: AtomicU32 = AtomicU32::new(0);
@@ -1627,12 +1628,50 @@ fn grip_ok(q: &GripQ) -> bool {
     })
 }
 
-/// The fingers learnt for the gun `hash`, once seen enough.
+/// The gun `hash`'s place and what is there; else the first free place.
+fn grip_at(hash: u32) -> Option<(usize, GunGrip)> {
+    for (i, c) in GUN_GRIPS.iter().enumerate() {
+        let g = c.read()?;
+        if g.hash == hash || g.hash == 0 {
+            return Some((i, g));
+        }
+    }
+    None
+}
+
+/// The fingers on the gun `hash`: those known of the pistols, or learnt, once seen enough
+/// (0.9.207: in the hand of the body played).
 fn grip_of(hash: u32) -> Option<GripQ> {
-    let all = GUN_GRIPS.read()?;
-    all.iter()
-        .find(|g| g.hash == hash && hash != 0 && g.looks >= GRIP_LOOKS)
-        .map(|g| g.q)
+    if hash == 0 {
+        return None;
+    }
+    let body = crate::hands::ready()?;
+    if let Some(p) = crate::hands::pistol(body, hash) {
+        return grip_q(&p.fingers);
+    }
+    grip_at(hash)
+        .filter(|(_, g)| g.hash == hash && g.looks >= GRIP_LOOKS)
+        .map(|(_, g)| g.q)
+        .or_else(|| crate::hands::usual(body, hash).and_then(|v| grip_q(v)))
+}
+
+/// 80 numbers (finger, joint, quaternion) as a grip.
+fn grip_q(v: &[f32]) -> Option<GripQ> {
+    if v.len() != FINGERS * JOINTS * 4 {
+        return None;
+    }
+    let mut q = NO_GRIP.q;
+    for (i, x) in v.iter().enumerate() {
+        q[i / (JOINTS * 4)][i / 4 % JOINTS][i % 4] = *x;
+    }
+    grip_ok(&q).then_some(q)
+}
+
+/// (0.9.207) Another body is played: the fingers learnt of the last one are dropped.
+pub fn grips_forget() {
+    for c in &GUN_GRIPS {
+        c.write(NO_GRIP);
+    }
 }
 
 /// One more look at the game's fingers aiming the gun `hash`.
@@ -1640,19 +1679,11 @@ fn grip_look(hash: u32, q: GripQ) {
     if hash == 0 || !grip_ok(&q) {
         return;
     }
-    let Some(mut all) = GUN_GRIPS.read() else {
+    let Some((i, mut g)) = grip_at(hash) else {
         return;
     };
-    let Some(i) = all
-        .iter()
-        .position(|g| g.hash == hash)
-        .or_else(|| all.iter().position(|g| g.hash == 0))
-    else {
-        return;
-    };
-    let g = &mut all[i];
     if g.hash == 0 || g.looks == 0 {
-        *g = GunGrip {
+        g = GunGrip {
             hash,
             looks: 1,
             saved: 0,
@@ -1673,68 +1704,48 @@ fn grip_look(hash: u32, q: GripQ) {
         g.looks = (g.looks + 1).min(100_000);
     }
     GRIP_SEEN.fetch_add(1, Ordering::Relaxed);
-    GUN_GRIPS.write(all);
+    GUN_GRIPS[i].write(g);
 }
 
 /// A gun's fingers read from the store (80 numbers: finger, joint, quaternion).
 pub fn grip_load(hash: u32, v: &[f32]) -> bool {
-    if hash == 0 || v.len() != FINGERS * JOINTS * 4 {
-        return false;
-    }
-    let mut q = NO_GRIP.q;
-    for a in 0..FINGERS {
-        for b in 0..JOINTS {
-            for c in 0..4 {
-                q[a][b][c] = v[(a * JOINTS + b) * 4 + c];
-            }
-        }
-    }
-    if !grip_ok(&q) {
-        return false;
-    }
-    let Some(mut all) = GUN_GRIPS.read() else {
+    let Some(q) = grip_q(v).filter(|_| hash != 0) else {
         return false;
     };
-    let Some(i) = all
-        .iter()
-        .position(|g| g.hash == hash)
-        .or_else(|| all.iter().position(|g| g.hash == 0))
-    else {
+    let Some((i, was)) = grip_at(hash) else {
         return false;
     };
-    if all[i].hash == hash && all[i].looks >= GRIP_LOOKS {
+    if was.hash == hash && was.looks >= GRIP_LOOKS {
         return false;
     }
-    all[i] = GunGrip {
+    GUN_GRIPS[i].write(GunGrip {
         hash,
         looks: GRIP_SAVE_AT,
         saved: GRIP_SAVE_AT,
         q,
-    };
-    GUN_GRIPS.write(all);
+    });
     true
 }
 
 /// A gun's fingers to keep in the store now (once they have enough looks, and again at ten times).
 pub fn grip_to_save() -> Option<(u32, [f32; FINGERS * JOINTS * 4])> {
-    let mut all = GUN_GRIPS.read()?;
-    let i = all.iter().position(|g| {
-        g.hash != 0
-            && ((g.saved == 0 && g.looks >= GRIP_SAVE_AT)
-                || (g.saved != 0 && g.looks >= 10 * g.saved))
-    })?;
-    all[i].saved = all[i].looks;
-    let (hash, q) = (all[i].hash, all[i].q);
-    GUN_GRIPS.write(all);
-    let mut out = [0.0f32; FINGERS * JOINTS * 4];
-    for a in 0..FINGERS {
-        for b in 0..JOINTS {
-            for c in 0..4 {
-                out[(a * JOINTS + b) * 4 + c] = q[a][b][c];
+    crate::hands::ready()?;
+    for c in &GUN_GRIPS {
+        let mut g = c.read()?;
+        if g.hash == 0 {
+            return None;
+        }
+        if (g.saved == 0 && g.looks >= GRIP_SAVE_AT) || (g.saved != 0 && g.looks >= 10 * g.saved) {
+            g.saved = g.looks;
+            c.write(g);
+            let mut out = [0.0f32; FINGERS * JOINTS * 4];
+            for (o, x) in out.iter_mut().zip(g.q.iter().flatten().flatten()) {
+                *o = *x;
             }
+            return Some((g.hash, out));
         }
     }
-    Some((hash, out))
+    None
 }
 
 /// The index's way over to the learnt grip, eased (`step`: this call's part of the way).
@@ -1764,8 +1775,8 @@ pub fn grip_note() -> String {
         GRIP_USED.load(Ordering::Relaxed),
         GRIP_SEEN.load(Ordering::Relaxed)
     );
-    if let Some(all) = GUN_GRIPS.read() {
-        for g in all.iter().filter(|g| g.hash != 0) {
+    for g in GUN_GRIPS.iter().filter_map(|c| c.read()) {
+        if g.hash != 0 {
             s.push_str(&alloc::format!(
                 " {:#010x}: {} looks{}{};",
                 g.hash,
@@ -1788,6 +1799,9 @@ mod agarre11_tests {
 
     #[test]
     fn a_guns_fingers_are_learnt_and_kept() {
+        // A body, its holds loaded.
+        crate::hands::set(crate::hands::LUCIA);
+        crate::hands::loaded(crate::hands::LUCIA);
         let mut q = NO_GRIP.q;
         q[1][1] = [0.6, 0.0, 0.0, 0.8];
         assert!(grip_of(0x77).is_none());
@@ -1813,6 +1827,13 @@ mod agarre11_tests {
         grip_look(0x80, bad);
         grip_look(0x80, bad);
         assert!(grip_of(0x80).is_none());
+        // Room for every gun, and another body starts anew.
+        for h in 0x100..0x130 {
+            assert!(grip_load(h, &v));
+        }
+        assert!(grip_of(0x12F).is_some());
+        grips_forget();
+        assert!(grip_of(0x12F).is_none() && grip_of(0x77).is_none());
         // The index goes over by steps.
         let a = grip_mix(1, true, 0.5);
         let b = grip_mix(1, true, 0.5);
