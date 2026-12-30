@@ -8057,6 +8057,7 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
                 );
             }
             if was_on {
+                lamps::tell();
                 viper::log!("vr strafe: {}", strafe::describe());
             }
             if let Some(lost) = lost {
@@ -8686,8 +8687,13 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // its own).
     if lamps::on() && !cfg.larpvr_view && !LAMPS_HOOK.swap(true, Ordering::AcqRel) {
         // SAFETY: a script run, the game's code as loaded.
-        let how = unsafe { lamps::install() };
-        viper::log!("vr lamps: detour: {how}");
+        match unsafe { lamps::install() } {
+            Ok(how) => viper::log!("vr lamps: detour: {how}"),
+            Err(e) => {
+                viper::log!("vr lamps: detour NOT in: {e}: the game's lights are left alone");
+                let _ = g.notify("Steady lamps could not start (see the log)");
+            }
+        }
     }
     // A sharp picture while our camera has the screen (sharp.rs).
     sharp::keep(g, cfg.sharp && !lost_screen);

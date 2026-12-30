@@ -1378,6 +1378,9 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         crate::scene::set_on(on);
     } else if item.key == "steady_lamps" {
         crate::lamps::set_on(on);
+        if !on {
+            crate::lamps::tell();
+        }
     } else if item.key == "look_back" {
         crate::lookback::set_on(on);
     } else if item.key == "virtual_stock" {

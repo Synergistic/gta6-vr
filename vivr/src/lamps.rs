@@ -12,7 +12,9 @@
 //! github.com/egaliTechnology/larp-vr, `hk_light_softocc_test` in
 //! `crates/larp-gpu/src/vr/dual/stereo_hooks.rs`). Changed: written again for a detour that outlives
 //! this DLL (relay.rs), it is only put in when the setting is on, and it now and then asks the game's own
-//! function, to tell in the log how many lights this keeps.
+//! function, to tell in the log how many lights this keeps. larp-vr puts it in before the game's threads
+//! start; here, as this mod's other detours, it goes in with the game running: a thread that is in those
+//! first 19 bytes at that very moment could close the game.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -42,6 +44,17 @@ static HIDDEN: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
+}
+
+/// Logs what was counted since the last time, and counts anew (home thread: turned off, or VR off).
+pub fn tell() {
+    if ASKED.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    viper::log!("vr lamps:{}", note().trim_start_matches(" |"));
+    for n in [&ASKED, &SAMPLED, &HIDDEN] {
+        n.store(0, Ordering::Relaxed);
+    }
 }
 
 pub fn on() -> bool {
@@ -74,15 +87,12 @@ unsafe extern "system" fn test_detour(light: usize) -> u8 {
     answer(ours, || unsafe { f(light) })
 }
 
-/// Puts the detour in (home thread). The text says how it went.
+/// Puts the detour in (home thread).
 ///
 /// # Safety
 /// Patches the game's code the first time.
-pub unsafe fn install() -> alloc::string::String {
-    match TEST.install(test_detour as *const () as usize) {
-        Ok(how) => how.into(),
-        Err(e) => alloc::format!("NOT in: {e}"),
-    }
+pub unsafe fn install() -> Result<&'static str, alloc::string::String> {
+    TEST.install(test_detour as *const () as usize)
 }
 
 pub fn unload() {
