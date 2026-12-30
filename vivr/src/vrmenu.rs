@@ -27,7 +27,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use viper::{Chord, Flow, Game, Key, Mod, Movie, MovieArg};
 
-use crate::{Locked, Shared, FRAME};
+use crate::{adjust, Locked, Shared, FRAME};
 
 /// VIper's menu movie (GPL-3.0, from VIper's `crates/viper/menu`): `root.viper_set` /
 /// `root.viper_hide`.
@@ -70,6 +70,8 @@ enum Act {
     Calibrate,
     /// Where the head looks becomes "ahead" (as Numpad5).
     Recenter,
+    /// The weapon in the hand back as the game holds it (adjust.rs).
+    Unadjust,
     Close,
 }
 
@@ -153,6 +155,9 @@ const fn act(label: &'static str, a: Act, desc: &'static str) -> Item {
         desc,
     }
 }
+
+/// The page of the weapon in the hand.
+const PAGE_ADJUST: u8 = 8;
 
 const H: Src = Src::Host;
 const M: Src = Src::Mod;
@@ -330,8 +335,6 @@ static BODY: &[Item] = &[
 ];
 
 static WEAPONS: &[Item] = &[
-    flag("Two-handed weapons", "two_hand", M, true,
-        "With a long gun, your other hand holds the barrel when you bring it close."),
     Item {
         label: "Virtual stock",
         key: "virtual_stock",
@@ -356,10 +359,11 @@ static WEAPONS: &[Item] = &[
         def: 2.0,
         desc: "Your bullets go exactly where the gun points. Not shotguns: their pellets still spread. Off: the game's own spread.",
     },
+    flag("Knives and bats", "blade_swing", M, true,
+        "Hold the right trigger and swing your arm fast to hit. Off: the right trigger attacks."),
     page("Reloading", 7, "Magazines, slides, pumps and loose rounds, all with your hands."),
-    flag("Fingers on each gun", "gun_fingers", M, true, "Your left hand holds every gun with its own grip."),
-    flag("Long gun on back", "gun_on_back", M, true,
-        "With a pistol or the phone out, the long gun goes on your back instead of in your left hand."),
+    page("Holding them", 9, "Both hands on long guns, the fingers, the long gun on your back."),
+    page("Weapon in hand", 8, "Move and turn the weapon you hold until it sits right in your hand. Each one keeps its own."),
 ];
 
 static RELOADING: &[Item] = &[
@@ -378,6 +382,80 @@ static RELOADING: &[Item] = &[
         "A pump shotgun: after every shot, draw the pump back and push it ahead with your left hand."),
     flag("Rounds one by one", "loose_rounds", M, true,
         "Shotguns and revolvers take one round at a time from your belt. Off: all of them at once."),
+    flag("Open the barrels", "break_open", M, true,
+        "Double-barrel shotguns: close your left grip on the barrels and pull down to open, load, and lift them to shut. X does it too."),
+];
+
+static HOLDING: &[Item] = &[
+    flag("Two-handed weapons", "two_hand", M, true,
+        "With a long gun, your other hand holds the barrel when you bring it close."),
+    flag("Fingers on each gun", "gun_fingers", M, true, "Your left hand holds every gun with its own grip."),
+    flag("Long gun on back", "gun_on_back", M, true,
+        "With a pistol or the phone out, the long gun goes on your back instead of in your left hand."),
+];
+
+/// The weapon in the hand moved to the player's liking (adjust.rs, `KEYS`): kept per weapon in the
+/// mod's store, not among the settings.
+static ADJUST: &[Item] = &[
+    num(
+        "Ahead or back",
+        "adj_ahead",
+        M,
+        (-adjust::MOST_CM, adjust::MOST_CM, 0.5, 1),
+        "cm",
+        0.0,
+        "Along the weapon. Hold it as if to aim while you change it.",
+    ),
+    num(
+        "Up or down",
+        "adj_up",
+        M,
+        (-adjust::MOST_CM, adjust::MOST_CM, 0.5, 1),
+        "cm",
+        0.0,
+        "Towards its top.",
+    ),
+    num(
+        "Right or left",
+        "adj_right",
+        M,
+        (-adjust::MOST_CM, adjust::MOST_CM, 0.5, 1),
+        "cm",
+        0.0,
+        "More is to the right.",
+    ),
+    num(
+        "Muzzle up or down",
+        "adj_tilt",
+        M,
+        (-adjust::MOST_DEG, adjust::MOST_DEG, 1.0, 0),
+        "°",
+        0.0,
+        "Tilts it up from your hand. The bullets go where the weapon points.",
+    ),
+    num(
+        "Muzzle to a side",
+        "adj_turn",
+        M,
+        (-adjust::MOST_DEG, adjust::MOST_DEG, 1.0, 0),
+        "°",
+        0.0,
+        "More is to the right.",
+    ),
+    num(
+        "Rolled to a side",
+        "adj_roll",
+        M,
+        (-adjust::MOST_DEG, adjust::MOST_DEG, 1.0, 0),
+        "°",
+        0.0,
+        "Leans its top to a side. More is to the right.",
+    ),
+    act(
+        "Back to normal",
+        Act::Unadjust,
+        "This weapon sits in your hand as it did at first.",
+    ),
 ];
 
 fn page_items(n: u8) -> &'static [Item] {
@@ -385,6 +463,8 @@ fn page_items(n: u8) -> &'static [Item] {
         5 => BODY,
         6 => WEAPONS,
         7 => RELOADING,
+        8 => ADJUST,
+        9 => HOLDING,
         1 => PICTURE,
         2 => HUD,
         3 => CONTROLS,
@@ -402,6 +482,8 @@ fn page_title(n: u8) -> &'static str {
         5 => "Body",
         6 => "Weapons",
         7 => "Reloading",
+        8 => "Weapon in hand",
+        9 => "Holding them",
         _ => "VR",
     }
 }
@@ -1125,6 +1207,10 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
     if key == "menu_size" {
         return Some(menu_size());
     }
+    if let Some(i) = adjust::KEYS.iter().position(|k| *k == key) {
+        let hash = crate::reload::weapon();
+        return (hash != 0).then(|| adjust::of(hash)[i]);
+    }
     let c = shared.borrow().config;
     let b = |x: bool| if x { 1.0 } else { 0.0 };
     Some(match key {
@@ -1149,6 +1235,8 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "pull_bolt" => b(crate::action::bolt_on()),
         "mag_drops" => b(crate::magazine::drops_on()),
         "loose_rounds" => b(crate::action::loose_on()),
+        "blade_swing" => b(crate::blade::on()),
+        "break_open" => b(crate::barrels::on()),
         "gun_fingers" => b(crate::fingers::gun_poses()),
         "climb_hands" => b(crate::climb::on()),
         "gun_rumble" => b(crate::kick::rumble()),
@@ -1182,9 +1270,41 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
     })
 }
 
+/// Moves or turns the weapon in the hand (`i` of [`adjust::KEYS`]; `None`: all back to 0) and keeps
+/// it in the mod's store.
+fn adjust_weapon(g: &Game<'_>, change: Option<(usize, f32)>) {
+    let hash = crate::reload::weapon();
+    if hash == 0 {
+        return;
+    }
+    let mut v = [0.0; 6];
+    if let Some((i, x)) = change {
+        v = adjust::of(hash);
+        v[i] = x;
+    }
+    if !adjust::set(hash, v) {
+        let _ = g.notify("VR: no room to keep another weapon");
+        return;
+    }
+    let key = alloc::format!("adj.{hash:08x}");
+    if v == [0.0; 6] {
+        g.store().remove(&key);
+        viper::log!("vr adjust: {hash:#010x} sits in the hand as the game holds it");
+        return;
+    }
+    let word = adjust::word(v);
+    let r = g.store().set(&key, &word);
+    viper::log!(
+        "vr adjust: {hash:#010x} ahead, up, right (cm), tilt, turn, roll (deg) = {word}, kept in the store ({r:?})"
+    );
+}
+
 /// Applies a mod setting now (in both copies of the settings: the timer's and the per-call
 /// update's) and saves it with VIper's settings.
 fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
+    if let Some(i) = adjust::KEYS.iter().position(|k| *k == item.key) {
+        return adjust_weapon(g, Some((i, v)));
+    }
     let on = v > 0.5;
     let change = |c: &mut crate::Config| match item.key {
         "snap_turn" => c.snap_turn = v,
@@ -1226,6 +1346,10 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         crate::magazine::set_drops(on);
     } else if item.key == "loose_rounds" {
         crate::action::set_loose(on);
+    } else if item.key == "blade_swing" {
+        crate::blade::set_on(on);
+    } else if item.key == "break_open" {
+        crate::barrels::set_on(on);
     } else if item.key == "seated" {
         crate::lead::set_seated(v != 0.0);
     } else if item.key == "climb_hands" {
@@ -1325,6 +1449,8 @@ struct Menu {
     placed: f32,
     /// A calibration was asked from the menu: save what it measures.
     calib_asked: bool,
+    /// The weapon in the hand and its name, for its page.
+    weapon: (u32, String),
 }
 
 impl Menu {
@@ -1339,6 +1465,7 @@ impl Menu {
             shown: None,
             placed: f32::NAN,
             calib_asked: false,
+            weapon: (0, String::new()),
         }
     }
 
@@ -1438,6 +1565,7 @@ impl Menu {
                 Kind::Page(p) => self.stack.push((p, 0)),
                 Kind::Act(Act::Close) => self.close(),
                 Kind::Act(Act::Calibrate) => self.calibrate(g),
+                Kind::Act(Act::Unadjust) => adjust_weapon(g, None),
                 Kind::Act(Act::Recenter) => {
                     let done = FRAME.with(|f| f.want_recenter = true).is_some();
                     crate::scene::restart();
@@ -1512,6 +1640,24 @@ impl Menu {
         }
     }
 
+    /// The name of the weapon in the hand, looked up when it changes.
+    fn name_weapon(&mut self, g: &Game<'_>) {
+        let hash = crate::reload::weapon();
+        if self.weapon.0 == hash {
+            return;
+        }
+        let name = crate::arsenal::of(hash)
+            .map(|a| String::from(a.name))
+            .or_else(|| {
+                g.weapons()
+                    .iter()
+                    .find(|m| m.weapon.hash() == hash)
+                    .map(|m| m.label())
+            })
+            .unwrap_or_else(|| alloc::format!("{hash:#010x}"));
+        self.weapon = (hash, name);
+    }
+
     /// The rows, the selection and the description, as the movie takes them.
     fn view(&self) -> Option<(String, String, String, i32, String)> {
         let &(page, sel) = self.stack.last()?;
@@ -1538,6 +1684,7 @@ impl Menu {
                 },
                 _ => match self.value(it) {
                     Some(v) => encode_row(&mut rows, "a", it.label, &shown(it, v)),
+                    None if it.src == Src::Mod => encode_row(&mut rows, "a", it.label, "-"),
                     None => encode_row(&mut rows, "a", it.label, "no host"),
                 },
             }
@@ -1550,19 +1697,24 @@ impl Menu {
             desc = String::from("The headset host (vivr_host.dll) is not loaded.");
         }
         let counter = alloc::format!("{}/{}", sel + 1, items.len());
-        Some((
-            String::from(page_title(page)),
-            counter,
-            rows,
-            (sel - top) as i32,
-            desc,
-        ))
+        let mut title = String::from(page_title(page));
+        if page == PAGE_ADJUST {
+            if self.weapon.0 == 0 {
+                desc = String::from("Take a weapon in your hand first.");
+            } else {
+                title = self.weapon.1.clone();
+            }
+        }
+        Some((title, counter, rows, (sel - top) as i32, desc))
     }
 
     /// Brings the movie up to date.
     fn render(&mut self, g: &Game<'_>) {
         if self.failed {
             return;
+        }
+        if self.stack.last().is_some_and(|p| p.0 == PAGE_ADJUST) {
+            self.name_weapon(g);
         }
         let view = self.view();
         let key = view
@@ -1973,7 +2125,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..8 {
+        for p in 0..10 {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {
@@ -1984,5 +2136,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_value_of_a_weapon_has_its_row() {
+        let rows: Vec<&str> = page_items(PAGE_ADJUST).iter().map(|i| i.key).collect();
+        assert_eq!(rows[..6], adjust::KEYS);
+        // From one end to the other in its own steps, through 0.
+        let it = &page_items(PAGE_ADJUST)[0];
+        assert_eq!(stepped(it.kind, 0.0, 1), 0.5);
+        assert_eq!(stepped(it.kind, -0.5, 1), 0.0);
+        assert_eq!(shown(it, 0.0), "‹ 0.0 cm ›");
     }
 }

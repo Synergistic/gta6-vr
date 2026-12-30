@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use viper_rt::math::Vec3;
 
 /// VRG1 flag (host 0.5.44): the controllers' right trigger does not reach the game.
-const GAME_NO_FIRE: u32 = 1 << 26;
+pub const GAME_NO_FIRE: u32 = 1 << 26;
 
 static SLIDE_ON: AtomicBool = AtomicBool::new(true);
 static PUMP_ON: AtomicBool = AtomicBool::new(true);
@@ -82,6 +82,8 @@ pub struct Info {
     pub load: Option<Vec3>,
     /// Where the magazine goes in, for the ring.
     pub mouth: Option<Vec3>,
+    /// What its barrels tip open about (barrels.rs).
+    pub hinge: Option<Vec3>,
 }
 
 /// An empty pistol's slide waits this much of its way back; the hand draws the rest.
@@ -418,7 +420,8 @@ pub fn shown(hash: u32, now_us: u64) -> Option<f32> {
 /// VRG1 flags.
 pub fn flags(now_us: u64) -> u32 {
     let gun = GUN.load(Ordering::Acquire);
-    if live(now_us) && wants(gun).is_some() && crate::reload::weapon() == gun {
+    let open = || crate::barrels::shown(gun, now_us).is_some();
+    if live(now_us) && (wants(gun).is_some() || open()) && crate::reload::weapon() == gun {
         GAME_NO_FIRE
     } else {
         0

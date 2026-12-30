@@ -31,6 +31,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use viper_rt::math::Vec3;
 
 use crate::action::{self, Act, Kind};
+use crate::barrels::{self, Break};
 use crate::head::rotate;
 use crate::kick::{self, Kick};
 use crate::stock::Stock;
@@ -703,6 +704,8 @@ struct Kept {
     left_busy: bool,
     /// The slide or the pump in the left hand (action.rs).
     act: Act,
+    /// The barrels of a shotgun that tips open (barrels.rs).
+    barrels: Break,
     /// How much the left hand is drawn to the slide or the handle, and by how far.
     grab: (f32, Vec3),
     /// Where the left hand goes next, whether that is the gun, and whether it is there.
@@ -745,6 +748,7 @@ static KEPT: Cell<Kept> = Cell::new(Kept {
     mag: Mag::NEW,
     left_busy: false,
     act: Act::NEW,
+    barrels: Break::NEW,
     grab: (
         0.0,
         Vec3 {
@@ -852,10 +856,12 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
         let wants = action::wants(hash);
         // A hand that goes to a pistol's slide does not take hold of the pistol.
         let slides = wants.is_some_and(|(kind, _)| kind != Kind::Pump);
+        // Nor one that holds the barrels of a gun that is open: they hang from it.
+        let open = barrels::shown(hash, now_us).is_some();
         k.state.level = crate::stock::level();
         k.state.axes = axes;
         let going = k.state.taken_us != 0;
-        let (mut twist, done) = arrange(&mut k.state, now_us, hands, gun, p, if slides || k.mag.carried { OFF } else { mode });
+        let (mut twist, done) = arrange(&mut k.state, now_us, hands, gun, p, if slides || open || k.mag.carried { OFF } else { mode });
         if going && k.state.taken_us == 0 && k.state.held && k.state.long && k.told_at < 40 {
             k.told_at += 1;
             if let (Some(left), Some((l, _))) = (hands[0], hands[1].zip(gun).and_then(|(r, g)| lay(&r, &g, p))) {
@@ -918,7 +924,36 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
                 let (waist, elsewhere) = crate::holster::left_at();
                 let wants = crate::reload::is_on() && action::on_foot() && crate::magazine::room();
                 let low = off.dot(l.below) > FETCH_M;
+                // The palm on the gun, from its bone.
+                let (up, bone) = (l.below * -1.0, l.muzzle - l.dir * g.len);
+                let side = cross(up, l.dir);
+                let d = palm - bone;
+                let on_gun = Vec3::new(d.dot(l.dir), d.dot(side), d.dot(up));
+                let place = |v: Vec3| bone + l.dir * v.x + side * v.y + up * v.z;
+                // Barrels that tip open (barrels.rs): shells only go in then.
+                let hinge = barrels::hinge(hash)
+                    .filter(|_| g.len > 0.0 && crate::reload::is_on() && action::on_foot());
+                let mut shut = false;
+                if let Some(hinge) = hinge {
+                    let look = barrels::Look {
+                        palm: on_gun,
+                        hinge,
+                        grip: k.mag.closed && grip.is_some(),
+                        holds: holds && k.state.long,
+                        carried: k.mag.carried,
+                        room: wants,
+                        empty: crate::magazine::empty(),
+                        button: barrels::take_press(now_us),
+                    };
+                    let did = k.barrels.step(hash, &look, now_us);
+                    barrels::keep(&k.barrels, did, now_us);
+                    if did != barrels::Did::Nothing {
+                        kick::felt(3, true);
+                    }
+                    shut = !k.barrels.open;
+                }
                 let belt = wants
+                    && !shut
                     && !holds
                     && from_gun > CLEAR_M
                     && !elsewhere
@@ -937,24 +972,31 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
                         crate::holster::left_down(), off.dot(l.below), crate::food::busy(now_us)
                     ));
                 }
-                if k.mag.step(now_us, hash, wants, belt, (palm - mag_place(&l)).length()) {
+                let far = if shut { f32::INFINITY } else { (palm - mag_place(&l)).length() };
+                if k.mag.step(now_us, hash, wants, belt, far) {
                     RELOADS.fetch_add(1, Ordering::Relaxed);
                 }
                 let fetched = k.mag.carried;
-                k.left_busy = holds || fetched || from_gun < AT_GUN_M;
+                k.left_busy = holds || fetched || from_gun < AT_GUN_M || hinge.is_some() && k.barrels.grasped;
                 let at = if fetched { mag_place(&l) } else { fetch_place(&l) };
                 let there = if fetched { (palm - at).length() < INSERT_M + 0.06 } else { belt };
                 // (On the gun, not where the palm under it goes.)
                 k.goal = Some((if fetched { l.mouth.unwrap_or(at - l.below * 0.035) } else { at }, fetched, there));
+                if shut {
+                    // First they are to be opened: where the hand holds them.
+                    let at = self::along(&l, action::hold_x(hash).map_or((l.span.0 + l.span.1) * 0.5, |x| x - g.len));
+                    k.goal = Some((twist[1].wrist(l.muzzle + l.dir * at), true, holds));
+                } else if let (Some(hinge), false) = (hinge, wants) {
+                    // Loaded: under them, to lift them shut.
+                    let (s, c) = libm::sincosf(k.barrels.deg.to_radians());
+                    let (x, z) = (0.20, -0.03);
+                    let at = place(hinge + Vec3::new(x * c + z * s, 0.0, z * c - x * s));
+                    k.act_goal = Some((at, k.barrels.under, now_us));
+                }
                 // The slide or the pump (action.rs).
                 let back = if g.len > 0.0 {
-                    let (up, bone) = (l.below * -1.0, l.muzzle - l.dir * g.len);
-                    let side = cross(up, l.dir);
-                    let d = palm - bone;
-                    let on_gun = Vec3::new(d.dot(l.dir), d.dot(side), d.dot(up));
                     let reach = (holds && k.state.long).then(|| (palm - l.palm).length());
                     let (back, held) = action::step(&mut k.act, hash, on_gun, reach, crate::pose::shots_mine(), now_us);
-                    let place = |v: Vec3| bone + l.dir * v.x + side * v.y + up * v.z;
                     at_part = held.map(|v| place(v) - palm);
                     if let Some((kind, at)) = action::wants(hash) {
                         let back = if kind == Kind::Slide { action::shown(hash, now_us).unwrap_or(0.0) } else { back };

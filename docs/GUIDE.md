@@ -146,6 +146,9 @@ menu > Controllers > "Weapon wheel in 3D".
   - A **rifle or submachine gun** loaded from empty: draw its handle back with your left hand.
   - A **pump shotgun**: after every shot, draw the pump back and push it ahead with your left hand.
   - **Shotguns and revolvers** take one round at a time.
+  - A **double-barrel shotgun** opens: with your left hand on the barrels, close its grip and pull down
+    fast. Put the shells in while it hangs open, and lift the barrels from below to shut it. It does not
+    fire while open. **X** opens and shuts it too.
 - **Virtual stock:** a long gun held with both hands trembles less, as with its stock at your
   shoulder. Weapons > "Virtual stock" says how much (Medium by default) or turns it off.
 - **Straight bullets:** your bullets go exactly where the gun points, with no random spread.
@@ -156,6 +159,11 @@ menu > Controllers > "Weapon wheel in 3D".
 - **Fists:** on foot with empty hands, hold a trigger to close that hand and swing it fast to punch
   (`fists = false` in `vivr.toml` turns it off). The left trigger alone still talks, loots and
   locks on.
+- **Knives and bats:** hold the right trigger and swing your arm fast to hit. Weapons > "Knives and bats"
+  turns it off, and then the trigger attacks.
+- **A weapon sits badly in your hand?** Take it, open the menu and go to Weapons > "Weapon in hand": move it
+  (ahead, up, right), turn it (muzzle up, to a side) or roll it, and you see it move. Each weapon keeps its
+  own, also after you close the game. "Back to normal" undoes it.
 - **Aim dot:** Ctrl+Numpad0 shows or hides a dot where the bullet will hit (also in the menu:
   Weapons > "Aim dot").
 
@@ -289,8 +297,10 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 | Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), look back, steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up, throw by hand |
 | Game | Sharp picture (no blur, grain, vignette), hide the body, body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand, guide lights |
 | Body | **Calibrate** (height and arms), height, arm length, camera leads the body, crouch and lean, body follows you, hide the head, play seated |
-| Weapons | Two-handed weapons, virtual stock, rifle scope and its zoom, aim dot, kick, straight bullets, long gun on the back |
-| Weapons > Reloading | Magazine in the hand, empty one drops, reload sounds, reload only by hand, slide, bolt, pump, rounds one by one |
+| Weapons | Virtual stock, rifle scope and its zoom, aim dot, kick, straight bullets, knives and bats |
+| Weapons > Reloading | Magazine in the hand, empty one drops, reload sounds, reload only by hand, slide, bolt, pump, rounds one by one, open the barrels |
+| Weapons > Holding them | Two-handed weapons, fingers on each gun, long gun on the back |
+| Weapons > Weapon in hand | The weapon you hold: where it sits in your hand and how it is turned |
 
 ## Settings files
 

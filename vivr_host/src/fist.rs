@@ -10,6 +10,10 @@
 //! `crates/larp-gpu/src/vr/mod.rs`): a hand moving at 1.75 m/s or more (not over 15 m/s, a
 //! tracking jump) with its trigger at least 0.45 pulled punches; 90 ms of X, 380 ms before the
 //! next punch, a buzz of 0.55 for 75 ms.
+//!
+//! (0.5.111) A knife or a bat hits the same way (the mod's `GAME_FISTS` and `GAME_NO_FIRE`
+//! together, vivr 0.9.204): the right hand alone, with its trigger held. As in larp-vr 0.9.43 and
+//! Rivas1985's LarpCity VR 0.9.340 (`melee_in_hand`, GPL-3.0-or-later).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -152,6 +156,7 @@ struct State {
     punched: Option<Instant>,
     /// For the log.
     on: bool,
+    blade: bool,
     punches: u32,
 }
 
@@ -168,6 +173,12 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 /// fight going on is not that.
 pub(crate) fn wanted() -> bool {
     told(shm::GAME_FISTS) && (!using() || with(|s| s.punched.is_some_and(|t| t.elapsed() < FIGHT)))
+}
+
+/// (0.5.111) Whether what swings is a knife or a bat in the right hand, not the fists. A gun with
+/// no round in its chamber has `GAME_NO_FIRE` alone.
+pub(crate) fn blade() -> bool {
+    told(shm::GAME_FISTS | shm::GAME_NO_FIRE)
 }
 
 /// Whether the mod says the phone is out now.
@@ -200,20 +211,24 @@ fn told(flag: u32) -> bool {
             s.calls = g.calls;
             s.calls_at = Some(now);
         }
-        s.calls_at.is_some_and(|t| now.duration_since(t) < STALE) && g.flags & flag != 0
+        s.calls_at.is_some_and(|t| now.duration_since(t) < STALE) && g.flags & flag == flag
     })
 }
 
 /// Every headset frame: the head's place and the hands' (the same space), and the triggers.
 pub(crate) fn frame(head: Option<[f32; 3]>, hands: [Option<[f32; 3]>; 2], triggers: [f32; 2]) {
     let on = wanted();
+    let blade = on && blade();
     let now = Instant::now();
     with(|s| {
-        if on != s.on {
+        if on != s.on || blade != s.blade {
             s.on = on;
+            s.blade = blade;
             log!(
                 "puños: {} (punches so far: {})",
-                if on {
+                if blade {
+                    "on (a knife or a bat in the hand: right trigger held, a fast swing is X for the game)"
+                } else if on {
                     "on (empty hands on foot: the triggers make fists, a fast swing is X for the game)"
                 } else {
                     "off"
@@ -228,7 +243,7 @@ pub(crate) fn frame(head: Option<[f32; 3]>, hands: [Option<[f32; 3]>; 2], trigge
             return;
         };
         HAND_FAST.store(s.fast.step(now, head, hands), Ordering::Relaxed);
-        let armed = [0, 1].map(|k| on && triggers[k].is_finite() && triggers[k] >= TRIGGER_HELD);
+        let armed = [0, 1].map(|k| on && may_swing(k, triggers[k], blade));
         if let Some(k) = s.swing.step(now, head, hands, armed) {
             s.pulse_until = Some(now + PULSE);
             s.punched = Some(now);
@@ -237,13 +252,19 @@ pub(crate) fn frame(head: Option<[f32; 3]>, hands: [Option<[f32; 3]>; 2], trigge
             s.punches += 1;
             if s.punches <= 3 || s.punches % 25 == 0 {
                 log!(
-                    "puños: punch {} with the {} hand",
+                    "puños: punch {} with the {} hand{}",
                     s.punches,
-                    if k == 0 { "left" } else { "right" }
+                    if k == 0 { "left" } else { "right" },
+                    if blade { "'s knife or bat" } else { "" }
                 );
             }
         }
     });
+}
+
+/// Whether the hand `k` (0 left) may hit: its trigger held, and with a blade only the one that has it.
+fn may_swing(k: usize, trigger: f32, blade: bool) -> bool {
+    trigger.is_finite() && trigger >= TRIGGER_HELD && (k == 1 || !blade)
 }
 
 /// In the pad: whether X is pressed for a punch now. X is the game's melee with empty hands; RT
@@ -258,6 +279,10 @@ pub(crate) fn punching() -> bool {
 pub(crate) fn game_triggers(lt: u8, rt: u8) -> (u8, u8) {
     if !wanted() {
         return (lt, rt);
+    }
+    if blade() {
+        // The left hand is no fist: its trigger (lock on to someone) rests only for the hit.
+        return (if punching() { 0 } else { lt }, 0);
     }
     fist_triggers(lt, rt, punching())
 }
@@ -441,6 +466,13 @@ mod tests {
         assert_eq!(fist_triggers(0, 255, false), (0, 0));
         assert_eq!(fist_triggers(255, 255, false), (0, 0));
         assert_eq!(fist_triggers(255, 0, true), (0, 0));
+    }
+
+    #[test]
+    fn a_blade_hits_with_the_right_hand_alone() {
+        assert!(may_swing(1, 0.5, true) && !may_swing(0, 1.0, true));
+        assert!(!may_swing(1, 0.2, true) && !may_swing(1, f32::NAN, true));
+        assert!(may_swing(0, 0.5, false) && may_swing(1, 0.5, false));
     }
 
     #[test]

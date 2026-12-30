@@ -84,6 +84,11 @@ Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (
 - **Fusil o subfusil** cargado desde vacío: tira de su palanca hacia atrás con la mano izquierda.
 - **Escopeta de bombeo:** después de cada tiro, lleva la bomba atrás y adelante con la mano izquierda.
 - **Escopetas y revólveres:** los cartuchos entran de uno en uno.
+- **Escopeta de dos cañones:** con la mano izquierda en los cañones, cierra el agarre y tira rápido hacia abajo para abrirla. Mete los cartuchos con ella abierta y sube los cañones desde abajo para cerrarla. Abierta no dispara. **X** también la abre y la cierra.
+
+**Cuchillos y bates:** mantén el gatillo derecho y da el golpe moviendo rápido el brazo. Se apaga en menú VR > **Weapons** > **Knives and bats**, y entonces ataca el gatillo.
+
+**Si un arma queda mal en tu mano:** cógela, abre el menú y entra en **Weapons** > **Weapon in hand**. Puedes moverla, girarla e inclinarla, y ves cómo cambia. Cada arma guarda lo suyo, también al cerrar el juego. **Back to normal** la deja como estaba.
 
 **Culata virtual:** un arma larga sujeta con las dos manos tiembla menos, como con la culata en el hombro. En menú VR > **Weapons** > **Virtual stock** eliges cuánto (de fábrica, **Medium**) o la apagas.
 
@@ -176,8 +181,10 @@ Se abre apretando los **dos sticks** o con **Ctrl + Alt + M**. El stick izquierd
 | Controllers | Vibración, zona muerta, tipo de giro, mirar atrás, volante con la mano, rueda de armas en 3D, coger cosas y lanzar |
 | Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano y anillos de ayuda |
 | Body | Calibrar, altura, largo de brazos y jugar sentado |
-| Weapons | Dos manos, culata virtual, mira telescópica y su aumento, punto de mira, retroceso y balas rectas |
-| Weapons > Reloading | Todo lo de recargar: cargador, corredera, palanca, bomba y cartuchos de uno en uno |
+| Weapons | Culata virtual, mira telescópica y su aumento, punto de mira, retroceso, balas rectas, cuchillos y bates |
+| Weapons > Reloading | Todo lo de recargar: cargador, corredera, palanca, bomba, cartuchos de uno en uno y abrir los cañones |
+| Weapons > Holding them | Dos manos, dedos según el arma y arma larga a la espalda |
+| Weapons > Weapon in hand | Cómo queda en tu mano el arma que llevas |
 
 ## Archivos de ajustes
 

@@ -1120,7 +1120,8 @@ struct Feed {
 }
 
 /// See [`HANDS`]: the right hand among the body's bones (turn xyzw, then place) as the game
-/// posed it and as it was written here, at one pose call.
+/// posed it and as it was written here, at one pose call (0.9.204: with the player's own values on
+/// the gun, the hand that would hold it so without them, [`hand_unadjusted`]).
 #[derive(Clone, Copy)]
 struct Hands {
     time_us: u64,
@@ -3373,9 +3374,10 @@ pub fn gun_in_hand() -> Option<crate::twohand::Gun> {
     let mut from_bone = 0.0;
     let (start, dir) = match GRIP.read().filter(|g| g.ok[1] != 0) {
         Some(gr) => {
-            let (hq, base) = gh_hold(1, &gr, now, false);
+            let ((hq, base), raw) = gh_holds(1, &gr, now, false);
             let x = rotate(hq, Vec3::new(1.0, 0.0, 0.0));
-            let len = gun_len((start - base).length(), now);
+            // (The record's start is in the hand that has no values of the player's.)
+            let len = gun_len((start - raw.map_or(base, |r| r.1)).length(), now);
             if x.is_finite() && len.is_finite() && len > 0.05 && len < 1.5 {
                 // (The bone's y is the gun's up: seen in the game, 25-12.)
                 up = Some(to(rotate(hq, Vec3::new(0.0, 1.0, 0.0))));
@@ -3559,6 +3561,7 @@ fn car_hold(gr: &Grip, right: &Arm, left: &Arm) -> ([f32; 4], Vec3) {
                 .and_then(|sl| sl.learnt())
         })
         .unwrap_or_else(gh_game);
+    let (q, t) = crate::adjust::on_hold(hash, q, t).unwrap_or((q, t));
     (right.rest_axes_ok != 0 && left.rest_axes_ok != 0)
         .then(|| mirror_hold(q, t, &right.rest_axes, &left.rest_axes))
         .flatten()
@@ -5234,6 +5237,7 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
         }
         // The weapon's bone where the rest pose has it in the hand: the game turns it inside the
         // hand while aiming, for its own hand (arma3, arma4; 0.9.53).
+        let mut as_held = None;
         if let Some(gr) = grip
             .as_ref()
             .filter(|g| g.ok[k] != 0 && u32::from(g.bone[k]) < n && u32::from(g.parent[k]) < n)
@@ -5246,7 +5250,9 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
             let (b, pb) = (gr.bone[k], gr.parent[k]);
             let hx = rd_x(object(arm.hand));
             let (rel_q, rel_t) = if k == 1 {
-                gh_hold(1, gr, now, true)
+                let (hold, raw) = gh_holds(1, gr, now, true);
+                as_held = raw.and_then(|raw| hand_unadjusted(hx, hold, raw));
+                hold
             } else {
                 car_hold(gr, &rig.arms[1], arm)
             };
@@ -5327,7 +5333,7 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
             // is told from the gun's own bone (0.9.193).
             let (game, mine) = match car_gun {
                 Some((b, game)) => (game, rd_x(object(b))),
-                None => (hand_game, rd_x(object(arm.hand))),
+                None => (hand_game, as_held.unwrap_or_else(|| rd_x(object(arm.hand)))),
             };
             HANDS.write(Hands {
                 time_us: now,
@@ -8638,14 +8644,29 @@ unsafe fn gh_seen(
 /// How hand `k` keeps the weapon's bone (its turn and place in the hand's axes): as the game holds
 /// the weapon now in the hand once learnt (right hand, `grip_game` on), else as the rest pose has it;
 /// `count`: the keep itself (counted, and told to [`gh_seen`]).
+///
+/// (0.9.204) With the player's own values for that weapon on it (adjust.rs).
 fn gh_hold(k: usize, gr: &Grip, now: u64, count: bool) -> ([f32; 4], Vec3) {
+    gh_holds(k, gr, now, count).0
+}
+
+/// How a gun lies in a hand: its turn and place.
+type Lies = ([f32; 4], Vec3);
+
+/// [`gh_hold`], and the same without the player's values.
+fn gh_holds(k: usize, gr: &Grip, now: u64, count: bool) -> (Lies, Option<Lies>) {
     let rest = (gr.q[k], Vec3::new(gr.t[k][0], gr.t[k][1], gr.t[k][2]));
     if k != 1 {
-        return rest;
+        return (rest, None);
     }
     let hash = GH_WEAPON.load(Ordering::Relaxed);
     let on = GH_ON.load(Ordering::Relaxed) && crate::reload::armed(now);
-    let out = GH.with(|s| {
+    let mine = |h: ([f32; 4], Vec3)| {
+        crate::reload::armed(now)
+            .then(|| crate::adjust::on_hold(hash, h.0, h.1))
+            .flatten()
+    };
+    let (raw, own) = GH.with(|s| {
         let got = if on {
             s.slots
                 .iter()
@@ -8655,36 +8676,45 @@ fn gh_hold(k: usize, gr: &Grip, now: u64, count: bool) -> ([f32; 4], Vec3) {
             None
         };
         match got {
-            Some((q, t)) => {
+            Some(hold) => {
+                let own = mine(hold);
                 if count {
                     s.kept_game += 1;
-                    s.wrote_q = q;
-                    s.wrote_t = t;
+                    (s.wrote_q, s.wrote_t) = own.unwrap_or(hold);
                 }
-                (q, t)
+                (hold, own)
             }
             None => {
                 // agarre13: a gun not learnt yet is held as the game holds guns, not as the
                 // rest pose (23-26 deg off).
                 let fall = if on && hash != 0 { gh_game() } else { rest };
+                let own = mine(fall);
                 if count {
                     s.kept_rest += 1;
-                    s.wrote_q = fall.0;
-                    s.wrote_t = fall.1;
+                    (s.wrote_q, s.wrote_t) = own.unwrap_or(fall);
                 }
-                fall
+                (fall, own)
             }
         }
     });
     if count {
         hold_seen(
-            turn_deg(out.0, rest.0) > 0.01 || (out.1 - rest.1).length() > 0.0005,
+            turn_deg(raw.0, rest.0) > 0.01 || (raw.1 - rest.1).length() > 0.0005,
             hash,
             on,
             now,
         );
     }
-    out
+    (own.unwrap_or(raw), own.map(|_| raw))
+}
+
+/// (0.9.204) The hand that would hold the gun just where it is, had the player no values of their
+/// own for it: the game's shots and its muzzle record are told from there (its own hand holds the
+/// gun its own way, and it does not fire a gun that points away from its aim).
+fn hand_unadjusted(hand: Xform, hold: ([f32; 4], Vec3), raw: ([f32; 4], Vec3)) -> Option<Xform> {
+    let q = unit_q(qmul(qmul(hand.q, hold.0), conj(raw.0)))?;
+    let t = hand.t + rotate(hand.q, hold.1) - rotate(q, raw.1);
+    t.is_finite().then_some(Xform { q, t })
 }
 
 /// For the log: each weapon's hold as the game has it, the shoulder, the shots.
@@ -8751,6 +8781,31 @@ if sl.saved_n != 0 { " (learnt, in the store)" } else if sl.n >= GH_LEARNT { " (
         }
         t
     })
+}
+
+#[cfg(test)]
+mod adjusted_tests {
+    use super::*;
+
+    #[test]
+    fn the_game_is_told_of_the_gun_as_it_would_hold_it() {
+        let hand = Xform {
+            q: unit_q([0.1, -0.4, 0.2, 0.9]).unwrap(),
+            t: Vec3::new(0.3, 0.4, 0.5),
+        };
+        let raw = gh_game();
+        let hash = 0x2222_0001;
+        assert!(crate::adjust::set(hash, [2.0, -1.0, 0.5, 12.0, -8.0, 20.0]));
+        let hold = crate::adjust::on_hold(hash, raw.0, raw.1).unwrap();
+        let h = hand_unadjusted(hand, hold, raw).unwrap();
+        // The bone as drawn, and as that hand would have it with the game's hold.
+        let (bq, bt) = (qmul(hand.q, hold.0), hand.t + rotate(hand.q, hold.1));
+        assert!(turn_deg(bq, qmul(h.q, raw.0)) < 0.1);
+        assert!((bt - (h.t + rotate(h.q, raw.1))).length() < 1.0e-5);
+        // With nothing on it, the hand itself.
+        let same = hand_unadjusted(hand, raw, raw).unwrap();
+        assert!(turn_deg(same.q, hand.q) < 0.1 && (same.t - hand.t).length() < 1.0e-5);
+    }
 }
 
 #[cfg(test)]
