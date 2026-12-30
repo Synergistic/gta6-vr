@@ -258,6 +258,10 @@ impl Afw {
                 "no camera for the frame (vivr 0.9.143 or later writes it into Local\\VivrCam1)",
             );
         };
+        // (0.5.107) The plugin takes both eyes to have the same view.
+        if cam.shift != [0.0; 2] {
+            return refuse("each eye has a view of its own (lens_view)");
+        }
         if cam.eye != u32::from(frame.eye) {
             return refuse("the camera's eye is not the frame's");
         }
@@ -540,6 +544,7 @@ mod tests {
                 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, 0.0, 0.0, 1.0,
             ],
             aspect: 0.0,
+            shift: [0.0; 2],
         }
     }
 

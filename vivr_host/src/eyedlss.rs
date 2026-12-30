@@ -56,7 +56,7 @@ pub(crate) type EvaluateFn =
     unsafe extern "system" fn(*mut c_void, *const c_void, *const c_void, *const c_void) -> u32;
 
 /// `NVSDK_NGX_SUCCEED`.
-fn succeeded(r: u32) -> bool {
+pub(crate) fn succeeded(r: u32) -> bool {
     r & 0xFFF0_0000 != 0xBAD0_0000
 }
 
@@ -65,12 +65,12 @@ const FEATURE_SR: i32 = 1;
 const FEATURE_RR: i32 = 13;
 /// "DLSS.Feature.Create.Flags" (`NVSDK_NGX_DLSS_Feature_Flags`): motion at the render size, motion
 /// with the jitter in it, depth with 1 at the near plane.
-const FLAG_MV_LOW_RES: i32 = 1 << 1;
-const FLAG_MV_JITTERED: i32 = 1 << 2;
+pub(crate) const FLAG_MV_LOW_RES: i32 = 1 << 1;
+pub(crate) const FLAG_MV_JITTERED: i32 = 1 << 2;
 const FLAG_DEPTH_INVERTED: i32 = 1 << 3;
 
-static ORIG_CREATE: AtomicUsize = AtomicUsize::new(0);
-static ORIG_RELEASE: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static ORIG_CREATE: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static ORIG_RELEASE: AtomicUsize = AtomicUsize::new(0);
 
 /// Counters for the log: pictures given to the twin, with the motion joined, begun anew (this
 /// eye's last picture was not two frames before), with no camera known (left as they were).
@@ -240,6 +240,7 @@ unsafe extern "system" fn hook_release(handle: *mut c_void) -> u32 {
     crate::guarded("the DLSS release hook", || {
         let mut st = state();
         if let Some(i) = st.pairs.iter().position(|p| p.game == handle as usize) {
+            crate::center::released(handle as usize);
             twin = st.pairs.swap_remove(i).twin;
             if st.pairs.is_empty() {
                 // Another upscaler may come next: its offsets are its own.
@@ -265,6 +266,25 @@ pub(crate) struct Plan {
     motion: Option<*mut c_void>,
     specular: Option<*mut c_void>,
     frame_ms: Option<f32>,
+    /// The eye's place in `Pair::last`, and whether each has its own (for `center.rs`).
+    side: usize,
+    alone: bool,
+}
+
+/// The kind of a DLSS of the game's (none: not seen being made).
+pub(crate) fn feature_of(game: usize) -> Option<i32> {
+    let st = state();
+    st.pairs.iter().find(|p| p.game == game).map(|p| p.feature)
+}
+
+/// Lets go of a DLSS made here. Only inside the engine's own NGX lock.
+pub(crate) unsafe fn release(handle: usize) -> u32 {
+    let orig = ORIG_RELEASE.load(Ordering::SeqCst);
+    if orig == 0 {
+        return 0;
+    }
+    let orig: ReleaseFn = std::mem::transmute(orig);
+    orig(handle as *mut c_void)
 }
 
 /// Just before DLSS runs, inside the engine's own NGX lock. `None`: run it as it is.
@@ -327,7 +347,15 @@ pub(crate) unsafe fn before(
     }
 
     let mut side = usize::from(view.is_some_and(|c| c.eye == 2));
-    if side == 1 && st.pairs[index].twin.is_none() {
+    // (0.5.112) With the box in the middle each eye has its DLSSs there (`center.rs`): this one would only take
+    // memory.
+    let centered = crate::center::makes_it();
+    if centered {
+        if let Some(twin) = st.pairs[index].twin.take() {
+            st.retired.push((twin, RETIRE_AFTER));
+        }
+    }
+    if side == 1 && !centered && st.pairs[index].twin.is_none() {
         match make_twin(list, st.pairs[index].feature, params) {
             Ok(twin) => {
                 log!(
@@ -354,6 +382,8 @@ pub(crate) unsafe fn before(
         motion: None,
         specular: None,
         frame_ms: None,
+        side: 0,
+        alone: on && !st.failed,
     };
     let kept = st.kept.take();
     let mut path = way(
@@ -409,6 +439,7 @@ pub(crate) unsafe fn before(
         ngx_set_i32(params, c"Reset", 1, reversed);
     }
     pair.last[side] = Some((st.step, view));
+    plan.side = side;
     if side == 1 {
         TWIN.fetch_add(1, Ordering::Relaxed);
         plan.handle = pair.twin.map_or(handle, |t| t as *const c_void);
@@ -438,8 +469,16 @@ pub(crate) unsafe fn run(
     list: *mut c_void,
     params: *const c_void,
     callback: *const c_void,
+    frame: Option<GameFrame>,
 ) -> u32 {
-    let mut r = orig(list, plan.handle, params, callback);
+    let picture = crate::center::Picture {
+        game: plan.game as usize,
+        feature: feature_of(plan.game as usize),
+        side: plan.side,
+        alone: plan.alone,
+        frame,
+    };
+    let mut r = crate::center::evaluate(orig, list, plan.handle, params, callback, picture);
     if let Some(motion) = plan.motion {
         ngx_set_resource(params, c"MotionVectors", motion, plan.reversed);
     }
@@ -462,7 +501,7 @@ pub(crate) unsafe fn run(
     r
 }
 
-fn name(feature: i32) -> &'static str {
+pub(crate) fn name(feature: i32) -> &'static str {
     if feature == FEATURE_RR {
         "Ray Reconstruction"
     } else {
@@ -470,7 +509,12 @@ fn name(feature: i32) -> &'static str {
     }
 }
 
-unsafe fn make_twin(list: *mut c_void, feature: i32, params: *const c_void) -> Result<usize, u32> {
+/// Another DLSS of the kind and with the settings of the map `params`.
+pub(crate) unsafe fn make_twin(
+    list: *mut c_void,
+    feature: i32,
+    params: *const c_void,
+) -> Result<usize, u32> {
     let orig = ORIG_CREATE.load(Ordering::SeqCst);
     if orig == 0 {
         return Err(0);
@@ -523,7 +567,7 @@ unsafe fn drop_specular(
 
 /// Upscalings after which every list that used a DLSS or a texture has run (a few frames are
 /// under way at most).
-const RETIRE_AFTER: u32 = 120;
+pub(crate) const RETIRE_AFTER: u32 = 120;
 
 impl State {
     /// Called at each upscaling (so inside the engine's NGX lock): releases the second DLSSs
@@ -795,6 +839,8 @@ fn clip_to_clip(now: &Cam, then: &Cam, aspect: f64, frames: u32) -> Option<[f32;
         return None;
     }
     // (1 / tan across, 1 / tan up, and depth = b / distance - a.)
+    // (0.5.107) And how far off the middle each was drawn (`lens_view`).
+    let (sa, sb) = (now.shift.map(f64::from), then.shift.map(f64::from));
     let lens = |c: &Cam| {
         let up = 1.0 / (f64::from(c.fov_deg).to_radians() * 0.5).tan();
         let shape = if c.aspect > 0.0 {
@@ -811,7 +857,7 @@ fn clip_to_clip(now: &Cam, then: &Cam, aspect: f64, frames: u32) -> Option<[f32;
         [1.0 / nx, 0.0, 0.0, 0.0],
         [0.0, 1.0 / ny, 0.0, 0.0],
         [0.0, 0.0, 0.0, 1.0 / nb],
-        [0.0, 0.0, -1.0, na / nb],
+        [sa[0] / nx, sa[1] / ny, -1.0, na / nb],
     ];
     let mut view = [[0f64; 4]; 4];
     for (i, r) in view.iter_mut().enumerate().take(3) {
@@ -826,7 +872,7 @@ fn clip_to_clip(now: &Cam, then: &Cam, aspect: f64, frames: u32) -> Option<[f32;
     let to_clip = [
         [tx, 0.0, 0.0, 0.0],
         [0.0, ty, 0.0, 0.0],
-        [0.0, 0.0, ta, -1.0],
+        [sb[0], sb[1], ta, -1.0],
         [0.0, 0.0, tb, 0.0],
     ];
     let mul = |x: &[[f64; 4]; 4], y: &[[f64; 4]; 4]| -> [[f64; 4]; 4] {
@@ -933,7 +979,7 @@ const JOINED_TEXTURES: usize = 4;
 const KEEP_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 /// The state our textures are in whenever no pass of ours writes them (DLSS reads them).
-const READABLE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
+pub(crate) const READABLE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATES(
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0,
 );
 

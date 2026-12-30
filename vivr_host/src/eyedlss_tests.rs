@@ -23,6 +23,7 @@ pub(crate) fn camera(place: [f64; 3], yaw: f64, pitch: f64) -> Cam {
         pose_seq: 0,
         m,
         aspect: 1.2,
+        shift: [0.0; 2],
     };
     assert!(c.sane());
     c
@@ -43,8 +44,8 @@ pub(crate) fn seen(c: &Cam, p: [f64; 3]) -> ([f64; 2], f64) {
     let (n, f) = (f64::from(c.near), f64::from(c.far));
     (
         [
-            v[0] / v[1] / (t * SHAPE) * 0.5 + 0.5,
-            0.5 - v[2] / v[1] / t * 0.5,
+            (v[0] / v[1] / (t * SHAPE) - f64::from(c.shift[0])) * 0.5 + 0.5,
+            0.5 - (v[2] / v[1] / t - f64::from(c.shift[1])) * 0.5,
         ],
         n * f / (f - n) / v[1] - n / (f - n),
     )
@@ -120,8 +121,10 @@ fn the_games_own_offsets() {
 
 #[test]
 fn clip_space_of_one_camera_to_another() {
-    let now = camera([100.0, 50.0, 1.7], 0.4, -0.1);
+    let mut now = camera([100.0, 50.0, 1.7], 0.4, -0.1);
     let mut then = camera([99.7, 50.2, 1.68], 0.35, -0.06);
+    // (0.5.107) Each off the middle by its own.
+    (now.shift, then.shift) = ([-0.21, -0.19], [0.2, -0.1]);
     then.fov_deg = 80.0;
     let m = clip_to_clip(&now, &then, 1.0, 1).unwrap();
     for p in [[95.0, 60.0, 2.0], [99.0, 51.0, 1.5], [60.0, 900.0, 80.0]] {
@@ -325,7 +328,7 @@ pub(crate) fn half(v: f32) -> u16 {
     sign | ((((e as u32) << 23 | (b & 0x7F_FFFF)) + 0x1000) >> 13) as u16
 }
 
-fn unhalf(h: u16) -> f32 {
+pub(crate) fn unhalf(h: u16) -> f32 {
     let (s, e, m) = (h >> 15, i32::from(h >> 10 & 31), f32::from(h & 1023));
     let v = if e == 0 {
         m * 2f32.powi(-24)

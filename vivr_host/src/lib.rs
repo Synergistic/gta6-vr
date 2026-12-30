@@ -24,6 +24,7 @@
 mod afw;
 mod cam;
 mod capture;
+mod center;
 mod config;
 mod cuts;
 mod depth;
