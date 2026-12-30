@@ -297,6 +297,7 @@ mod tests {
                 0.0,
             ],
             aspect: 0.0,
+            shift: Default::default(),
         };
         let right = cam(2, -22.199085, 9.805847);
         let left = cam(1, -22.155407, 9.849426);
