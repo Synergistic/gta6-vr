@@ -191,11 +191,22 @@ static MAIN: &[Item] = &[
         "Two hands, aim dot, kick, reloading and throwing by hand.",
     ),
     page("Game", 4, "Sharp picture, sidestep, body turn."),
+    page(
+        "Being tested",
+        10,
+        "New things to try, not sure yet. All of them come turned off.",
+    ),
     act(
         "Close",
         Act::Close,
         "Closes the menu (also B or Ctrl+Alt+M). Everything is saved at once.",
     ),
+];
+
+/// What waits for its test in the game, all of it off by default.
+static TESTING: &[Item] = &[
+    flag("Steady lamps", "steady_lamps", M, false,
+        "Lamps at the edge of the view no longer go off and on by themselves. May cost some smoothness."),
 ];
 
 static PICTURE: &[Item] = &[
@@ -465,6 +476,7 @@ fn page_items(n: u8) -> &'static [Item] {
         7 => RELOADING,
         8 => ADJUST,
         9 => HOLDING,
+        10 => TESTING,
         1 => PICTURE,
         2 => HUD,
         3 => CONTROLS,
@@ -484,6 +496,7 @@ fn page_title(n: u8) -> &'static str {
         7 => "Reloading",
         8 => "Weapon in hand",
         9 => "Holding them",
+        10 => "Being tested",
         _ => "VR",
     }
 }
@@ -1248,6 +1261,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "scope_zoom" => crate::scope::zoom(),
         "wheel_3d" => b(crate::wheel::on()),
         "scenes_3d" => b(crate::scene::on()),
+        "steady_lamps" => b(crate::lamps::on()),
         "look_back" => b(crate::lookback::on()),
         "virtual_stock" => crate::stock::level() as f32,
         "body_food" => b(crate::food::on()),
@@ -1362,6 +1376,8 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         crate::wheel::set_on(on);
     } else if item.key == "scenes_3d" {
         crate::scene::set_on(on);
+    } else if item.key == "steady_lamps" {
+        crate::lamps::set_on(on);
     } else if item.key == "look_back" {
         crate::lookback::set_on(on);
     } else if item.key == "virtual_stock" {
@@ -2125,7 +2141,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..10 {
+        for p in 0..11 {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {

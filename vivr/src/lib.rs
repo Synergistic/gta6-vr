@@ -94,6 +94,7 @@ mod hands;
 mod head;
 mod holster;
 mod kick;
+mod lamps;
 mod lead;
 mod lens;
 mod lookback;
@@ -312,6 +313,8 @@ static LEAD_HOOK: AtomicBool = AtomicBool::new(false);
 /// The hook of the view's shape was asked for (viewport.rs, 0.9.190).
 static SHAPE_HOOK: AtomicBool = AtomicBool::new(false);
 static LENS_HOOKS: AtomicBool = AtomicBool::new(false);
+/// Whether the lamps' detour was tried (lamps.rs).
+static LAMPS_HOOK: AtomicBool = AtomicBool::new(false);
 static SCREEN_HOOK: AtomicBool = AtomicBool::new(false);
 /// 0.9.158: when the script last said the body may turn to the view (us; 0: it may not).
 static TURN_OK_US: AtomicU64 = AtomicU64::new(0);
@@ -6621,6 +6624,7 @@ fn register(m: &mut Mod) {
     wheel::set_on(bool_setting(m, "wheel_3d", true));
     scene::set_on(bool_setting(m, "scenes_3d", true));
     scene::set_tilt(bool_setting(m, "scenes_tilt", false));
+    lamps::set_on(bool_setting(m, "steady_lamps", false));
     scene::set_trace(bool_setting(m, "scene_trace", false));
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
@@ -7572,6 +7576,7 @@ fn register(m: &mut Mod) {
         screen::unload();
         spread::unload();
         recoil::unload();
+        lamps::unload();
         probe::stop();
         // SAFETY: on the home thread; clears what a watch left on the threads.
         if let Some(note) = unsafe { watch::unload() } {
@@ -8676,6 +8681,13 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         // SAFETY: a script run, the game's code as loaded.
         let how = unsafe { lens::install() };
         viper::log!("vr lens: {}; the game's code: {how}", lens::note());
+    }
+    // Lamps at the edges do not go off and on (lamps.rs): its detour, once it is wanted (larp-vr has
+    // its own).
+    if lamps::on() && !cfg.larpvr_view && !LAMPS_HOOK.swap(true, Ordering::AcqRel) {
+        // SAFETY: a script run, the game's code as loaded.
+        let how = unsafe { lamps::install() };
+        viper::log!("vr lamps: detour: {how}");
     }
     // A sharp picture while our camera has the screen (sharp.rs).
     sharp::keep(g, cfg.sharp && !lost_screen);
