@@ -3569,18 +3569,28 @@ fn mirror_hold(q: [f32; 4], t: Vec3, from: &[f32; 6], to: &[f32; 6]) -> Option<(
     t.is_finite().then_some((q, t))
 }
 
-/// How the left hand keeps the gun in a vehicle: as the right one holds that weapon (learnt, or as
-/// the game holds guns), mirrored; the rest pose's if the hands' axes are not known.
+/// How the right hand of the body played holds `hash`: a pistol as measured (hands.rs, 0.9.209:
+/// they are not learnt any more), else as learnt, else as the game holds guns.
+fn right_hold(body: Option<u32>, hash: u32) -> ([f32; 4], Vec3) {
+    if let Some(p) = body.and_then(|b| crate::hands::pistol(b, hash)) {
+        if let Some(q) = unit_q(p.q) {
+            return (q, Vec3::new(p.t[0], p.t[1], p.t[2]));
+        }
+    }
+    GH.with(|s| {
+        s.slots
+            .iter()
+            .find(|sl| sl.hash == hash && hash != 0)
+            .and_then(|sl| sl.learnt())
+    })
+    .unwrap_or_else(gh_game)
+}
+
+/// How the left hand keeps the gun in a vehicle: as the right one holds that weapon
+/// ([`right_hold`]), mirrored; the rest pose's if the hands' axes are not known.
 fn car_hold(gr: &Grip, right: &Arm, left: &Arm) -> ([f32; 4], Vec3) {
     let hash = GH_WEAPON.load(Ordering::Relaxed);
-    let (q, t) = GH
-        .with(|s| {
-            s.slots
-                .iter()
-                .find(|sl| sl.hash == hash && hash != 0)
-                .and_then(|sl| sl.learnt())
-        })
-        .unwrap_or_else(gh_game);
+    let (q, t) = right_hold(crate::hands::ready(), hash);
     let (q, t) = crate::adjust::on_hold(hash, q, t).unwrap_or((q, t));
     (right.rest_axes_ok != 0 && left.rest_axes_ok != 0)
         .then(|| mirror_hold(q, t, &right.rest_axes, &left.rest_axes))
@@ -8961,6 +8971,23 @@ mod car_hold_tests {
         let (qb, tb) = mirror_hold(ql, tl, &hand, &hand).unwrap();
         assert!(turn_deg(q, qb) < 0.1 && (tb - t).length() < 1.0e-5);
         assert!(mirror_hold(q, t, &[0.0; 6], &hand).is_none());
+    }
+
+    #[test]
+    fn a_pistol_in_a_vehicle_lies_as_measured_for_the_body_played() {
+        crate::arsenal::fill();
+        const PISTOL: u32 = 0x362C_337E;
+        const RIFLE: u32 = 0x298D_4E30;
+        // Not before that body's holds are loaded; what is no pistol goes as the game holds guns.
+        let game = gh_game();
+        for body in [crate::hands::JASON, crate::hands::LUCIA] {
+            let p = crate::hands::pistol(body, PISTOL).unwrap();
+            let (q, t) = right_hold(Some(body), PISTOL);
+            assert!(turn_deg(q, unit_q(p.q).unwrap()) < 0.1);
+            assert!((t - Vec3::new(p.t[0], p.t[1], p.t[2])).length() < 1.0e-6);
+            assert_eq!(right_hold(Some(body), RIFLE).0, game.0);
+        }
+        assert_eq!(right_hold(None, PISTOL).0, game.0);
     }
 }
 

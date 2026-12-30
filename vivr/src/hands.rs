@@ -37,13 +37,13 @@ pub fn ready() -> Option<u32> {
     (now != 0 && now == LOADED.load(Ordering::Acquire)).then_some(now)
 }
 
-/// The store's key of `what` for a body. Lucia's are the old ones: almost all were learnt of her.
+/// The store's key of `what` for a body.
+///
+/// (0.9.209) Lucia's have her number too. The old entries, without one, are left alone and not read:
+/// both characters learnt them, and one that is Jason's never mended in her hand, as every good look
+/// is further from it than what counts as odd (pose.rs, `GH_ODD_M`).
 pub fn key(body: u32, what: &str) -> String {
-    if body == LUCIA {
-        String::from(what)
-    } else {
-        alloc::format!("b{body}.{what}")
-    }
+    alloc::format!("b{body}.{what}")
 }
 
 /// A pistol held as the game holds them all: the gun's bone in the hand (turn, place in m) and
@@ -144,7 +144,7 @@ mod tests {
     #[test]
     fn each_body_has_its_own_keys_and_pistols() {
         crate::arsenal::fill();
-        assert_eq!(key(LUCIA, "grip."), "grip.");
+        assert_eq!(key(LUCIA, "grip."), "b220.grip.");
         assert_eq!(key(JASON, "grip."), "b218.grip.");
         for h in [0x362C_337E, 0x5875_B5DC, 0xA0F6_D6A7, 0xB46F_4EFE] {
             assert!(pistol(LUCIA, h).is_some() && pistol(JASON, h).is_some());
