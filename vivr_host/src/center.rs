@@ -51,8 +51,10 @@ pub(crate) static TIME_NS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static TICKS: AtomicU64 = AtomicU64::new(0);
 
 static FAILED: AtomicBool = AtomicBool::new(false);
-/// The game's pictures are too small for this (looked at again with each).
-static SMALL: AtomicBool = AtomicBool::new(false);
+/// The game's last pictures were not for this (`State::refuse`).
+static UNFIT: AtomicBool = AtomicBool::new(false);
+/// The headset shows the picture around the head (`xr.rs`), not on the flat screen.
+pub(crate) static AROUND: AtomicBool = AtomicBool::new(false);
 /// Something of ours is still to be put away though the setting is off.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -61,9 +63,9 @@ pub(crate) fn wanted() -> bool {
     config::get().dlss_center > 0.0 && !FAILED.load(Ordering::Relaxed)
 }
 
-/// The same, and the last ones could be: `eyedlss.rs` needs no second DLSS.
+/// The same, and they are now: `eyedlss.rs` needs no second DLSS.
 pub(crate) fn makes_it() -> bool {
-    wanted() && !SMALL.load(Ordering::Relaxed)
+    wanted() && AROUND.load(Ordering::Relaxed) && !UNFIT.load(Ordering::Relaxed)
 }
 
 // --- Where the box lies ----------------------------------------------------------------------------------
@@ -452,7 +454,12 @@ struct State {
     /// The mod's count of the frame of the last picture.
     count: u32,
     step: u32,
-    /// The step of the last DLSSs made, and how many were made soon after others.
+    /// How many times in a row the frame was the same.
+    repeats: u32,
+    /// Pictures left to the game's DLSS before trying again.
+    wait: u32,
+    /// What the last DLSSs were made for and at which step, and how many times that changed soon after.
+    made_for: Option<(usize, i32, Sizes)>,
     made_at: u32,
     remade: u32,
     gpu: Option<Gpu>,
@@ -463,7 +470,8 @@ struct State {
     /// DLSSs no longer used, and the upscalings left until no list can still use them.
     retired: Vec<(usize, u32)>,
     said: Option<Sizes>,
-    said_matrix: bool,
+    /// The reasons already told (`Refusal`, a bit each).
+    told: u32,
 }
 
 // SAFETY: the Direct3D objects in it are free-threaded, and all of it is behind a mutex.
@@ -488,6 +496,9 @@ const FRESH: State = State {
     ],
     count: 0,
     step: 0,
+    repeats: 0,
+    wait: 0,
+    made_for: None,
     made_at: 0,
     remade: 0,
     gpu: None,
@@ -496,7 +507,7 @@ const FRESH: State = State {
     reversed: None,
     retired: Vec::new(),
     said: None,
-    said_matrix: false,
+    told: 0,
 };
 
 static STATE: Mutex<State> = Mutex::new(FRESH);
@@ -508,6 +519,37 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 /// DLSSs remade this soon (pictures) after others, this many times: the game goes back and forth.
 const SOON: u32 = 300;
 const MOST_REMADE: u32 = 8;
+/// The same frame this many times in a row: a menu. (Fewer: the next one was built before this one was
+/// recorded.)
+const MOST_REPEATS: u32 = 3;
+
+/// Why a picture is left to the game's DLSS, though the setting is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    NotSeenMade,
+    Size,
+    Motion,
+    Camera,
+    Reflections,
+    Unknown,
+}
+
+impl Refusal {
+    fn text(self) -> &'static str {
+        match self {
+            Refusal::NotSeenMade => {
+                "its DLSS was not seen being made (change the DLSS quality, or start again)"
+            }
+            Refusal::Size => "its pictures are too small for it, or not made larger",
+            Refusal::Motion => {
+                "the motion it gives is not at the size it draws at, without offsets"
+            }
+            Refusal::Camera => "the camera it gives Ray Reconstruction is not of the kind expected",
+            Refusal::Reflections => "Ray Reconstruction would not know how reflections move",
+            Refusal::Unknown => "it gives DLSS a picture this does not know",
+        }
+    }
+}
 
 /// The picture to make: what `eyedlss.rs` knows of it.
 #[derive(Clone, Copy)]
@@ -528,6 +570,13 @@ pub(crate) unsafe fn released(game: usize) {
         if let Some(two) = side.two.take_if(|t| t.game == game) {
             eyedlss::release(two.edges);
             eyedlss::release(two.middle);
+        }
+    }
+    // (The textures were only used in those same lists. No upscaling may come to let go of them.)
+    if st.sides.iter().all(|s| s.two.is_none()) {
+        if let Some(gpu) = &mut st.gpu {
+            gpu.textures = None;
+            gpu.old.clear();
         }
     }
 }
@@ -584,17 +633,18 @@ impl State {
         self.let_go();
         self.step = self.step.wrapping_add(1);
         let on = wanted();
-        // The same frame again: the game is not drawing for the headset now (a menu).
-        let frame = picture
-            .frame
-            .filter(|f| f.count != 0 && f.count != self.count);
-        self.count = frame.map_or(self.count, |f| f.count);
+        let frame = self.of_the_view(picture.frame, AROUND.load(Ordering::Relaxed));
         if !on {
             self.put_away();
         }
         let map = self.map(params)?;
+        self.wait = self.wait.saturating_sub(1);
         let done = match (frame, picture.feature) {
-            (Some(f), Some(feature)) if on => self.make(
+            (Some(_), None) if on => {
+                self.refuse(Refusal::NotSeenMade);
+                Ok(false)
+            }
+            (Some(f), Some(feature)) if on && self.wait == 0 => self.make(
                 &config::get(),
                 orig,
                 list,
@@ -609,9 +659,8 @@ impl State {
         let side = picture.side.min(1);
         match done {
             Ok(true) => {
-                for s in &mut self.sides {
-                    s.own_stale = true;
-                }
+                UNFIT.store(false, Ordering::Relaxed);
+                self.sides[side].own_stale = true;
                 BUSY.store(true, Ordering::Relaxed);
                 return Some(NGX_SUCCESS);
             }
@@ -625,6 +674,10 @@ impl State {
         }
         for s in &mut self.sides {
             s.stale = true;
+        }
+        if !picture.alone {
+            // (There is only the one DLSS of the game's now.)
+            self.sides[1].own_stale = false;
         }
         let stale = std::mem::take(&mut self.sides[side].own_stale);
         BUSY.store(
@@ -640,6 +693,33 @@ impl State {
         let mut e = Edits::new(&map);
         e.set(c"Reset", Value::I32(1));
         Some(orig(list, handle, params, callback))
+    }
+
+    /// The frame of the picture when it is one of the view around the head.
+    fn of_the_view(&mut self, frame: Option<GameFrame>, around: bool) -> Option<GameFrame> {
+        let frame = frame.filter(|f| f.count != 0)?;
+        if frame.count == self.count {
+            self.repeats = self.repeats.saturating_add(1);
+        } else {
+            self.repeats = 0;
+        }
+        self.count = frame.count;
+        (around && self.repeats <= MOST_REPEATS).then_some(frame)
+    }
+
+    /// Leaves this picture and the next ones to the game's DLSS. (Not looked at again at once: `eyedlss.rs` makes a
+    /// second one meanwhile.)
+    fn refuse(&mut self, why: Refusal) {
+        UNFIT.store(true, Ordering::Relaxed);
+        self.wait = RETIRE_AFTER;
+        let bit = 1 << why as u32;
+        if self.told & bit == 0 {
+            self.told |= bit;
+            log!(
+                "dlss_center: the game's DLSS makes the whole picture for now: {}",
+                why.text()
+            );
+        }
     }
 
     unsafe fn map(&mut self, params: *const c_void) -> Option<Map> {
@@ -701,9 +781,16 @@ impl State {
         .map(|n| map.u32(n).unwrap_or(0));
         let out = [c"OutWidth", c"OutHeight"].map(|n| map.u32(n).unwrap_or(0));
         let sizes = sizes(render, out, cfg.dlss_center, cfg.dlss_center_edges);
-        SMALL.store(sizes.is_none(), Ordering::Relaxed);
         let Some(sizes) = sizes else {
+            self.refuse(Refusal::Size);
             return Ok(false);
+        };
+        let given = match self.fit(map) {
+            Ok(m) => m,
+            Err(why) => {
+                self.refuse(why);
+                return Ok(false);
+            }
         };
         let od = output.GetDesc();
         if u64::from(out[0]) > od.Width || out[1] > od.Height {
@@ -754,16 +841,17 @@ impl State {
             if let Some(t) = self.sides[side].two.take() {
                 self.retired.push((t.edges, RETIRE_AFTER));
                 self.retired.push((t.middle, RETIRE_AFTER));
-                if self.step.wrapping_sub(self.made_at) < SOON {
-                    self.remade += 1;
-                } else {
-                    self.remade = 0;
-                }
+            }
+            // (Counted once for both eyes.)
+            let now = Some((picture.game, feature, sizes));
+            if self.made_for != now {
+                let soon = self.made_for.is_some() && self.step.wrapping_sub(self.made_at) < SOON;
+                self.remade = if soon { self.remade + 1 } else { 0 };
+                (self.made_for, self.made_at) = (now, self.step);
                 if self.remade > MOST_REMADE {
                     return Err("the game changes its DLSS or its sizes all the time".into());
                 }
             }
-            self.made_at = self.step;
             let edges = make_one(list, map, feature, sizes.low, sizes.edges)?;
             let middle = match make_one(list, map, feature, sizes.given, sizes.made) {
                 Ok(m) => m,
@@ -827,7 +915,6 @@ impl State {
         }
 
         // The engine's camera, as each of the two pictures shows it.
-        let given = self.matrix(map);
         let part = |from: [u32; 2], len: [u32; 2]| {
             let at = |v: [u32; 2]| [0, 1].map(|i| v[i] as f32 / render[i] as f32);
             given.and_then(|m| {
@@ -896,21 +983,56 @@ impl State {
         Ok(true)
     }
 
-    /// The view-to-clip matrix DLSS is given (Ray Reconstruction is).
-    unsafe fn matrix(&mut self, map: &Map) -> Option<[f32; 16]> {
+    /// Whether what DLSS is given is what this knows how to split, and the view-to-clip matrix in it (Ray
+    /// Reconstruction's).
+    unsafe fn fit(&self, map: &Map) -> Result<Option<[f32; 16]>, Refusal> {
+        let flags = map.get::<i32>(I32, CREATE_FLAGS).unwrap_or(0);
+        if flags & (eyedlss::FLAG_MV_LOW_RES | eyedlss::FLAG_MV_JITTERED)
+            != eyedlss::FLAG_MV_LOW_RES
+        {
+            return Err(Refusal::Motion);
+        }
+        if OTHERS.iter().any(|n| map.at(RESOURCE, n) != 0) {
+            return Err(Refusal::Unknown);
+        }
         let at = map.at(POINTER, c"ViewToClipMatrix");
-        if at == 0 || !mem_ok(at & !7, 72, false) {
-            return None;
+        let given = if at == 0 {
+            None
+        } else if mem_ok(at & !7, 72, false) {
+            // SAFETY: just checked; the engine keeps it for the evaluation.
+            let m = (at as *const [f32; 16]).read_unaligned();
+            if clip_of(&m, None, [0.0; 2], [1.0; 2]).is_none() {
+                return Err(Refusal::Camera);
+            }
+            Some(m)
+        } else {
+            return Err(Refusal::Camera);
+        };
+        // The engine's motion of reflections is left out (`common`): there must be what it is found from.
+        if map.at(RESOURCE, c"GBuffer.SpecularMvec") != 0
+            && (given.is_none()
+                || map.at(RESOURCE, c"DLSSD.SpecularHitDistance") == 0
+                || map.at(POINTER, c"WorldToViewMatrix") == 0)
+        {
+            return Err(Refusal::Reflections);
         }
-        let m = (at as *const [f32; 16]).read_unaligned();
-        let known = clip_of(&m, None, [0.0; 2], [1.0; 2]).is_some();
-        if !known && !self.said_matrix {
-            self.said_matrix = true;
-            log!("dlss_center: the camera given to DLSS is not of the kind expected ({m:?}): it is left as it is, reflections may drag in the box");
-        }
-        known.then_some(m)
+        Ok(given)
     }
 }
+
+const CREATE_FLAGS: &CStr = c"DLSS.Feature.Create.Flags";
+/// Picture-sized things of NVIDIA's headers that no engine seen gives: they would have to be split too.
+const OTHERS: [&CStr; 9] = [
+    c"DLSS.TransparencyLayer",
+    c"DLSS.TransparencyLayerOpacity",
+    c"DLSS.DisocclusionMask",
+    c"DLSS.ResponsivityMask",
+    c"DLSSD.DiffuseHitDistance",
+    c"DLSSD.DiffuseRayDirectionHitDistance",
+    c"DLSSD.SpecularRayDirectionHitDistance",
+    c"DLSSD.Alpha",
+    c"DLSSD.ColorBeforeTransparency",
+];
 
 const NGX_SUCCESS: u32 = 1;
 

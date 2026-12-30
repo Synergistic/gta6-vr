@@ -65,8 +65,8 @@ const FEATURE_SR: i32 = 1;
 const FEATURE_RR: i32 = 13;
 /// "DLSS.Feature.Create.Flags" (`NVSDK_NGX_DLSS_Feature_Flags`): motion at the render size, motion
 /// with the jitter in it, depth with 1 at the near plane.
-const FLAG_MV_LOW_RES: i32 = 1 << 1;
-const FLAG_MV_JITTERED: i32 = 1 << 2;
+pub(crate) const FLAG_MV_LOW_RES: i32 = 1 << 1;
+pub(crate) const FLAG_MV_JITTERED: i32 = 1 << 2;
 const FLAG_DEPTH_INVERTED: i32 = 1 << 3;
 
 pub(crate) static ORIG_CREATE: AtomicUsize = AtomicUsize::new(0);

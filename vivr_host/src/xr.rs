@@ -1117,6 +1117,7 @@ impl<'a> Session<'a> {
     fn idle(&mut self) {
         capture::WANT_FRAMES.store(false, Ordering::Relaxed);
         depth::XR_WANTS.store(false, Ordering::Relaxed);
+        crate::center::AROUND.store(false, Ordering::Relaxed);
         if self.pose_published {
             self.pose_published = false;
             shm::unpublish_pose();
@@ -2657,6 +2658,7 @@ impl<'a> Session<'a> {
             Mode::Auto => self.vr,
         };
         depth::XR_WANTS.store(render && cfg.stereo && around, Ordering::Relaxed);
+        crate::center::AROUND.store(render && around, Ordering::Relaxed);
         crate::view::publish(around);
         self.marks.look();
         if render {

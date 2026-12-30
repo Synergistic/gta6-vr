@@ -144,6 +144,28 @@ fn the_camera_of_a_part_of_the_view() {
 }
 
 #[test]
+fn a_frame_seen_twice_is_not_yet_a_menu() {
+    let mut st = FRESH;
+    let mut seen = |count, around| {
+        let f = GameFrame {
+            count,
+            ..Default::default()
+        };
+        st.of_the_view(Some(f), around).is_some()
+    };
+    assert!([1, 2, 3, 3, 4, 5, 5, 6].iter().all(|n| seen(*n, true)));
+    // The game stands still: a menu, until it goes on.
+    assert_eq!(
+        [6, 6, 6, 6, 6].map(|n| seen(n, true)),
+        [true, true, true, false, false]
+    );
+    assert!(seen(7, true));
+    // The flat screen; and a mod that counts nothing.
+    assert!(!seen(8, false) && !seen(0, true) && seen(9, true));
+    assert!(st.of_the_view(None, true).is_none());
+}
+
+#[test]
 fn the_cards_clock() {
     assert_eq!(nanoseconds(1_000, 4_000, 1_000_000), Some(3_000_000));
     // Never written, another clock's, turned round, or a second long.
@@ -468,6 +490,8 @@ fn the_two_pictures_come_together_as_one() {
         }
         map.set(c"PerfQualityValue", Value::I32(0));
         map.set(c"Reset", Value::I32(0));
+        map.set(CREATE_FLAGS, Value::I32(0xb));
+        map.set(c"WorldToViewMatrix", Value::Pointer(clip.as_ptr() as usize));
         map.set(c"MV.Scale.X", Value::F32(-742.0));
         map.set(c"MV.Scale.Y", Value::F32(1.0));
         map.set(c"ViewToClipMatrix", Value::Pointer(clip.as_ptr() as usize));
@@ -489,10 +513,31 @@ fn the_two_pictures_come_together_as_one() {
         };
         let motion = tex(DXGI_FORMAT_R32_FLOAT, &|_, _| 0.0);
         map.set(c"MotionVectors", Value::Resource(motion.as_raw() as usize));
-        map.set(
-            c"GBuffer.SpecularMvec",
-            Value::Resource(motion.as_raw() as usize),
-        );
+        for n in [c"GBuffer.SpecularMvec", c"DLSSD.SpecularHitDistance"] {
+            map.set(n, Value::Resource(motion.as_raw() as usize));
+        }
+        // What it cannot split is left to the game's DLSS.
+        assert_eq!(st.fit(&map), Ok(Some(clip)));
+        for (n, v, why) in [
+            (CREATE_FLAGS, Value::I32(9), Refusal::Motion),
+            (CREATE_FLAGS, Value::I32(0xf), Refusal::Motion),
+            (c"ViewToClipMatrix", Value::Pointer(0), Refusal::Reflections),
+            (
+                c"WorldToViewMatrix",
+                Value::Pointer(0),
+                Refusal::Reflections,
+            ),
+            (
+                c"DLSSD.SpecularHitDistance",
+                Value::Resource(0),
+                Refusal::Reflections,
+            ),
+            (c"DLSSD.Alpha", Value::Resource(8), Refusal::Unknown),
+        ] {
+            let mut e = Edits::new(&map);
+            e.set(n, v);
+            assert_eq!(st.fit(&map), Err(why), "{n:?}");
+        }
 
         // (The map only has their addresses.)
         let mut given = Vec::new();
