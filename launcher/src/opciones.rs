@@ -143,6 +143,10 @@ pub static PAGINAS: &[Pagina] = &[
                         (("Libre", "Free"), 0.0, "off"), (("Mitad", "Half"), 2.0, "half|mitad"), (("Un tercio", "A third"), 3.0, "third|tercio")]), 0.0,
                     ("Ritmo del juego", "Game's pace"),
                     ("Lo ata a los Hz de las gafas: a 90 Hz, la mitad son 45 fps muy regulares.", "Tied to the headset's Hz: at 90 Hz, half is a very even 45 fps.")),
+                op(&["dlss_center", "dlss_centro"], G, Tipo::Lista(&[
+                        (("No", "Off"), 0.0, "0|off"), (("Grande", "Large"), 0.6, "0.6"), (("Medio", "Medium"), 0.5, "0.5"), (("Pequeño", "Small"), 0.4, "0.4")]), 0.0,
+                    ("DLSS completo solo en el centro", "Full DLSS only in the middle"),
+                    ("En pruebas: menos trabajo para la gráfica; los bordes de la vista salen menos finos. Cuanto más pequeño el centro, menos trabajo.", "Being tested: less work for the card; the edges of the view come out less fine. The smaller the middle, the less work.")),
             ]},
             Grupo { nombre: ("3D normal", "Normal 3D"), opciones: &[
                 op(&["stereo", "estereo", "3d"], G, SI, ON,

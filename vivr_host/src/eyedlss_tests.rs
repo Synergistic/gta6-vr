@@ -328,7 +328,7 @@ pub(crate) fn half(v: f32) -> u16 {
     sign | ((((e as u32) << 23 | (b & 0x7F_FFFF)) + 0x1000) >> 13) as u16
 }
 
-fn unhalf(h: u16) -> f32 {
+pub(crate) fn unhalf(h: u16) -> f32 {
     let (s, e, m) = (h >> 15, i32::from(h >> 10 & 31), f32::from(h & 1023));
     let v = if e == 0 {
         m * 2f32.powi(-24)

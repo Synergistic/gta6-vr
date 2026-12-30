@@ -3216,6 +3216,24 @@ impl<'a> Session<'a> {
                     take(&SHARED) as f32 / secs
                 );
             }
+            if cfg.dlss_center > 0.0 {
+                let b = crate::center::BOX.load(Ordering::Relaxed);
+                let [l, t, r, d] = [48, 32, 16, 0].map(|k| b >> k & 0xFFFF);
+                log!(
+                    "stats: dlss_center: {:.1} pictures/s with the box, {} begun anew; last box {l},{t} to {r},{d} of the game's picture",
+                    crate::center::MADE.swap(0, Ordering::Relaxed) as f32 / secs,
+                    crate::center::ANEW.swap(0, Ordering::Relaxed)
+                );
+            }
+            if cfg.dlss_timing {
+                let n = crate::center::TIMED.swap(0, Ordering::Relaxed);
+                let ns = crate::center::TIME_NS.swap(0, Ordering::Relaxed);
+                log!(
+                    "stats: dlss_timing: {:.2} ms on the card for each upscaling ({n} measured, dlss_center={})",
+                    ns as f64 / n.max(1) as f64 / 1e6,
+                    cfg.dlss_center
+                );
+            }
             if self.square != 0.0 {
                 log!(
                     "stats: view shape: {:.3}, wider in a turn of the head {} times so far; last picture {:.3}",

@@ -232,8 +232,22 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
         plan = crate::eyedlss::before(list, handle, params, frame);
     });
     match plan {
-        Some(plan) => crate::eyedlss::run(plan, orig, list, params, callback),
-        None => orig(list, handle, params, callback),
+        Some(plan) => crate::eyedlss::run(plan, orig, list, params, callback, frame),
+        // (0.5.112) Only the middle of the view at full quality, when that is on.
+        None => {
+            let picture = crate::center::Picture {
+                game: handle as usize,
+                feature: if crate::center::wanted() {
+                    crate::eyedlss::feature_of(handle as usize)
+                } else {
+                    None
+                },
+                side: 0,
+                alone: false,
+                frame,
+            };
+            crate::center::evaluate(orig, list, handle, params, callback, picture)
+        }
     }
 }
 

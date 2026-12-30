@@ -31,7 +31,7 @@ steps), `fingers.rs`, `twohand.rs`, `holster.rs`, `reload.rs`, `recoil.rs`, `sna
 `postfx.rs` + `sharp.rs` (picture settings), `vrmenu.rs` (in-game VR menu, VIper's menu movie in
 `assets/`); `force.rs`, `probe.rs`, `watch.rs`, `scan.rs`, `camfind.rs`, `viewport.rs` are research
 experiments behind developer keys.
-Host: `hooks.rs`, `capture.rs`, `xr.rs`, `render.rs`, `xr_input.rs` + `padmap.rs` + `pad.rs`, `shm.rs`, `depth.rs` + `dump.rs` (stereo), `holster.rs`, `larpui.rs` (UI panel, needs a patched larp).
+Host: `hooks.rs`, `capture.rs`, `xr.rs`, `render.rs`, `xr_input.rs` + `padmap.rs` + `pad.rs`, `shm.rs`, `depth.rs` + `dump.rs` (stereo), `eyedlss.rs` (a DLSS per eye), `center.rs` (DLSS on a box in the middle), `holster.rs`, `larpui.rs` (UI panel, needs a patched larp).
 
 ## Build and test
 

@@ -1884,7 +1884,7 @@ pub(crate) mod tests {
         let _ = CloseHandle(event);
     }
 
-    fn tex_desc(
+    pub(crate) fn tex_desc(
         width: u32,
         height: u32,
         format: DXGI_FORMAT,
@@ -1907,7 +1907,7 @@ pub(crate) mod tests {
         }
     }
 
-    unsafe fn committed(
+    pub(crate) unsafe fn committed(
         device: &ID3D12Device,
         kind: D3D12_HEAP_TYPE,
         desc: &D3D12_RESOURCE_DESC,

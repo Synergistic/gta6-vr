@@ -216,6 +216,11 @@ pub(crate) fn swap_chain_made(chain: IDXGISwapChain1, queue: ID3D12CommandQueue)
         "swap chain made: {size:?} (width, height, format, buffers) at {:#x}",
         chain.as_raw() as usize
     );
+    // (0.5.112) The card's clock, for `dlss_timing`.
+    // SAFETY: a plain call on a live object.
+    if let Ok(ticks) = unsafe { queue.GetTimestampFrequency() } {
+        crate::center::TICKS.store(ticks, Ordering::Relaxed);
+    }
     // (0.5.46) Other programs in the game's process make tiny swap chains of their own (two of
     // 64x64 in issue #11): following one would leave the headset on the game's last picture.
     // (One at the followed one's address: that one is gone.)
