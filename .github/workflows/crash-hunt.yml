@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [all, all2, no-center, only-center]
+        what: [all, all2, all3, all4, d3d, d3d2, d3d3, d3d4]
     env:
       CARGO_PROFILE_RELEASE_DEBUG: "1"
       CARGO_PROFILE_RELEASE_STRIP: none
@@ -33,32 +33,28 @@ jobs:
           "exe: $exe"
           $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
           "cdb: $(Test-Path $cdb)"
-          $more = switch ("${{ matrix.what }}") { "no-center" { @("--skip", "center::") } "only-center" { @("center::") } default { @() } }
-          # 1. Without a debugger: how often.
-          $bad = 0; $n = 0
-          $end = (Get-Date).AddMinutes(12)
-          while ((Get-Date) -lt $end) {
-            $n++
-            $p = Start-Process $exe -ArgumentList ($more + @("--test-threads=4")) -PassThru -NoNewWindow -RedirectStandardOutput "o.txt" -RedirectStandardError "e.txt"
-            $null = $p.Handle
-            if (-not $p.WaitForExit(4000)) { $p.Kill(); $p.WaitForExit() }
-            elseif ($p.ExitCode -ne 0) { $bad++; "run ${n}: exit $('{0:x}' -f $p.ExitCode)" }
+          # Windows writes a dump of each crash by itself: no debugger, so the timing is the real one.
+          $dumps = "C:\dumps"; $null = New-Item -ItemType Directory -Force $dumps
+          $key = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\$(Split-Path $exe -Leaf)"
+          $null = New-Item -Path $key -Force
+          $null = New-ItemProperty -Path $key -Name DumpFolder -Value $dumps -PropertyType ExpandString -Force
+          $null = New-ItemProperty -Path $key -Name DumpType -Value 2 -PropertyType DWord -Force
+          $null = New-ItemProperty -Path $key -Name DumpCount -Value 5 -PropertyType DWord -Force
+          [string[]]$more = @("--test-threads=4")
+          if ("${{ matrix.what }}" -like "d3d*") {
+            $more += "the_two_pictures_come_together_as_one", "the_joined_motion_leads_to_this_eyes_last_picture", "the_made_eye_sees_what_it_should", "the_markers_are_drawn_in_parts"
           }
-          "PLAIN ${{ matrix.what }}: $bad of $n ended badly"
-          # 2. Under the debugger: where.
-          if (Test-Path $cdb) {
-            Set-Content cmds.txt 'sxe -c ".echo CRASHED; .lastevent; r; kp 40; ~*k 30; lm m warp; q" av; g'
-            $found = 0; $n = 0
-            $end = (Get-Date).AddMinutes(12)
-            while ((Get-Date) -lt $end -and $found -lt 3) {
-              $n++
-              $p = Start-Process $cdb -ArgumentList (@("-G", "-cf", "cmds.txt", $exe) + $more + @("--test-threads=4")) -PassThru -NoNewWindow -RedirectStandardOutput "d.txt" -RedirectStandardError "e.txt"
-              $null = $p.Handle
-              $t = Get-Date
-              while (-not $p.HasExited -and ((Get-Date) - $t).TotalSeconds -lt 7) { Start-Sleep -Milliseconds 200 }
-              if (-not $p.HasExited -and (Select-String -Path d.txt -Pattern CRASHED -Quiet)) { $null = $p.WaitForExit(120000) }
-              if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit() }
-              if (Select-String -Path d.txt -Pattern CRASHED -Quiet) { $found++; "=== crash in run $n"; Get-Content d.txt | Select-Object -Last 260 }
-            }
-            "DEBUGGED ${{ matrix.what }}: $found in $n"
+          $bad = 0; $n = 0; $slow = 0
+          $end = (Get-Date).AddMinutes(22)
+          while ((Get-Date) -lt $end -and $bad -lt 3) {
+            $n++
+            $p = Start-Process $exe -ArgumentList $more -PassThru -NoNewWindow -RedirectStandardOutput "o.txt" -RedirectStandardError "e.txt"
+            $null = $p.Handle
+            if (-not $p.WaitForExit(30000)) { $slow++; $p.Kill(); $p.WaitForExit() }
+            elseif ($p.ExitCode -ne 0) { $bad++; "run ${n}: exit $('{0:x}' -f $p.ExitCode)"; Get-Content o.txt | Select-Object -Last 8 }
+          }
+          "PLAIN ${{ matrix.what }}: $bad of $n ended badly, $slow too slow"; Get-Content o.txt | Select-Object -Last 3
+          foreach ($d in Get-ChildItem $dumps -Filter *.dmp) {
+            "=== dump $($d.Name)"
+            & $cdb -z $d.FullName -c ".lastevent; .ecxr; kp 40; .echo ALL THREADS; ~*k 30; .echo MODULES; lm; q" | Select-Object -Last 400
           }
