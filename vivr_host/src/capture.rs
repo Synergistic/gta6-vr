@@ -213,6 +213,10 @@ pub(crate) fn swap_chain_made(chain: IDXGISwapChain1, queue: ID3D12CommandQueue)
         "swap chain made: {size:?} (width, height, format, buffers) at {:#x}",
         chain.as_raw() as usize
     );
+    // (0.5.113) 24: DXGI_FORMAT_R10G10B10A2_UNORM, the game's HDR10 picture.
+    if size.is_some_and(|(width, _, format, _)| format == 24 && width > 64) {
+        log!("the game draws in HDR: grey colours in the headset, and its HUD stays in the picture (turn HDR off in the runtime's settings, or hdr_off = true here)");
+    }
     // (0.5.46) Other programs in the game's process make tiny swap chains of their own (two of
     // 64x64 in issue #11): following one would leave the headset on the game's last picture.
     // (One at the followed one's address: that one is gone.)

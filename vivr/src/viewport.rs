@@ -588,7 +588,7 @@ fn from_global(m: &[f32; 16]) -> bool {
 ///
 /// # Safety
 /// `frame` is the game's frame copy of the current call.
-unsafe fn put_scene(frame: usize) -> Option<u32> {
+unsafe fn put_scene(frame: usize, eye: u32) -> Option<u32> {
     if !crate::scene::wanted() {
         return None;
     }
@@ -596,7 +596,9 @@ unsafe fn put_scene(frame: usize) -> Option<u32> {
     if !basis_ok(&m) {
         return None;
     }
-    let (out, v) = crate::scene::put(&m, from_global(&m)).filter(|(m, _)| basis_ok(m))?;
+    let ours = from_global(&m);
+    let (out, v) = crate::scene::put(&m, ours).filter(|(m, _)| basis_ok(m))?;
+    crate::scene::trace(eye, &m, &out, ours, v.seq, crate::synced::clock_ms());
     core::ptr::write_unaligned(frame as *mut [f32; 16], out);
     lens(frame, v.fov, v.near);
     Some(v.seq)
@@ -787,7 +789,7 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         let own = if external {
             None
         } else {
-            put_own(frame).or_else(|| put_scene(frame))
+            put_own(frame).or_else(|| put_scene(frame, eye))
         };
         // Wanted and not put on (another ped...): the picture is no view of the headset's.
         let seq = match own {

@@ -3143,6 +3143,15 @@ impl<'a> Session<'a> {
                 if cfg.label_by_draw { "by the draw" } else { "by the present" },
                 ahead[0], ahead[1], ahead[2], ahead[3]
             );
+            let ahead: Vec<u64> = crate::depth::VIEW_AHEAD
+                .iter()
+                .chain([&crate::depth::VIEW_UNKNOWN])
+                .map(|n| n.swap(0, Ordering::Relaxed))
+                .collect();
+            log!(
+                "stats: upscalings known by their view with the game 0/1/2/3+ frames ahead: {}/{}/{}/{}; not known {}",
+                ahead[0], ahead[1], ahead[2], ahead[3], ahead[4]
+            );
             log!(
                 "stats: cortes: {} apuntados; imagenes de otra camara tapadas {}; imagenes sin profundidad saltadas {}",
                 self.cuts.total,

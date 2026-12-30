@@ -194,6 +194,9 @@ pub(crate) struct Config {
     /// (0.5.61, 0.5.70) Two faults of the runtime and of the game that close it now and then as it
     /// starts are kept from happening (`patcher.rs`, `loadscreen.rs`). Read at the start.
     pub start_fixes: bool,
+    /// (0.5.113) The runtime is told to draw without HDR (`LARP_HDR=0`), whatever its own settings
+    /// say: see [`hdr_off`]. Read at the start.
+    pub hdr_off: bool,
     /// The panel: metres in front of the head, its width in metres, metres up (negative: down)
     /// from the eyes' height.
     pub ui_distance: f32,
@@ -287,6 +290,7 @@ impl Config {
         ui_panel: true,
         ui_capture: true,
         start_fixes: true,
+        hdr_off: true,
         ui_distance: 1.5,
         ui_width: 1.4,
         ui_height: -0.05,
@@ -569,6 +573,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "ui_panel" | "panel_hud" => parse_bool(v).map(|x| c.ui_panel = x).is_some(),
             "ui_capture" | "hud_propio" => parse_bool(v).map(|x| c.ui_capture = x).is_some(),
             "start_fixes" => parse_bool(v).map(|x| c.start_fixes = x).is_some(),
+            "hdr_off" => parse_bool(v).map(|x| c.hdr_off = x).is_some(),
             "ui_distance" => parse_f32(v, 0.4, 5.0).map(|x| c.ui_distance = x).is_some(),
             "ui_width" => parse_f32(v, 0.2, 6.0).map(|x| c.ui_width = x).is_some(),
             "ui_wrist" => parse_bool(v).map(|x| c.ui_wrist = x).is_some(),
@@ -713,7 +718,23 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.62): own_other_eye={}", c.own_other_eye);
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
     crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
+    crate::log!("settings (0.5.113): hdr_off={}", c.hdr_off);
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
+}
+
+/// (0.5.113) From `DllMain`, before the runtime reads its settings (the mods are loaded first).
+///
+/// With HDR on in the runtime's settings the game's picture is HDR10 (format 24, PQ), which the
+/// headset shows as it comes: grey and dull. The game then also puts its HUD on with other shaders,
+/// which `titleui` does not know: the HUD stayed in the picture of each eye and flickered. The
+/// runtime's environment variables win over its settings file, which stays as the player has it.
+pub(crate) fn hdr_off() {
+    let c = get();
+    if c.enabled && c.hdr_off {
+        // `SetEnvironmentVariableW`: allowed under the loader lock.
+        std::env::set_var("LARP_HDR", "0");
+        crate::log!("HDR off for this run (LARP_HDR=0): the headset has no HDR (hdr_off)");
+    }
 }
 
 #[cfg(test)]
@@ -740,6 +761,7 @@ mod tests {
         assert!(parse("own_other_eye = true\n").0.own_other_eye && !parse("").0.own_other_eye);
         assert!(parse("dlss_per_eye = true\n").0.dlss_per_eye && !parse("").0.dlss_per_eye);
         assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);
+        assert!(!parse("hdr_off = false\n").0.hdr_off && parse("").0.hdr_off);
         assert_eq!(parse("").0.move_dir, MoveDir::Hand);
         assert_eq!(
             parse("direccion_paso = \"cabeza\"").0.move_dir,

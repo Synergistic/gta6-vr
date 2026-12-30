@@ -6592,6 +6592,7 @@ fn register(m: &mut Mod) {
     wheel::set_on(bool_setting(m, "wheel_3d", true));
     scene::set_on(bool_setting(m, "scenes_3d", true));
     scene::set_tilt(bool_setting(m, "scenes_tilt", false));
+    scene::set_trace(bool_setting(m, "scene_trace", false));
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
     wall::set_doors(bool_setting(m, "eye_doors", true));
@@ -8240,6 +8241,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         forget_camera(shared, lost);
     }
     let in_scene = g.cutscene_active();
+    scene::traced(|line| viper::log!("{line}"));
     // 0.9.200 (`scenes_3d`): it is drawn around the head (scene.rs), not on the flat screen.
     // (`None`: a hook call holds the view right now: on the next run.)
     if scene::live() && !(in_scene && scene::on()) {

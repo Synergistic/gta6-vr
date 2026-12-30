@@ -154,9 +154,145 @@ pub(crate) fn lookup(count: u32) -> Option<Cam> {
     None
 }
 
+// --- Which frame an upscaling is of ------------------------------------------------------------------
+
+/// The frames' places are counted from a point that moves in whole tiles of this (m; the mod's
+/// `viewport.rs`, `TILE_M`), the matrix the engine gives from the world's own.
+const TILE_M: f64 = 32.0;
+/// A view this near a frame's camera (metres, and the turn in radians, together) is that frame's. The
+/// eyes are some 0.06 m apart; far from the world's middle the engine's floats are 0.0005 m coarse.
+const SAME_VIEW: f64 = 0.015;
+/// Two frames this alike cannot be told apart: the newer one is taken.
+const ALIKE: f64 = 0.002;
+/// Frames back from the newest one built that are looked at (the ring has `SLOTS`).
+const BACK: u32 = 5;
+
+/// (0.5.113) How far the engine's `view` is from the camera `m`. `view`: world to view as DLSS gets it
+/// ("WorldToViewMatrix": a point is a row, the view's x is right, y up, z forward).
+fn apart(view: &[f32; 16], m: &[f32; 16]) -> f64 {
+    let v = |i: usize| f64::from(view[i]);
+    // The rows of `m` for the view's x, y and z: right, up, forward.
+    let row = |axis: usize| [0, 8, 4][axis];
+    let mut turned = 0.0;
+    let mut place = [0.0; 3];
+    for axis in 0..3 {
+        for (k, p) in place.iter_mut().enumerate() {
+            turned += (v(k * 4 + axis) - f64::from(m[row(axis) + k])).powi(2);
+            *p -= v(12 + axis) * v(k * 4 + axis);
+        }
+    }
+    let mut off = 0.0;
+    for (k, p) in place.iter().enumerate() {
+        let d = p - f64::from(m[12 + k]);
+        let d = if k < 2 {
+            d - (d / TILE_M).round() * TILE_M
+        } else {
+            d
+        };
+        off += d * d;
+    }
+    turned.sqrt() + off.sqrt()
+}
+
+/// (0.5.113) The frame drawn with the engine's `view`, among the newest ones the mod told of (`newest`:
+/// its count). In a cutscene the game has often built the next frame, which is the other eye's, before
+/// the card gets the upscaling of this one, so the newest frame is not always the one being drawn.
+pub(crate) fn drawn_with(view: &[f32; 16], newest: u32) -> Option<(u32, Cam)> {
+    pick(
+        view,
+        (0..BACK).filter_map(|back| {
+            let count = newest.wrapping_sub(back);
+            lookup(count).filter(|c| c.sane()).map(|c| (count, c))
+        }),
+    )
+}
+
+/// The first of `frames` (newest first) that is as near `view` as any.
+fn pick(view: &[f32; 16], frames: impl Iterator<Item = (u32, Cam)>) -> Option<(u32, Cam)> {
+    let mut best: Option<(f64, u32, Cam)> = None;
+    for (count, cam) in frames {
+        let far = apart(view, &cam.m);
+        if far < SAME_VIEW && best.is_none_or(|(b, ..)| far + ALIKE < b) {
+            best = Some((far, count, cam));
+        }
+    }
+    best.map(|(_, count, cam)| (count, cam))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Numbers of the game, 30-12-2026: the view DLSS got for a frame of the right eye, and the cameras
+    /// the mod wrote for it and for the left eye's.
+    #[test]
+    fn the_frame_drawn_is_found_by_its_view() {
+        let view = [
+            -0.70790845,
+            0.0,
+            0.7063042,
+            0.0,
+            -0.7063042,
+            0.0,
+            -0.70790845,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            -1237.7532,
+            -65.54982,
+            6266.398,
+            1.0,
+        ];
+        let cam = |eye: u32, x: f32, y: f32| Cam {
+            eye,
+            fov_deg: 99.0,
+            near: 0.05,
+            far: 10000.0,
+            pose_seq: 7,
+            m: [
+                -0.70790845,
+                -0.7063042,
+                0.0,
+                0.0,
+                0.7063042,
+                -0.70790845,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                1.0,
+                0.0,
+                x,
+                y,
+                65.54982,
+                0.0,
+            ],
+            aspect: 0.0,
+        };
+        let right = cam(2, -22.199085, 9.805847);
+        let left = cam(1, -22.155407, 9.849426);
+        assert!(apart(&view, &right.m) < 0.004, "{}", apart(&view, &right.m));
+        assert!(apart(&view, &left.m) > 0.05);
+        let found = |frames: &[(u32, Cam)]| {
+            pick(&view, frames.iter().copied()).map(|(count, c)| (count, c.eye))
+        };
+        // The newest frame, the one before it (the game is ahead), and with the head still the newer
+        // of two that are the same.
+        assert_eq!(found(&[(9, right), (8, left)]), Some((9, 2)));
+        assert_eq!(found(&[(9, left), (8, right)]), Some((8, 2)));
+        assert_eq!(
+            found(&[(9, left), (8, right), (7, left), (6, right)]),
+            Some((8, 2))
+        );
+        // None of them, a view turned elsewhere, and nothing written.
+        assert_eq!(found(&[(9, left)]), None);
+        let mut turned = right;
+        turned.m[..3].copy_from_slice(&[0.0, 1.0, 0.0]);
+        assert_eq!(found(&[(9, turned)]), None);
+        assert_eq!(found(&[]), None);
+    }
 
     #[test]
     fn view_basis() {
