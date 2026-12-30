@@ -200,10 +200,15 @@ pub fn start() {
     if LEN.load(Ordering::Acquire) != 0 {
         return;
     }
+    viper::log!("vr arsenal: {} guns known", fill());
+}
+
+/// The table read and kept; how many guns.
+pub(crate) fn fill() -> usize {
     let list = Box::leak(parse().into_boxed_slice());
     LIST.store(list.as_mut_ptr(), Ordering::Release);
     LEN.store(list.len(), Ordering::Release);
-    viper::log!("vr arsenal: {} guns known", list.len());
+    list.len()
 }
 
 /// Whether it has a telescopic sight (all the sniper rifles do; seen in the game).

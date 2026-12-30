@@ -221,7 +221,10 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
         return orig(list, handle, params, callback);
     }
     // The frame this upscaling is of: the same for the depth's copy and for the eye's DLSS.
-    let frame = crate::shm::game_frame();
+    let mut frame = crate::shm::game_frame();
+    guarded("the DLSS hook (the frame's view)", || {
+        frame = drawn_frame(params, frame);
+    });
     if wanted() {
         guarded("the DLSS hook", || on_evaluate(list, params, frame));
     }
@@ -232,9 +235,79 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
         plan = crate::eyedlss::before(list, handle, params, frame);
     });
     match plan {
-        Some(plan) => crate::eyedlss::run(plan, orig, list, params, callback),
-        None => orig(list, handle, params, callback),
+        Some(plan) => crate::eyedlss::run(plan, orig, list, params, callback, frame),
+        // (0.5.112) Only the middle of the view at full quality, when that is on.
+        None => {
+            let picture = crate::center::Picture {
+                game: handle as usize,
+                feature: if crate::center::wanted() {
+                    crate::eyedlss::feature_of(handle as usize)
+                } else {
+                    None
+                },
+                side: 0,
+                alone: false,
+                frame,
+            };
+            crate::center::evaluate(orig, list, handle, params, callback, picture)
+        }
     }
+}
+
+/// Upscalings whose frame was found by its view with the game 0, 1, 2, 3 or more frames ahead of it,
+/// and those whose view is none of the frames the mod told of (or that came without one).
+pub(crate) static VIEW_AHEAD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+pub(crate) static VIEW_UNKNOWN: AtomicU64 = AtomicU64::new(0);
+
+/// (0.5.113) The frame an upscaling is really of. `newest`, the newest one the game has built, is often
+/// already the next one, of the other eye: in a cutscene each eye got the other's picture by turns, and
+/// the whole view shook. The engine hands Ray Reconstruction the camera it drew with, and the mod wrote
+/// the one of each frame (`cam.rs`). Without that camera: `newest`, as before.
+unsafe fn drawn_frame(
+    params: *const c_void,
+    newest: Option<crate::shm::GameFrame>,
+) -> Option<crate::shm::GameFrame> {
+    // (No eye: the picture is the same for both, nothing to mix up.)
+    let Some(f) = newest.filter(|f| f.eye != 0 && f.count != 0) else {
+        return newest;
+    };
+    if !crate::config::get().label_by_draw {
+        return newest;
+    }
+    let found = world_to_view(params).and_then(|v| crate::cam::drawn_with(&v, f.count));
+    let Some((count, cam)) = found else {
+        VIEW_UNKNOWN.fetch_add(1, Ordering::Relaxed);
+        return newest;
+    };
+    let ahead = f.count.wrapping_sub(count) as usize;
+    VIEW_AHEAD[ahead.min(3)].fetch_add(1, Ordering::Relaxed);
+    if ahead == 0 {
+        return newest;
+    }
+    Some(crate::shm::GameFrame {
+        count,
+        seq: cam.pose_seq,
+        fov_deg: cam.fov_deg,
+        eye: cam.eye.min(2) as u8,
+    })
+}
+
+/// "WorldToViewMatrix" of the map, which is with Ray Reconstruction only: 16 floats of the engine's own,
+/// there while the upscaling is asked for.
+unsafe fn world_to_view(params: *const c_void) -> Option<[f32; 16]> {
+    type Get = unsafe extern "system" fn(*const c_void, *const c_char, *mut *mut c_void) -> u32;
+    // The `Get` of a plain pointer: slot 8, or 15 in a map with its overloads the other way round.
+    [8, 15].into_iter().find_map(|slot| {
+        let get: Get = std::mem::transmute(method(params, slot)?);
+        let mut out: *mut c_void = std::ptr::null_mut();
+        let r = get(params, c"WorldToViewMatrix".as_ptr(), &mut out);
+        // (Floats: at any place that four divides.)
+        if r != NGX_SUCCESS || out as usize % 4 != 0 || !mem_ok(out as usize & !7, 72, false) {
+            return None;
+        }
+        let m = std::ptr::read_unaligned(out as *const [f32; 16]);
+        m.iter().all(|v| v.is_finite()).then_some(m)
+    })
 }
 
 unsafe fn on_evaluate(

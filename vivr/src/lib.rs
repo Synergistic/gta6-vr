@@ -70,7 +70,10 @@
 extern crate alloc;
 
 mod action;
+mod adjust;
 mod arsenal;
+mod barrels;
+mod blade;
 mod body;
 mod cadence;
 mod camfind;
@@ -87,10 +90,12 @@ mod gate;
 mod grab;
 mod guide;
 mod handback;
+mod hands;
 mod head;
 mod holster;
 mod kick;
 mod lead;
+mod lens;
 mod lookback;
 mod magazine;
 mod memok;
@@ -306,6 +311,7 @@ fn torso_ease(from: f32, to: f32, now: u64) -> f32 {
 static LEAD_HOOK: AtomicBool = AtomicBool::new(false);
 /// The hook of the view's shape was asked for (viewport.rs, 0.9.190).
 static SHAPE_HOOK: AtomicBool = AtomicBool::new(false);
+static LENS_HOOKS: AtomicBool = AtomicBool::new(false);
 static SCREEN_HOOK: AtomicBool = AtomicBool::new(false);
 /// 0.9.158: when the script last said the body may turn to the view (us; 0: it may not).
 static TURN_OK_US: AtomicU64 = AtomicU64::new(0);
@@ -835,6 +841,10 @@ const GAME_ROOM_STEP: u32 = 1 << 7;
 /// fingers.rs) and presses RT for a moment when a hand with its trigger held swings fast (a
 /// punch), with a buzz in that controller. LT goes to the game as ever (talk, pick up, aim).
 const GAME_FISTS: u32 = 1 << 9;
+/// 0.9.204 (host 0.5.111): with `GAME_NO_FIRE` (action.rs) as well, the hand is not empty but holds
+/// a knife or a bat (blade.rs): the right hand alone swings it, and nothing is a fist.
+/// (An older host takes both for fists that swing: the right one hits just the same.)
+const GAME_BLADE: u32 = GAME_FISTS | action::GAME_NO_FIRE;
 /// 0.9.180: the player sits in a vehicle, and (host 0.5.42) that this mod says so: "not on foot"
 /// alone is not a seat (a scene, a load, the first calls after VR is turned on).
 const GAME_IN_VEHICLE: u32 = 1 << 8;
@@ -978,6 +988,7 @@ impl GameLink {
         on_foot: bool,
         seated: bool,
         fists: bool,
+        blade: bool,
     ) {
         self.try_open(now);
         self.calls = self.calls.wrapping_add(1);
@@ -988,6 +999,7 @@ impl GameLink {
             | if seated { GAME_IN_VEHICLE } else { 0 }
             | if on_foot { GAME_ON_FOOT } else { 0 }
             | if on_foot && fists { GAME_FISTS } else { 0 }
+            | if on_foot && blade { GAME_BLADE } else { 0 }
             | if phone { GAME_PHONE } else { 0 }
             | if phone && on_foot && pedask::HELD_UP.just_no() {
                 GAME_NO_B
@@ -2989,7 +3001,9 @@ impl Frame {
     fn fov_for(&self, pose: Option<Pose>) -> f32 {
         match pose {
             Some(p) if self.config.fov_from_headset && p.flags & FLAG_FOV != 0 => {
-                let v = (p.fov_left[2] - p.fov_left[3]).to_degrees();
+                // (Of a view with as much up as down, that is as high: the same but with a shift, lens.rs.)
+                let [up, down] = [p.fov_left[2], p.fov_left[3]].map(libm::tanf);
+                let v = 2.0 * libm::atanf((up - down) * 0.5).to_degrees();
                 if v.is_finite() {
                     v.clamp(MIN_FOV, MAX_FOV)
                 } else {
@@ -3070,6 +3084,13 @@ impl Frame {
                     .then(|| shape_of(&p))
                     .flatten()
                     .map(|aspect| (aspect, self.applied_fov)),
+            );
+            // (0.9.203) And only what each eye sees, when the host says it (lens.rs).
+            lens::set(
+                (self.config.fov_from_headset
+                    && !self.config.larpvr_view
+                    && p.flags & FLAG_FOV != 0)
+                    .then_some(p.fov_left),
             );
             return (head_basis(p.orient), Some(p));
         }
@@ -3248,6 +3269,7 @@ impl Frame {
         let now_ms = now_us / 1000;
         let stick = self.hands.right_stick(now_ms);
         let trig = !fingers::fists_wanted()
+            && !(self.config.arms && blade::swings())
             && self.hands.read(now_ms).is_some_and(|h| {
                 h.buttons
                     .iter()
@@ -4052,6 +4074,9 @@ impl Frame {
             .target
             .is_some_and(|t| !t.on_foot && viper_rt::engine::local_ped() == t.ped);
         let fists = cfg.fists && cfg.arms && me.is_some_and(|t| !t.armed) && !phone::out(now_us);
+        // 0.9.204: a knife or a bat hits with the arm's swing too.
+        let blade =
+            cfg.arms && me.is_some_and(|t| t.armed) && blade::swings() && !phone::out(now_us);
         fingers::set_fists(fists && on_foot);
         self.game.turned(
             now_us / 1000,
@@ -4064,6 +4089,7 @@ impl Frame {
             on_foot,
             seated,
             fists && !wheel,
+            blade && !wheel,
         );
         if wheel && turned {
             self.own_view(rot, if driven { self.link.last_seq } else { 0 });
@@ -5629,7 +5655,7 @@ impl Frame {
         let (sh, sa) = self.scales();
         let (c_eyes, c_arm) = lead::character(self.applied_off.map_or(0.0, |o| o.z));
         alloc::format!(
-            "lead: eye point {} (stance changes {}); body {}; character eyes {:.2} arm {:.2}; scales head {:.2} arms {:.2}; headset moved ({:.2}, {:.2}, {:.2}); viewport check {} good {} bad; {}; {}; frames stamped for the host {}; {} | eyes: follow {}, shift ({:.2}, {:.2}, {:.2}), snaps {} | screen kept {} | {} | {}",
+            "lead: eye point {} (stance changes {}); body {}; character eyes {:.2} arm {:.2}; scales head {:.2} arms {:.2}; headset moved ({:.2}, {:.2}, {:.2}); viewport check {} good {} bad; {}; lens: {}; {}; frames stamped for the host {}; {} | eyes: follow {}, shift ({:.2}, {:.2}, {:.2}), snaps {} | screen kept {} | {} | {}",
             self.eye.anchor.map_or(String::from("-"), |a| alloc::format!("({:.2}, {:.2}, {:.2})", a.x, a.y, a.z)),
             self.eye.relevels,
             self.body().map_or(String::from("not measured"), |c| alloc::format!("{:.2} m, arm {:.2}", c.height, c.arm)),
@@ -5643,6 +5669,7 @@ impl Frame {
             self.verify.good,
             self.verify.bad,
             viewport::offset_note(),
+            lens::note(),
             lead::head_note(),
             viewport::stamps(),
             body::note(),
@@ -6555,6 +6582,8 @@ fn register(m: &mut Mod) {
     action::set_slide(bool_setting(m, "rack_slide", true));
     action::set_pump(bool_setting(m, "pump_shots", true));
     action::set_loose(bool_setting(m, "loose_rounds", true));
+    blade::set_on(bool_setting(m, "blade_swing", true));
+    barrels::set_on(bool_setting(m, "break_open", true));
     action::set_bolt(bool_setting(m, "pull_bolt", true));
     magazine::set_drops(bool_setting(m, "mag_drops", true));
     offhand::set_on(bool_setting(m, "gun_on_back", true));
@@ -6592,6 +6621,7 @@ fn register(m: &mut Mod) {
     wheel::set_on(bool_setting(m, "wheel_3d", true));
     scene::set_on(bool_setting(m, "scenes_3d", true));
     scene::set_tilt(bool_setting(m, "scenes_tilt", false));
+    scene::set_trace(bool_setting(m, "scene_trace", false));
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
     wall::set_doors(bool_setting(m, "eye_doors", true));
@@ -8240,6 +8270,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         forget_camera(shared, lost);
     }
     let in_scene = g.cutscene_active();
+    scene::traced(|line| viper::log!("{line}"));
     // 0.9.200 (`scenes_3d`): it is drawn around the head (scene.rs), not on the flat screen.
     // (`None`: a hook call holds the view right now: on the next run.)
     if scene::live() && !(in_scene && scene::on()) {
@@ -8639,6 +8670,12 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             Ok(how) => viper::log!("vr shape: hook {how}: {}", viewport::shape_note()),
             Err(e) => viper::log!("vr shape: no hook ({e}): the picture stays 16:9"),
         }
+    }
+    // Each eye only what it sees (lens.rs): the game's code that would not know of it, once.
+    if lens::wanted() && !LENS_HOOKS.swap(true, Ordering::AcqRel) {
+        // SAFETY: a script run, the game's code as loaded.
+        let how = unsafe { lens::install() };
+        viper::log!("vr lens: {}; the game's code: {how}", lens::note());
     }
     // A sharp picture while our camera has the screen (sharp.rs).
     sharp::keep(g, cfg.sharp && !lost_screen);

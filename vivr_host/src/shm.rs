@@ -84,6 +84,8 @@ pub(crate) const GAME_IN_VEHICLE: u32 = 1 << 8;
 pub(crate) const GAME_SEAT_TOLD: u32 = 1 << 25;
 /// VRG1 flag (mod 0.9.150, fist.rs): on foot with empty hands, VR on, the arms on and the mod's
 /// menu closed: the triggers make fists, a fast swing of a closed hand is a punch (RT).
+/// (0.5.111, vivr 0.9.204, blade.rs) Together with `GAME_NO_FIRE`: a knife or a bat in the right
+/// hand, which alone swings then.
 pub(crate) const GAME_FISTS: u32 = 1 << 9;
 /// VRG1 flag (mod 0.9.164): the player has the phone out: the controllers' right stick is the
 /// direction pad (what the phone is moved with) and B stays B (back).
@@ -216,7 +218,8 @@ pub(crate) struct PoseSample {
     pub orient: [f32; 4],
     pub pos: [f32; 3],
     pub ipd: f32,
-    /// The field of view the game should draw with (angleLeft, angleRight, angleUp, angleDown).
+    /// The field of view the game should draw with (angleLeft, angleRight, angleUp, angleDown),
+    /// for the left eye.
     pub fov: [f32; 4],
     pub frame: u32,
 }
@@ -245,9 +248,12 @@ pub(crate) fn publish_pose(s: &PoseSample) -> u32 {
             wr32(p, 40 + 4 * i, v.to_bits());
         }
         wr32(p, 52, s.ipd.to_bits());
-        for (i, v) in s.fov.iter().enumerate() {
-            wr32(p, 56 + 4 * i, v.to_bits());
-            wr32(p, 72 + 4 * i, v.to_bits());
+        // (The right eye's is the left one's in the mirror: without `lens_view`, the same.)
+        let [left, right, up, down] = s.fov;
+        let mirrored = [-right, -left, up, down];
+        for (i, (l, r)) in s.fov.iter().zip(mirrored).enumerate() {
+            wr32(p, 56 + 4 * i, l.to_bits());
+            wr32(p, 72 + 4 * i, r.to_bits());
         }
         wr32(p, 88, 0);
         wr32(p, 92, s.frame);

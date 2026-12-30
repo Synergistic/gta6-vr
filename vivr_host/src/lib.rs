@@ -24,6 +24,7 @@
 mod afw;
 mod cam;
 mod capture;
+mod center;
 mod config;
 mod cuts;
 mod depth;
@@ -94,6 +95,7 @@ pub unsafe extern "system" fn DllMain(
             logger::init(HMODULE(module.0));
             log!("vivr_host {VERSION} loaded into {}", logger::exe_name());
             config::load(true);
+            config::hdr_off();
             // (0.5.19) The camera block the mod opens (only memory calls: allowed here).
             if !cam::create() {
                 log!("could not make Local\\VivrCam1 (the frames' cameras)");

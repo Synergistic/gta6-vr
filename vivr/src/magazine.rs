@@ -90,6 +90,11 @@ const E_IN: u32 = 2;
 const E_RACK: u32 = 4;
 const E_DROP: u32 = 8;
 const E_TAKE: u32 = 16;
+/// Barrels opened, shut (barrels.rs).
+const E_OPEN: u32 = 32;
+const E_SHUT: u32 = 64;
+/// How a shotgun feels (`arsenal::Gun::feel`).
+const SHOTGUN: u32 = 6;
 
 /// In a weapon's skeleton: how many parts, the parts, and the counts of bones (all, in use).
 const S_PARTS: usize = 20;
@@ -145,6 +150,8 @@ static ROOM: AtomicBool = AtomicBool::new(false);
 /// A third of its rounds left, or fewer.
 static LOW: AtomicBool = AtomicBool::new(false);
 
+/// The rounds in it (barrels.rs shows only those in its chambers).
+static CLIP: AtomicU32 = AtomicU32::new(0);
 /// Not a round in it, and some to put in.
 static EMPTY: AtomicBool = AtomicBool::new(false);
 /// The empty magazine falls out by itself (0.9.183).
@@ -251,6 +258,11 @@ struct Gun {
     parts: Vec<Part>,
     /// The slide or the pump, with all that is on it.
     slide: Vec<Part>,
+    /// Barrels that tip open, with all that is on them but the rounds, what they tip about (from
+    /// the gun's origin), and each chamber's round with its place (barrels.rs).
+    barrels: Vec<Part>,
+    hinge: Vec3,
+    rounds: Vec<(Vec<Part>, Vec3)>,
     /// A loose round, not a magazine, and where it is in the hand.
     loose: bool,
     round: Vec3,
@@ -278,6 +290,8 @@ struct State {
     since_us: u64,
     inserts: u32,
     fall: Option<Fall>,
+    /// Which of the chambers' rounds it is, on barrels that tip.
+    round: usize,
 }
 
 /// The empty magazine on its way to the ground (the ped's axes).
@@ -317,7 +331,19 @@ struct Store {
     state: Option<State>,
     /// The slide or the pump out of its place: of which gun, how far back (m), since when at home.
     slide: Option<(usize, f32, u64)>,
+    /// The barrels tipped open: of which gun, how far (degrees), since when at home.
+    tip: Option<(usize, f32, u64)>,
     inserts: Option<u32>,
+}
+
+impl Store {
+    /// The gun some of whose parts are out of their place.
+    fn shown_gun(&self) -> Option<usize> {
+        self.state
+            .map(|st| st.gun)
+            .or(self.slide.map(|v| v.0))
+            .or(self.tip.map(|v| v.0))
+    }
 }
 
 struct Cell<T> {
@@ -343,6 +369,7 @@ static STORE: Cell<Store> = Cell {
         guns: Vec::new(),
         state: None,
         slide: None,
+        tip: None,
         inserts: None,
     }),
 };
@@ -535,6 +562,64 @@ fn point(all: &[Named], name: &str) -> Option<Vec3> {
 
 /// In the names of a pump's bones (from larp-vr).
 const PUMP: [&str; 4] = ["pump", "forend", "fore_end", "foregrip"];
+/// In the names of what barrels tip about, and of what tips with them (from larp-vr).
+const HINGE: [&str; 2] = ["hinge", "pivot"];
+const TIPPING: [&str; 7] = [
+    "handguard",
+    "forend",
+    "fore_end",
+    "forearm",
+    "foregrip",
+    "frontgrip",
+    "gripsecondary",
+];
+
+/// What barrels tip about, from the gun's origin: the bone that says so if it is by the chamber,
+/// else a little ahead of the chamber and under it.
+fn hinge_at(said: Option<Vec3>, chamber: Vec3) -> Vec3 {
+    let at = said
+        .filter(|h| (-0.02..0.14).contains(&(h.x - chamber.x)))
+        .unwrap_or(chamber + Vec3::new(0.060, 0.0, -0.035));
+    Vec3::new(at.x, 0.0, at.z)
+}
+
+/// The turn of barrels tipped `deg` down, about the gun's y.
+fn tipped(deg: f32) -> Q {
+    let (s, c) = libm::sincosf(deg.to_radians() * 0.5);
+    [0.0, s, 0.0, c]
+}
+
+/// A bone on barrels tipped by `turn` about `hinge`.
+fn tip(b: Bone, turn: Q, hinge: Vec3) -> Bone {
+    with(
+        b,
+        norm(qmul(turn, turn_of(&b))),
+        hinge + rotate(turn, place_of(&b) - hinge),
+    )
+}
+
+/// (0.9.206) The gun whose barrels are drawn tipped (its entity; 0: none) and its hinge (f32
+/// bits), in the gun's axes.
+static TIPPED_ON: AtomicUsize = AtomicUsize::new(0);
+static TIPPED_AT: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+/// The game keeps a gun's line from its muzzle, which hangs down with barrels that tip: the turn
+/// that lifts it and the hinge that turn is about, in the gun's axes. `fwd`: where that line
+/// points in the same axes. `None`: this gun's barrels are not drawn tipped, or not in this line.
+pub fn untip(entity: usize, fwd: Vec3) -> Option<(Q, Vec3)> {
+    if entity == 0 || TIPPED_ON.load(Ordering::Acquire) != entity {
+        return None;
+    }
+    let [x, y, z] = [0, 1, 2].map(|i| f32::from_bits(TIPPED_AT[i].load(Ordering::Relaxed)));
+    Some((lift(fwd)?, Vec3::new(x, y, z)))
+}
+
+/// The turn about the gun's y that brings a line hanging down in its plane back along its x.
+/// Read off the line itself: it may be a frame older than the barrels.
+fn lift(fwd: Vec3) -> Option<Q> {
+    let deg = libm::atan2f(-fwd.z, fwd.x).to_degrees();
+    (deg > 1.0 && deg < crate::barrels::MOST_DEG + 6.0).then(|| conj(tipped(deg)))
+}
 
 /// Where a gun's own origin is from the ped's weapon bone, by where its grip is on it.
 fn on_bone(grip: Vec3) -> Vec3 {
@@ -712,6 +797,7 @@ unsafe fn read_gun(
         hold_x,
         load: None,
         mouth: None,
+        hinge: None,
     };
     let round = Vec3::new(known.round[0], known.round[1], known.round[2]);
     let magazine = known.load == Load::Magazine
@@ -739,7 +825,66 @@ unsafe fn read_gun(
         let (parts, at) = own.map_or((Vec::new(), None), |r| tree("", "", &|n| n == r));
         let up = Vec3::new(1.0, 0.0, 0.0);
         let at = at.unwrap_or(Vec3::new(0.08, 0.0, 0.0));
+        // (0.9.204) A shotgun's barrels, which tip open: they need bones of their own.
+        let (mut barrels, mut rounds, mut hinge) = (Vec::new(), Vec::new(), Vec3::default());
+        let mut info = info;
+        if known.load == Load::Barrels && known.feel == SHOTGUN {
+            let on_them = |n: &str| {
+                matches!(n, "wpn_loc_barrel" | "wpn_anim_barrel")
+                    || TIPPING.iter().any(|w| n.contains(w))
+            };
+            let own = all.iter().any(|n| {
+                matches!(
+                    n.name.as_str(),
+                    "wap_barrel" | "aap_barrel" | "wpn_loc_barrel" | "wpn_anim_barrel"
+                )
+            });
+            if own {
+                barrels = tree("wap_barrel", "aap_barrel", &on_them).0;
+            }
+            for i in 1..=2 {
+                let names = [
+                    format!("wpn_loc_ammo_{i:02}"),
+                    format!("wpn_anim_ammo_{i:02}"),
+                ];
+                let (parts, at) = tree("", "", &|n| names.iter().any(|w| w == n));
+                if let Some(at) = at {
+                    rounds.push((parts, at));
+                }
+            }
+            barrels.retain(|b| {
+                !rounds
+                    .iter()
+                    .any(|r: &(Vec<Part>, Vec3)| r.0.iter().any(|p| p.entry == b.entry))
+            });
+            let chamber = ["wpn_anim_ammo_01", "wpn_loc_ammo_01"]
+                .into_iter()
+                .find_map(|n| point(&all, n))
+                .or(eject)
+                .unwrap_or(at);
+            let said = all
+                .iter()
+                .find(|n| HINGE.iter().any(|w| n.name.contains(w)))
+                .and_then(|n| point(&all, &n.name));
+            hinge = hinge_at(said, chamber);
+            if !barrels.is_empty() && hinge.length() < 0.6 {
+                info.hinge = Some(hinge + on_bone);
+            }
+            viper::log!(
+                "vr barrels: {} ({hash:#010x}): {} bones tip about [{:.3}, {:.3}, {:.3}] ({}), {} rounds, the first at [{:.3}, {:.3}, {:.3}]{}",
+                known.name,
+                barrels.len(),
+                hinge.x, hinge.y, hinge.z,
+                if said.is_some() { "its hinge" } else { "by its chamber" },
+                rounds.len(),
+                chamber.x, chamber.y, chamber.z,
+                if info.hinge.is_some() { "" } else { ": it does not open by hand" }
+            );
+        }
         return Ok(Gun {
+            barrels,
+            rounds,
+            hinge,
             hash,
             entity,
             skeleton,
@@ -783,6 +928,9 @@ unsafe fn read_gun(
         ..info
     };
     Ok(Gun {
+        barrels: Vec::new(),
+        rounds: Vec::new(),
+        hinge: Vec3::default(),
         hash,
         entity,
         skeleton,
@@ -815,6 +963,7 @@ pub fn look(hash: u32, clip: u32, spare: bool, calm_us: u64) {
     // SAFETY: read only, every address checked.
     unsafe {
         let most = get::<i32>(weapon + W_MOST).unwrap_or(0);
+        CLIP.store(clip, Ordering::Relaxed);
         // (0.9.180) Without a round to spare there is no magazine to take.
         ROOM.store(spare && (clip as i64) < i64::from(most), Ordering::Relaxed);
         let empty = spare && clip == 0;
@@ -839,6 +988,7 @@ pub fn look(hash: u32, clip: u32, spare: bool, calm_us: u64) {
             |g: &Gun| g.hash == hash && g.entity == entity && Some(g.skeleton) == skeleton;
         let work = STORE.with(|s| s.guns.iter().find(|g| known_one(g)).map(|g| g.info));
         crate::action::set_gun(hash, work);
+        crate::barrels::set_gun(hash, work.and_then(|i| i.hinge));
         // The weapon seen in the hand may still be the one before: another gun's bones are not this
         // one's (Axel's game, 26-12-2026: a shotgun learnt with a rifle's).
         if work.is_none()
@@ -869,7 +1019,7 @@ pub fn look(hash: u32, clip: u32, spare: bool, calm_us: u64) {
                 TRIES.store(0, Ordering::Relaxed);
                 let old = STORE.with(|s| {
                     // Never the one shown: the state counts on its place in the list.
-                    if s.state.is_some() || s.slide.is_some() {
+                    if s.state.is_some() || s.slide.is_some() || s.tip.is_some() {
                         return Some(gun);
                     }
                     // One entity, one gun: what was at its address before is gone.
@@ -974,6 +1124,7 @@ pub fn posed(now: u64, left: Option<Left>, gun: Option<(Q, Vec3)>) {
                     since_us: now,
                     inserts,
                     fall: Some(fall),
+                    round: 0,
                 });
                 events |= E_DROP;
             }
@@ -1054,6 +1205,8 @@ pub fn posed(now: u64, left: Option<Left>, gun: Option<(Q, Vec3)>) {
                     since_us: now,
                     inserts,
                     fall: None,
+                    round: (CLIP.load(Ordering::Relaxed) as usize)
+                        .min(g.rounds.len().saturating_sub(1)),
                 });
                 OUTS.fetch_add(1, Ordering::Relaxed);
                 events |= E_OUT;
@@ -1068,10 +1221,29 @@ pub fn posed(now: u64, left: Option<Left>, gun: Option<(Q, Vec3)>) {
             (None, Some((i, _, at))) if now.saturating_sub(at) < HOME_US => Some((i, 0.0, at)),
             _ => None,
         };
+        // Barrels that tip (barrels.rs), the same way.
+        let down = index
+            .filter(|_| DRAW.installed())
+            .and_then(|i| Some((i, crate::barrels::shown(hash, now)?)));
+        s.tip = match (down, s.tip) {
+            (Some((i, deg)), _) => Some((i, deg, now)),
+            (None, Some((i, _, at))) if now.saturating_sub(at) < HOME_US => Some((i, 0.0, at)),
+            _ => None,
+        };
+        // Told to the game's record of the gun's line (pose.rs), whose muzzle is on them.
+        match s.tip.filter(|v| v.1 > 0.0).and_then(|v| s.guns.get(v.0)) {
+            Some(g) => {
+                for (to, v) in TIPPED_AT.iter().zip([g.hinge.x, g.hinge.y, g.hinge.z]) {
+                    to.store(v.to_bits(), Ordering::Relaxed);
+                }
+                TIPPED_ON.store(g.entity, Ordering::Release);
+            }
+            // (Shut just now: a line from the frame before may still hang.)
+            None if s.tip.is_none() => TIPPED_ON.store(0, Ordering::Release),
+            None => {}
+        }
         let entity = s
-            .state
-            .map(|st| st.gun)
-            .or(s.slide.map(|v| v.0))
+            .shown_gun()
             .and_then(|i| s.guns.get(i))
             .map_or(0, |g| g.entity);
         if SHOWN.swap(entity, Ordering::AcqRel) != entity {
@@ -1163,9 +1335,10 @@ unsafe fn put(entity: usize, route: usize) {
     STORE.with(|s| {
         let state = s.state;
         let slide = s.slide;
-        let Some(which) = state.map(|st| st.gun).or(slide.map(|v| v.0)) else {
+        let Some(which) = s.shown_gun() else {
             return;
         };
+        let down = s.tip.filter(|v| v.0 == which).map(|v| v.1);
         let Some(g) = s.guns.get(which).filter(|g| g.entity == entity) else {
             return;
         };
@@ -1196,35 +1369,80 @@ unsafe fn put(entity: usize, route: usize) {
             }
             put_locals(buffer, objects, &g.slide, back == 0.0);
         }
+        // The barrels, then the rounds in them: only those the gun has, while it is open.
+        let on_barrels = |b: Bone| match down {
+            Some(deg) if deg > 0.0 => tip(b, tipped(deg), g.hinge),
+            _ => b,
+        };
+        let open = down.is_some_and(|deg| deg > 0.0);
+        if down.is_some() {
+            for p in &g.barrels {
+                let b = on_barrels(p.object);
+                let at = objects + p.entry * BONE;
+                undone |= (place_of(&rd::<Bone>(at)) - place_of(&b)).length() > 0.002;
+                core::ptr::write_volatile(at as *mut Bone, b);
+            }
+            put_locals(buffer, objects, &g.barrels, !open);
+            let clip = CLIP.load(Ordering::Relaxed) as usize;
+            for (i, (parts, _)) in g.rounds.iter().enumerate() {
+                if state.is_some_and(|st| st.round == i) {
+                    continue;
+                }
+                for p in parts {
+                    let mut b = on_barrels(p.object);
+                    if open && i >= clip {
+                        b[8..11].fill(0.0);
+                    }
+                    core::ptr::write_volatile((objects + p.entry * BONE) as *mut Bone, b);
+                }
+                put_locals(buffer, objects, parts, !open);
+                if open && i >= clip {
+                    // Not to be seen: a chamber with no round.
+                    for p in parts {
+                        let at = (buffer + p.entry * BONE) as *mut Bone;
+                        let mut b = rd::<Bone>(at as usize);
+                        b[8..11].fill(0.0);
+                        core::ptr::write_volatile(at, b);
+                    }
+                }
+            }
+        }
         let Some(st) = state else {
             WRITES[route].fetch_add(1, Ordering::Relaxed);
             UNDONE[route].fetch_add(u32::from(undone), Ordering::Relaxed);
             return;
         };
+        // (On barrels that tip, the round of the chamber it goes into.)
+        let (parts, seat) = g
+            .rounds
+            .get(st.round)
+            .filter(|_| g.info.hinge.is_some())
+            .map_or((&g.parts, g.at), |r| (&r.0, r.1));
         let (q, to) = if st.out {
             (st.q, st.t)
         } else {
             let x = (now.saturating_sub(st.since_us) as f32 / IN_US as f32).min(1.0);
-            (NO_TURN, g.at - g.up * (g.travel * (1.0 - x)))
+            (NO_TURN, seat - g.up * (g.travel * (1.0 - x)))
         };
         let home = !st.out && now.saturating_sub(st.since_us) >= IN_US;
-        for p in &g.parts {
+        for p in parts {
             let b = if home {
                 p.object
             } else {
                 with(
                     p.object,
                     norm(qmul(q, turn_of(&p.object))),
-                    to + rotate(q, place_of(&p.object) - g.at),
+                    to + rotate(q, place_of(&p.object) - seat),
                 )
             };
+            let b = if st.out { b } else { on_barrels(b) };
             let at = objects + p.entry * BONE;
             undone |= (place_of(&rd::<Bone>(at)) - place_of(&b)).length() > 0.002;
             core::ptr::write_volatile(at as *mut Bone, b);
         }
-        put_locals(buffer, objects, &g.parts, home);
+        put_locals(buffer, objects, parts, home && !open);
         if g.loose {
-            SHOWN_PARTS.fetch_add(u32::from(unhide(entity, &g.parts)), Ordering::Relaxed);
+            SHOWN_PARTS.fetch_add(u32::from(unhide(entity, parts)), Ordering::Relaxed);
         }
         WRITES[route].fetch_add(1, Ordering::Relaxed);
         if undone {
@@ -1350,7 +1568,10 @@ pub fn unload() {
         if let Some(v) = s.slide.as_mut() {
             v.1 = 0.0;
         }
-        let i = s.state.map(|st| st.gun).or(s.slide.map(|v| v.0))?;
+        if let Some(v) = s.tip.as_mut() {
+            v.1 = 0.0;
+        }
+        let i = s.shown_gun()?;
         s.guns.get(i).map(|g| g.entity)
     });
     if let Some(e) = entity.filter(|e| *e != 0 && SHOWN.load(Ordering::Acquire) == *e) {
@@ -1374,18 +1595,23 @@ pub fn unload() {
 
 /// Often on the home thread: the sounds of what the hand did.
 pub fn sounds() {
+    let [opened, shut] = crate::barrels::take_did();
+    let bit = |yes: bool, e: u32| if yes { e } else { 0 };
     let e = EVENTS.swap(0, Ordering::Relaxed)
-        | if crate::action::take_racked() {
-            E_RACK
-        } else {
-            0
-        };
+        | bit(crate::action::take_racked(), E_RACK)
+        | bit(opened, E_OPEN)
+        | bit(shut, E_SHUT);
     if e == 0 {
         return;
     }
     if TOLD.fetch_add(1, Ordering::Relaxed) < 400 {
         viper::log!(
-            "vr magazine:{}{}{}{}{}",
+            "vr magazine:{}{}{}{}{}{}",
+            match (opened, shut) {
+                (true, _) => " barrels opened",
+                (_, true) => " barrels shut",
+                _ => "",
+            },
             if e & E_RACK != 0 {
                 " slide or pump worked"
             } else {
@@ -1432,6 +1658,8 @@ pub fn sounds() {
             (E_IN, SND_IN),
             (E_IN, SND_SEAT),
             (E_RACK, SND_RACK),
+            (E_OPEN, SND_OUT),
+            (E_SHUT, SND_RACK),
         ] {
             if e & event != 0 {
                 f(weapon + W_SOUND, sound, 0, 0);
@@ -1458,6 +1686,54 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) {
         assert!((a - b).length() < 1.0e-3, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_line_from_a_muzzle_that_hangs_is_lifted_back() {
+        let hinge = Vec3::new(0.16, 0.0, 0.015);
+        let (muzzle, x) = (Vec3::new(0.70, 0.0, 0.05), Vec3::new(1.0, 0.0, 0.0));
+        for deg in [5.0, 20.0, 32.0] {
+            let q = tipped(deg);
+            let (at, fwd) = (hinge + rotate(q, muzzle - hinge), rotate(q, x));
+            assert!(fwd.z < 0.0);
+            let back = lift(fwd).unwrap();
+            near(hinge + rotate(back, at - hinge), muzzle);
+            near(rotate(back, fwd), x);
+        }
+        // Along the gun already, or no way barrels hang: left as it is.
+        assert!(lift(x).is_none());
+        assert!(lift(Vec3::new(0.7, 0.0, 0.7)).is_none());
+        assert!(lift(Vec3::new(0.0, 0.0, -1.0)).is_none());
+        assert!(untip(0, x).is_none());
+    }
+
+    #[test]
+    fn barrels_tip_their_muzzle_down_about_the_hinge() {
+        let bone = |v: Vec3| {
+            with(
+                [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                NO_TURN,
+                v,
+            )
+        };
+        let chamber = Vec3::new(0.10, 0.012, 0.05);
+        let hinge = hinge_at(None, chamber);
+        near(hinge, Vec3::new(0.16, 0.0, 0.015));
+        near(
+            hinge_at(Some(Vec3::new(0.15, 0.01, 0.0)), chamber),
+            Vec3::new(0.15, 0.0, 0.0),
+        );
+        // One that is nowhere near is another thing's.
+        near(hinge_at(Some(Vec3::new(-0.2, 0.0, 0.0)), chamber), hinge);
+        let q = tipped(32.0);
+        let muzzle = place_of(&tip(bone(Vec3::new(0.70, 0.0, 0.05)), q, hinge));
+        assert!(muzzle.z < -0.2 && muzzle.x > 0.55, "{muzzle:?}");
+        // The breech comes up, and what is on the hinge stays.
+        assert!(place_of(&tip(bone(chamber), q, hinge)).z > chamber.z + 0.02);
+        near(place_of(&tip(bone(hinge), q, hinge)), hinge);
+        // A shell put in along the barrel goes in along the tipped one.
+        let ahead = rotate(q, Vec3::new(1.0, 0.0, 0.0));
+        assert!(ahead.z < -0.5 && ahead.x > 0.8);
     }
 
     #[test]

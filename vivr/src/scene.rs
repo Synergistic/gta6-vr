@@ -382,6 +382,70 @@ pub fn put(game: &[f32; 16], ours: bool) -> Option<([f32; 16], View)> {
     Some((out, v))
 }
 
+// --- What each frame was, for finding faults (`scene_trace`) --------------------------------------
+
+/// Words of a line: time (us), eye, ours, cut, the game's clock (ms), the scene's camera (place,
+/// heading, height of its look), the view's heading and the pose it was drawn with.
+const TRACE_WORDS: usize = 12;
+const TRACE_LINES: usize = 1024;
+static TRACE_ON: AtomicBool = AtomicBool::new(false);
+static TRACE: [[AtomicU32; TRACE_WORDS]; TRACE_LINES] =
+    [const { [const { AtomicU32::new(0) }; TRACE_WORDS] }; TRACE_LINES];
+static TRACE_N: AtomicU32 = AtomicU32::new(0);
+static TRACE_SAID: AtomicU32 = AtomicU32::new(0);
+
+/// The setting `scene_trace` (for developers: a log line for every frame of a scene).
+pub fn set_trace(on: bool) {
+    TRACE_ON.store(on, Ordering::Relaxed);
+}
+
+/// A frame of a scene, on the render path: only memory is written.
+pub fn trace(eye: u32, game: &[f32; 16], out: &[f32; 16], ours: bool, seq: u32, clock: u32) {
+    if !TRACE_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let n = TRACE_N.load(Ordering::Relaxed);
+    let head = |m: &[f32; 16]| heading([m[4], m[5], m[6]], [m[8], m[9], m[10]]).unwrap_or(9.0);
+    let w = [
+        viper_rt::sys::now_us() as u32,
+        eye,
+        u32::from(ours),
+        SHOTS.load(Ordering::Relaxed),
+        clock,
+        game[12].to_bits(),
+        game[13].to_bits(),
+        game[14].to_bits(),
+        head(game).to_bits(),
+        game[6].to_bits(),
+        head(out).to_bits(),
+        seq,
+    ];
+    for (to, from) in TRACE[n as usize % TRACE_LINES].iter().zip(w) {
+        to.store(from, Ordering::Relaxed);
+    }
+    TRACE_N.store(n.wrapping_add(1), Ordering::Release);
+}
+
+/// The lines not said yet, for the log (away from the render path).
+pub fn traced(mut say: impl FnMut(core::fmt::Arguments<'_>)) {
+    if !TRACE_ON.load(Ordering::Relaxed) {
+        return;
+    }
+    let n = TRACE_N.load(Ordering::Acquire);
+    let from = TRACE_SAID
+        .swap(n, Ordering::Relaxed)
+        .max(n.saturating_sub(TRACE_LINES as u32 / 2));
+    for i in from..n {
+        let l = &TRACE[i as usize % TRACE_LINES];
+        let u = |k: usize| l[k].load(Ordering::Relaxed);
+        let f = |k: usize| f32::from_bits(u(k));
+        say(format_args!(
+            "vr trace: {i} t {} eye {} ours {} shot {} clock {} at {:.4} {:.4} {:.4} yaw {:.5} up {:.5} view {:.5} pose {}",
+            u(0), u(1), u(2), u(3), u(4), f(5), f(6), f(7), f(8), f(9), f(10), u(11)
+        ));
+    }
+}
+
 /// The frames drawn from the head in the scene so far, and its shots.
 pub fn counts() -> (u32, u32) {
     (

@@ -1,5 +1,5 @@
 **Alpha version of a VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
-Mod 0.9.202 · host 0.5.106 · HUD 0.2.4 · launcher 0.3.1 · game build 1.0.2.1 only.
+Mod 0.9.209 · host 0.5.115 · HUD 0.2.4 · launcher 0.3.2 · game build 1.0.2.1 only.
 
 ### Install
 
@@ -7,9 +7,9 @@ Mod 0.9.202 · host 0.5.106 · HUD 0.2.4 · launcher 0.3.1 · game build 1.0.2.1
 
 **By hand** (larp, or VODKA without the launcher):
 
-1. Download `gta6-vr-v0.9.202.zip` below.
+1. Download `gta6-vr-v0.9.209.zip` below.
 2. Copy everything in its `mods` folder into `<larp folder>\bin\mods\` (create it if needed). With VODKA: into the `mods` folder beside `vodka.exe` or `vodka-continued.exe`.
-3. Frame generation **off**, HDR **off**.
+3. Frame generation **off**, HDR **off** (on VODKA and vodka-continued the mod now does this by itself, see below).
 4. Connect the headset with Virtual Desktop **before** starting the game, then start the game as usual.
 5. In game, NumLock on: **Numpad0** VR on/off, **Numpad5** recenter, **Ctrl+Alt+M** (or both thumbsticks held in) VR menu. The first time: VR menu > Body > Calibrate.
 
@@ -17,9 +17,35 @@ Mod 0.9.202 · host 0.5.106 · HUD 0.2.4 · launcher 0.3.1 · game build 1.0.2.1
 
 Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Controls and settings: [play guide](https://github.com/vilaherba-design/gta6-vr/blob/main/docs/GUIDE.md).
 
-> **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun, and nothing new in 0.9.202 has been confirmed on one yet. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
+> **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun, and nothing new in 0.9.209 has been confirmed on one yet. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
 
-### New since 0.9.198
+### New since 0.9.202
+
+**Fixed**
+
+- **The HUD no longer flickers, and the colours are no longer grey, with HDR on.** On VODKA and vodka-continued the game now starts without HDR whenever the mod is loaded, also if you play without the headset. Your own HDR setting is not changed. `hdr_off = false` in `vivr_host.toml` turns this off (also in the launcher).
+- **Cutscenes no longer shake** with alternate eyes: at times each eye was given the other one's picture. This fix needs DLSS Ray Reconstruction turned on; without it they can still shake.
+- **The game no longer closes when your hand comes near a door placed by a mission.**
+- **Guns sit right in the hand with both characters.** Jason and Lucía now each have their own hold; before, they shared one, and some pistols ended up tilted. Jason's fingers close round long guns. The mod learns each long gun again the first times you aim it, so its hold can settle a little then.
+- **Jason's watch stays on his wrist** when he holds a rifle. It used to float in the air.
+
+**New**
+
+- **Knives and bats**: hold the right trigger and swing your arm to hit. The trigger alone no longer attacks. VR menu > Weapons > "Knives and bats" brings back the old way.
+- **Double-barrel shotguns open by hand**: close your left grip on the barrels and pull down, put the shells in, and lift the barrels to shut it. X opens and shuts it too. VR menu > Weapons > Reloading > "Open the barrels" turns it off.
+- **Move any weapon in your hand** until it sits right: VR menu > Weapons > "Weapon in hand". Each weapon keeps its own place, and "Back to normal" undoes it.
+- **Menu**: "Two-handed weapons", "Fingers on each gun" and "Long gun on back" are now in VR menu > Weapons > "Holding them".
+- **Being tested, off**: `dlss_center` (full DLSS only in the middle of the view; it gained little or nothing in our tests) and `lens_view` (each eye draws only what it sees; things at the edge of the view can come and go).
+
+**Upgrading from 0.9.202:** replace the `.dll` files and `GTA6-VR.exe`. Your settings are kept, and the new ones start turned on, except the two being tested.
+
+**Not tested yet:** all of this on a real Quest 3. Our tests were with alternate eyes and the experimental second eye turned on, not with the settings in this zip.
+
+**Seen in our tests:**
+
+- With `own_other_eye` turned on and a rifle close to your face, the left eye can see holes in the forearm, and the edge of the gun can break up for a moment while the hand moves. We are working on it.
+
+### New in 0.9.202
 
 - **Cutscenes in 3D**: you are inside the scene, as in [larp-vr](https://github.com/egaliTechnology/larp-vr). You see it from where it is filmed, look around with your head, and every new shot starts in front of you. The black cinema bars are left out and the subtitles stay. VR menu > Picture > "Scenes in 3D" (also in the launcher) puts them back on the flat screen. Phone calls and shops still use the flat screen.
 - **New launcher**: "VR picture settings" used to open a text file. Now there is a page for each part of the mod, with some 85 settings as switches, bars and choices, each explained in a line, in English and Spanish. You can search, undo, and go back to the original values.
@@ -28,9 +54,9 @@ Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Contr
 - **The experimental second eye** (`own_other_eye`, still off by default): hands, the gun and the inside of the car come out a little sharper (`fine_filter`).
 - **Fixed**: with the launcher, and a `mods` folder in VODKA as well, the VR menu could save the picture, HUD and controller settings in a file that the mod was not reading.
 
-**Upgrading from 0.9.198:** replace the `.dll` files and `GTA6-VR.exe`. Your settings are kept, and the new ones start turned on. The launcher keeps a copy of each settings file (`<file>.antes-launcher`) before it changes it for the first time.
+The launcher keeps a copy of each settings file (`<file>.antes-launcher`) before it changes it for the first time.
 
-**Not tested yet:** all of this on a real Quest 3, and the settings pages of the launcher and that last fix in the game. The cutscenes were tried with the simulated headset, in one long scene with 14 shots, at about 42 frames a second (45 on the flat screen). That was with alternate eyes and the experimental second eye turned on, not with the settings in this zip.
+The cutscenes were tried with the simulated headset, in one long scene with 14 shots, at about 42 frames a second (45 on the flat screen). That was with alternate eyes and the experimental second eye turned on, not with the settings in the zip.
 
 **Seen in our tests, in cutscenes:**
 

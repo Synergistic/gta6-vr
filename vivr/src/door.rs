@@ -230,13 +230,68 @@ fn set(id: u64, a: f32) {
     };
 }
 
+/// (0.9.207) The game's own function that tells where in the map an object comes from (16 bytes), and its
+/// start. A door's number is made out of that.
+const ORIGIN: usize = 0x052C_AC70;
+const ORIGIN_STARTS: [u8; 20] = [
+    0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xF8, 0x11, 0x02, 0x8B, 0x81,
+    0x9C, 0x00, 0x00, 0x00,
+];
+/// It is where it was: 0 not looked at, 1 yes, 2 no.
+static ORIGIN_KNOWN: AtomicU32 = AtomicU32::new(0);
+
+/// Whether an object comes from the map. One a script made (a mission's, a scene's) has no place
+/// there: asked for that one's door number, the game's command makes the number 0, looks up no
+/// record and reads it all the same, which closes the game.
+fn from_the_map(t: Thing) -> bool {
+    let at = viper_rt::link::game_base() + ORIGIN;
+    let known = match ORIGIN_KNOWN.load(Ordering::Relaxed) {
+        0 => {
+            let ok = crate::memok::readable(at, ORIGIN_STARTS.len())
+                // SAFETY: readable.
+                && unsafe { core::slice::from_raw_parts(at as *const u8, ORIGIN_STARTS.len()) }
+                    == ORIGIN_STARTS;
+            ORIGIN_KNOWN.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+            if !ok {
+                viper::log!(
+                    "vr door: the game does not tell where a door comes from: none can be taken"
+                );
+            }
+            ok
+        }
+        k => k == 1,
+    };
+    if !known {
+        return false;
+    }
+    #[repr(C, align(16))]
+    struct Origin([u64; 2]);
+    let mut o = Origin([0; 2]);
+    engine::script_locked(|| {
+        // SAFETY: the function (checked above) reads a live object and writes 16 bytes.
+        unsafe {
+            let of: extern "system" fn(usize, *mut Origin) -> usize = core::mem::transmute(at);
+            of(t.ptr, &mut o);
+        }
+    });
+    o.0 != [0; 2]
+}
+
+/// The number the game's door system gives an object, if it can give one.
+fn door_id(t: Thing) -> Option<u64> {
+    if !from_the_map(t) {
+        return None;
+    }
+    // SAFETY: a live object that comes from the map; the command gives its number.
+    let id = unsafe { grab::run(grab::DOOR_ID, Args::new().handle(grab::handle(t.ptr)), 1) }.u64();
+    (id != 0).then_some(id)
+}
+
 /// The number of a door, if it has one and is not locked.
 fn number(t: Thing) -> Option<u64> {
-    // SAFETY: a live object; the second takes the number the first gives.
-    unsafe {
-        let id = grab::run(grab::DOOR_ID, Args::new().handle(grab::handle(t.ptr)), 1).u64();
-        (id != 0 && grab::run(grab::DOOR_STATE, Args::new().u64(id), 1).i32() == 0).then_some(id)
-    }
+    // SAFETY: the command takes a door's number and gives its state.
+    door_id(t)
+        .filter(|id| unsafe { grab::run(grab::DOOR_STATE, Args::new().u64(*id), 1).i32() == 0 })
 }
 
 /// One hand, some hundred times a second: `palm` if it is free and drawn. Gives whether a door is
@@ -414,11 +469,10 @@ fn around(g: &Game<'_>, s: &mut Store, palm: Vec3) -> Result<()> {
             lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, at.x, at.y, at.z, wide.x, wide.y, palm.x, palm.y, palm.z
         );
         if leaf(lo, hi).is_some() {
-            // SAFETY: the command takes the entity and gives the door's number.
-            let id =
-                unsafe { grab::run(grab::DOOR_ID, Args::new().handle(grab::handle(t.ptr)), 1) }
-                    .u64();
-            viper::log!("vr door: that one is the door {id:#018x}");
+            match door_id(t) {
+                Some(id) => viper::log!("vr door: that one is the door {id:#018x}"),
+                None => viper::log!("vr door: that one is not the map's: no door to the game"),
+            }
         }
     }
     Ok(())

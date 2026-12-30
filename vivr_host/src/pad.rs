@@ -475,7 +475,9 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             (quest.lx, quest.ly) = crate::padmap::turn_stick(quest.lx, quest.ly, d);
         }
         // (0.5.44) A gun with no round in its chamber.
-        if on_foot && !paused && s.told(crate::shm::GAME_NO_FIRE) {
+        // (0.5.111) Not a knife or a bat: where its swings do not count (climbing, using something, the
+        // parachute) the trigger stays the game's; where they do, fist.rs keeps it below.
+        if on_foot && !paused && s.told(crate::shm::GAME_NO_FIRE) && !crate::fist::blade() {
             quest.rt = 0;
         }
         // (0.5.32) With the phone out the right stick is the direction pad, all the phone listens to.
@@ -634,7 +636,9 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 // (0.5.40) Bare hands: the left trigger (the one in front) and the right grip take
                 // hold of someone, the game's RT there.
                 // RT comes a moment after LT is let go: with LT down first the game draws a gun.
+                // (Not with a knife or a bat in the hand, 0.5.111.)
                 if s.pad.lt > 128
+                    && !crate::fist::blade()
                     && s.pad.rt < 64
                     && s.pad.buttons & crate::padmap::RIGHT_SHOULDER != 0
                 {

@@ -133,6 +133,16 @@ pub fn game_paused() -> bool {
         })
 }
 
+/// The game's own clock (ms); 0 if it cannot be read.
+pub fn clock_ms() -> u32 {
+    let at = viper_rt::hooks::game_base() + GAME_MS_RVA;
+    if at == GAME_MS_RVA || !crate::memok::readable(at, 4) {
+        return 0;
+    }
+    // SAFETY: checked readable.
+    unsafe { core::ptr::read_volatile(at as *const u32) }
+}
+
 unsafe fn paused(base: usize) -> bool {
     core::ptr::read_volatile((base + USER_PAUSE_RVA) as *const u8) != 0
 }

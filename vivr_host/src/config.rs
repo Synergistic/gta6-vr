@@ -39,6 +39,10 @@ pub(crate) struct Config {
     pub square_view: bool,
     /// How much wider than that (1: just that), for the head's turns.
     pub square_margin: f32,
+    /// (0.5.107) With `square_view` and pure alternate eyes made by `own_other_eye`: the game draws for
+    /// each eye only what that eye sees (an eye sees further out than towards the nose, and
+    /// further down than up). Needs vivr 0.9.203.
+    pub lens_view: bool,
     /// (0.5.52) In a turn of the head to a side, wider still: by what the head turns in this long
     /// (ms, about what a picture takes to the eyes). 0: never.
     pub square_turn_ms: f32,
@@ -182,6 +186,14 @@ pub(crate) struct Config {
     /// (0.5.60) With `stereo_alternate`: each eye's pictures go through a DLSS of their own
     /// (`eyedlss.rs`), so what DLSS keeps from picture to picture is always of the same eye.
     pub dlss_per_eye: bool,
+    /// (0.5.112) DLSS at full quality only on a box in the middle of the view this wide and high (parts of
+    /// it; 0: on all of it); the edges are made `dlss_center_edges` times the size the game draws at.
+    /// `dlss_center_show` tints them. center.rs.
+    pub dlss_center: f32,
+    pub dlss_center_edges: f32,
+    pub dlss_center_show: bool,
+    /// (0.5.112) Measures on the card what the upscaling takes (in the log's stats).
+    pub dlss_timing: bool,
     /// (0.5.62) With pure alternate eyes: the other eye of every frame is made by us (othereye.rs)
     /// and not by PureDark's add-on, which is then only for what this cannot do. Read live.
     pub own_other_eye: bool,
@@ -194,6 +206,9 @@ pub(crate) struct Config {
     /// (0.5.61, 0.5.70) Two faults of the runtime and of the game that close it now and then as it
     /// starts are kept from happening (`patcher.rs`, `loadscreen.rs`). Read at the start.
     pub start_fixes: bool,
+    /// (0.5.113) The runtime is told to draw without HDR (`LARP_HDR=0`), whatever its own settings
+    /// say: see [`hdr_off`]. Read at the start.
+    pub hdr_off: bool,
     /// The panel: metres in front of the head, its width in metres, metres up (negative: down)
     /// from the eyes' height.
     pub ui_distance: f32,
@@ -228,6 +243,7 @@ impl Config {
         fov_v_deg: 0.0,
         square_view: true,
         square_margin: 1.2,
+        lens_view: false,
         square_turn_ms: 80.0,
         fov_margin: 1.10,
         image_scale: 1.0,
@@ -283,10 +299,15 @@ impl Config {
         stereo_alternate: false,
         stereo_alternate_pure: false,
         dlss_per_eye: false,
+        dlss_center: 0.0,
+        dlss_center_edges: 1.0,
+        dlss_center_show: false,
+        dlss_timing: false,
         own_other_eye: false,
         ui_panel: true,
         ui_capture: true,
         start_fixes: true,
+        hdr_off: true,
         ui_distance: 1.5,
         ui_width: 1.4,
         ui_height: -0.05,
@@ -353,6 +374,14 @@ fn parse_f32(v: &str, min: f32, max: f32) -> Option<f32> {
         .ok()
         .filter(|x| x.is_finite())
         .map(|x| x.clamp(min, max))
+}
+
+/// `dlss_center`: 0 (or "off") for the whole view, else a part of it (a larger one takes as long as all of it).
+fn parse_center(v: &str) -> Option<f32> {
+    if parse_bool(v) == Some(false) {
+        return Some(0.0);
+    }
+    parse_f32(v, 0.0, 0.7).map(|x| if x > 0.0 { x.max(0.3) } else { 0.0 })
 }
 
 pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
@@ -557,8 +586,15 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stereo_alternate_pure" | "ojos_alternos_puros" => {
                 parse_bool(v).map(|x| c.stereo_alternate_pure = x).is_some()
             }
+            "lens_view" => parse_bool(v).map(|x| c.lens_view = x).is_some(),
             "own_other_eye" => parse_bool(v).map(|x| c.own_other_eye = x).is_some(),
             "dlss_per_eye" | "dlss_por_ojo" => parse_bool(v).map(|x| c.dlss_per_eye = x).is_some(),
+            "dlss_center" | "dlss_centro" => parse_center(v).map(|x| c.dlss_center = x).is_some(),
+            "dlss_center_edges" => parse_f32(v, 0.5, 1.0)
+                .map(|x| c.dlss_center_edges = x)
+                .is_some(),
+            "dlss_center_show" => parse_bool(v).map(|x| c.dlss_center_show = x).is_some(),
+            "dlss_timing" => parse_bool(v).map(|x| c.dlss_timing = x).is_some(),
             "stereo_fill" => parse_f32(v, 0.0, 1.0).map(|x| c.stereo_fill = x).is_some(),
             "stereo_fill_margin" => parse_f32(v, 0.0, 16.0)
                 .map(|x| c.stereo_fill_margin = x)
@@ -569,6 +605,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "ui_panel" | "panel_hud" => parse_bool(v).map(|x| c.ui_panel = x).is_some(),
             "ui_capture" | "hud_propio" => parse_bool(v).map(|x| c.ui_capture = x).is_some(),
             "start_fixes" => parse_bool(v).map(|x| c.start_fixes = x).is_some(),
+            "hdr_off" => parse_bool(v).map(|x| c.hdr_off = x).is_some(),
             "ui_distance" => parse_f32(v, 0.4, 5.0).map(|x| c.ui_distance = x).is_some(),
             "ui_width" => parse_f32(v, 0.2, 6.0).map(|x| c.ui_width = x).is_some(),
             "ui_wrist" => parse_bool(v).map(|x| c.ui_wrist = x).is_some(),
@@ -709,11 +746,35 @@ pub(crate) fn load(first: bool) {
         c.square_margin,
         c.square_turn_ms
     );
+    crate::log!("settings (0.5.107): lens_view={}", c.lens_view);
     crate::log!("settings (0.5.60): dlss_per_eye={}", c.dlss_per_eye);
+    crate::log!(
+        "settings (0.5.112): dlss_center={} dlss_center_edges={} dlss_center_show={} dlss_timing={}",
+        c.dlss_center,
+        c.dlss_center_edges,
+        c.dlss_center_show,
+        c.dlss_timing
+    );
     crate::log!("settings (0.5.62): own_other_eye={}", c.own_other_eye);
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
     crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
+    crate::log!("settings (0.5.113): hdr_off={}", c.hdr_off);
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
+}
+
+/// (0.5.113) From `DllMain`, before the runtime reads its settings (the mods are loaded first).
+///
+/// With HDR on in the runtime's settings the game's picture is HDR10 (format 24, PQ), which the
+/// headset shows as it comes: grey and dull. The game then also puts its HUD on with other shaders,
+/// which `titleui` does not know: the HUD stayed in the picture of each eye and flickered. The
+/// runtime's environment variables win over its settings file, which stays as the player has it.
+pub(crate) fn hdr_off() {
+    let c = get();
+    if c.enabled && c.hdr_off {
+        // `SetEnvironmentVariableW`: allowed under the loader lock.
+        std::env::set_var("LARP_HDR", "0");
+        crate::log!("HDR off for this run (LARP_HDR=0): the headset has no HDR (hdr_off)");
+    }
 }
 
 #[cfg(test)]
@@ -738,8 +799,23 @@ mod tests {
         let (c, _, bad) = parse("puredark = si\npuredark_baseline = 0,064\n");
         assert!(c.puredark && (c.puredark_baseline - 0.064).abs() < 1e-6 && bad.is_empty());
         assert!(parse("own_other_eye = true\n").0.own_other_eye && !parse("").0.own_other_eye);
+        assert!(parse("lens_view = true\n").0.lens_view && !parse("").0.lens_view);
         assert!(parse("dlss_per_eye = true\n").0.dlss_per_eye && !parse("").0.dlss_per_eye);
+        let center = |v: &str| parse(&format!("dlss_center = {v}\n")).0.dlss_center;
+        assert_eq!(
+            [
+                center("0.5"),
+                center("0"),
+                center("off"),
+                center("0,1"),
+                center("3")
+            ],
+            [0.5, 0.0, 0.0, 0.3, 0.7]
+        );
+        let c = parse("").0;
+        assert!(c.dlss_center == 0.0 && !c.dlss_timing && !c.dlss_center_show);
         assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);
+        assert!(!parse("hdr_off = false\n").0.hdr_off && parse("").0.hdr_off);
         assert_eq!(parse("").0.move_dir, MoveDir::Hand);
         assert_eq!(
             parse("direccion_paso = \"cabeza\"").0.move_dir,

@@ -37,6 +37,12 @@ square_margin = 1.2
 # 0.9.191 or later. (0 to 200)
 square_turn_ms = 80
 
+# (Test) The game draws for each eye only what that eye sees: an eye sees further out than towards the
+# nose, and further down than up. About a quarter more detail across with the same pixels, and nothing
+# cut. The outer edge of each eye is then new in every second picture only. It needs square_view,
+# stereo_alternate, stereo_alternate_pure, own_other_eye, fov_v_deg = 0 and vivr 0.9.203 or later.
+lens_view = false
+
 # true if the game's field of view number turns out to be the horizontal one.
 fov_horizontal = false
 
@@ -108,6 +114,18 @@ stereo_alternate_pure = false
 # With alternate eyes: a DLSS for each eye, so hair and the edges of near things do not smear.
 # Takes more of the card's memory. Only with DLSS as the upscaler.
 dlss_per_eye = false
+# DLSS at full quality only on a box in the middle of the view, this wide and high (0.3 to 0.7; 0 = on all
+# of it). The edges are upscaled from a quarter of the game's pixels: less work for the card, less fine
+# detail there. Works with Ray Reconstruction and with dlss_per_eye, square_view, lens_view and own_other_eye.
+# Only with DLSS, and only while the picture is around your head. Being tested.
+dlss_center = 0
+# With it: how large the edges are made, in parts of the size the game draws at (0.5 to 1). Lower is less work.
+dlss_center_edges = 1.0
+# With it: paints the edges red, to see where the box is.
+dlss_center_show = false
+# Writes in vivr_host.log (with stats = true) how long the upscaling takes on the card, with dlss_center or
+# without, to compare them.
+dlss_timing = false
 # With both: the other eye of every frame is made by this mod from the game's own depth and motion,
 # for smoother movement and whole edges round the gun, the hands and the cars. Goes before puredark,
 # except while the game's markers or weapon wheel blur the picture, and needs no other file.
@@ -186,6 +204,9 @@ move_dir = "head"
 # first second, only with an output other than 3840x2160, and one about five seconds after opening.
 # false = leaves the game and the runtime alone (read at the start only).
 start_fixes = true
+# (0.5.113) The game draws without HDR, whatever VODKA's settings say (they are not changed). With HDR
+# the headset shows dull colours and the HUD flickers. (Read at the start only.)
+hdr_off = true
 
 # --- HUD panel ---------------------------------------------------------------------------
 # The host takes the game's HUD and menus out of the picture itself and shows them on a sharp

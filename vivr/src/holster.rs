@@ -244,6 +244,12 @@ pub fn class_of_group(group: &str) -> Class {
     }
 }
 
+/// The name of a weapon's group, from the game's own data (home thread); `None`: not loaded yet.
+pub fn group_name(hash: u32) -> Option<&'static str> {
+    // SAFETY: a lookup the game itself does, its function checked first; only read.
+    unsafe { game::group_of(hash) }.map(|(_, _, name)| name)
+}
+
 /// The holsters of each class, in the order they fill.
 fn places_for(c: Class) -> &'static [Place] {
     match c {
@@ -1024,7 +1030,7 @@ mod game {
     /// A weapon's group name straight from its WeaponInfo (`*(info+0x10)+0x2C`, as the engine
     /// reads it at 0x2563994); `None` when its info is not loaded, `Some("")` for a group VIper
     /// has no name for. The group hash comes along for the log.
-    unsafe fn group_of(hash: u32) -> Option<(u32, u32, &'static str)> {
+    pub unsafe fn group_of(hash: u32) -> Option<(u32, u32, &'static str)> {
         type FindFn = extern "C" fn(u32) -> usize;
         let find = site(g::WEAPON_INFO_FIND)?;
         let info = core::mem::transmute::<usize, FindFn>(find)(hash);
