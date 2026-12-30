@@ -252,6 +252,12 @@ pub fn shown(hash: u32, now_us: u64) -> Option<f32> {
         .then(|| f32::from_bits(DEG.load(Ordering::Relaxed)))
 }
 
+/// Whether `hash` is open, or was a moment ago with the hands not told since: it is not to fire.
+pub fn open_lately(hash: u32, now_us: u64) -> bool {
+    let at = OPEN_US.load(Ordering::Acquire);
+    at != 0 && now_us.saturating_sub(at) < STALE_US && hinge(hash).is_some()
+}
+
 /// Once each: the gun was opened, was shut (home thread, for the sounds).
 pub fn take_did() -> [bool; 2] {
     [0, 1].map(|i| DID[i].swap(false, Ordering::Relaxed))
@@ -260,10 +266,11 @@ pub fn take_did() -> [bool; 2] {
 /// For the log.
 pub fn note() -> alloc::string::String {
     alloc::format!(
-        " | barrels opened by hand ({}): opened {} times, shut {}",
+        " | barrels opened by hand ({}): opened {} times, shut {}, the gun's line lifted back {} times",
         if on() { "on" } else { "off" },
         TIMES[0].load(Ordering::Relaxed),
-        TIMES[1].load(Ordering::Relaxed)
+        TIMES[1].load(Ordering::Relaxed),
+        crate::pose::R_LIFTED.load(Ordering::Relaxed)
     )
 }
 

@@ -1055,6 +1055,8 @@ static RECORD_MODE: AtomicU32 = AtomicU32::new(RECORD_FAKE);
 /// Records written by the player's hands, and those made as the game wants them.
 static R_NEAR: AtomicU32 = AtomicU32::new(0);
 static R_FAKED: AtomicU32 = AtomicU32::new(0);
+/// (0.9.206) Records of a gun whose barrels hung open, lifted back.
+pub static R_LIFTED: AtomicU32 = AtomicU32::new(0);
 /// Shots given the gun's real line (kept before the record was changed).
 static V_REAL: AtomicU32 = AtomicU32::new(0);
 static R_STATS: Seq<RecStats> = Seq::new(RecStats::NONE);
@@ -3097,6 +3099,21 @@ unsafe extern "system" fn record_detour(weapon: usize) -> usize {
     out
 }
 
+/// The line of a gun whose barrels hang open (turn, place in the world), lifted back to where it
+/// is with them shut. `None`: they are shut.
+unsafe fn record_untipped(entity: usize, q: [f32; 4], p: Vec3) -> Option<([f32; 4], Vec3)> {
+    let (er, ep) = ped_axes(entity)?;
+    let d = rotate(q, Vec3::new(1.0, 0.0, 0.0));
+    let fwd = Vec3::new(d.dot(er[0]), d.dot(er[1]), d.dot(er[2]));
+    let (lift, hinge) = crate::magazine::untip(entity, fwd)?;
+    let gun = quat_of(&er);
+    let q2 = qmul(gun, qmul(lift, qmul(conj(gun), q)));
+    let n = libm::sqrtf(q2.iter().map(|v| v * v).sum::<f32>());
+    let p2 = to_world(&er, ep, hinge + rotate(lift, to_body(&er, ep, p) - hinge));
+    R_LIFTED.fetch_add(1, Ordering::Relaxed);
+    (n > 0.5 && p2.is_finite()).then(|| (q2.map(|v| v / n), p2))
+}
+
 /// A weapon's record just written: if it is by the player's hands (posed here not long ago), it
 /// is the player's gun's. Where it starts and points goes to the counts and is kept as the
 /// gun's real line; with [`RECORD_FAKE`] and the gun on the hand posed here, the record is made
@@ -3120,6 +3137,9 @@ unsafe fn record_seen(weapon: usize, mode: u32) {
     if !p.is_finite() || !(0.98..1.02).contains(&q.iter().map(|v| v * v).sum::<f32>()) {
         return;
     }
+    // (0.9.206) From here on as if its barrels did not hang open (barrels.rs): with their line off
+    // the hand the gun was not seen in it any more, was drawn shut again and could fire.
+    let (q, p) = record_untipped(rd::<usize>(weapon + REC_ENTITY), q, p).unwrap_or((q, p));
     let Some((rows, place)) = ped_axes(PLAYER.load(Ordering::Relaxed)) else {
         return;
     };

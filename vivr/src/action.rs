@@ -420,8 +420,9 @@ pub fn shown(hash: u32, now_us: u64) -> Option<f32> {
 /// VRG1 flags.
 pub fn flags(now_us: u64) -> u32 {
     let gun = GUN.load(Ordering::Acquire);
-    let open = || crate::barrels::shown(gun, now_us).is_some();
-    if live(now_us) && (wants(gun).is_some() || open()) && crate::reload::weapon() == gun {
+    // (0.9.206) Barrels that hang open: also while the hands are not told for a moment.
+    let open = ON_FOOT.load(Ordering::Relaxed) && crate::barrels::open_lately(gun, now_us);
+    if (open || live(now_us) && wants(gun).is_some()) && crate::reload::weapon() == gun {
         GAME_NO_FIRE
     } else {
         0

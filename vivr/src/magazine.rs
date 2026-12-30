@@ -598,6 +598,29 @@ fn tip(b: Bone, turn: Q, hinge: Vec3) -> Bone {
     )
 }
 
+/// (0.9.206) The gun whose barrels are drawn tipped (its entity; 0: none) and its hinge (f32
+/// bits), in the gun's axes.
+static TIPPED_ON: AtomicUsize = AtomicUsize::new(0);
+static TIPPED_AT: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+/// The game keeps a gun's line from its muzzle, which hangs down with barrels that tip: the turn
+/// that lifts it and the hinge that turn is about, in the gun's axes. `fwd`: where that line
+/// points in the same axes. `None`: this gun's barrels are not drawn tipped, or not in this line.
+pub fn untip(entity: usize, fwd: Vec3) -> Option<(Q, Vec3)> {
+    if entity == 0 || TIPPED_ON.load(Ordering::Acquire) != entity {
+        return None;
+    }
+    let [x, y, z] = [0, 1, 2].map(|i| f32::from_bits(TIPPED_AT[i].load(Ordering::Relaxed)));
+    Some((lift(fwd)?, Vec3::new(x, y, z)))
+}
+
+/// The turn about the gun's y that brings a line hanging down in its plane back along its x.
+/// Read off the line itself: it may be a frame older than the barrels.
+fn lift(fwd: Vec3) -> Option<Q> {
+    let deg = libm::atan2f(-fwd.z, fwd.x).to_degrees();
+    (deg > 1.0 && deg < crate::barrels::MOST_DEG + 6.0).then(|| conj(tipped(deg)))
+}
+
 /// Where a gun's own origin is from the ped's weapon bone, by where its grip is on it.
 fn on_bone(grip: Vec3) -> Vec3 {
     let v = Vec3::new(-0.0235 - grip.x, 0.0, -0.0285 - grip.z);
@@ -1207,6 +1230,18 @@ pub fn posed(now: u64, left: Option<Left>, gun: Option<(Q, Vec3)>) {
             (None, Some((i, _, at))) if now.saturating_sub(at) < HOME_US => Some((i, 0.0, at)),
             _ => None,
         };
+        // Told to the game's record of the gun's line (pose.rs), whose muzzle is on them.
+        match s.tip.filter(|v| v.1 > 0.0).and_then(|v| s.guns.get(v.0)) {
+            Some(g) => {
+                for (to, v) in TIPPED_AT.iter().zip([g.hinge.x, g.hinge.y, g.hinge.z]) {
+                    to.store(v.to_bits(), Ordering::Relaxed);
+                }
+                TIPPED_ON.store(g.entity, Ordering::Release);
+            }
+            // (Shut just now: a line from the frame before may still hang.)
+            None if s.tip.is_none() => TIPPED_ON.store(0, Ordering::Release),
+            None => {}
+        }
         let entity = s
             .shown_gun()
             .and_then(|i| s.guns.get(i))
@@ -1651,6 +1686,25 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) {
         assert!((a - b).length() < 1.0e-3, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_line_from_a_muzzle_that_hangs_is_lifted_back() {
+        let hinge = Vec3::new(0.16, 0.0, 0.015);
+        let (muzzle, x) = (Vec3::new(0.70, 0.0, 0.05), Vec3::new(1.0, 0.0, 0.0));
+        for deg in [5.0, 20.0, 32.0] {
+            let q = tipped(deg);
+            let (at, fwd) = (hinge + rotate(q, muzzle - hinge), rotate(q, x));
+            assert!(fwd.z < 0.0);
+            let back = lift(fwd).unwrap();
+            near(hinge + rotate(back, at - hinge), muzzle);
+            near(rotate(back, fwd), x);
+        }
+        // Along the gun already, or no way barrels hang: left as it is.
+        assert!(lift(x).is_none());
+        assert!(lift(Vec3::new(0.7, 0.0, 0.7)).is_none());
+        assert!(lift(Vec3::new(0.0, 0.0, -1.0)).is_none());
+        assert!(untip(0, x).is_none());
     }
 
     #[test]
