@@ -5738,14 +5738,82 @@ unsafe fn clothes_bind(
             }
         }
     }
-    // What is below those bones of the body.
     let data: usize = rd(skel + nm::SKEL_DATA_ARRAY);
     let parents: usize = if plausible(data) {
         rd(data + nm::SKEL_DATA_PARENTS)
     } else {
         0
     };
-    if plausible(parents) && readable(parents, 2 * first.max(1)) {
+    let parents_told = plausible(parents) && readable(parents, 2 * first.max(1));
+    // (0.9.208) A watch hangs from a loose bone of the body that the game puts by its own wrist;
+    // in the rest pose it is elsewhere, so nothing above finds it, and with a rifle in the hands
+    // the watch stayed in the air by the game's arm. It goes with the forearm or the hand that
+    // it is beside in the pose.
+    if parents_told {
+        let up: Vec<i32> = (0..first)
+            .map(|b| i32::from(rd::<i16>(parents + 2 * b)))
+            .collect();
+        let now = |i: usize| rd_x(buf + (n + 1 + i) * nm::TRANSFORM_V_SIZE).t;
+        for sub in subs.iter().take(usize::from(n_subs).min(MAX_SUBS)) {
+            let (start, count) = (usize::from(sub[0]), usize::from(sub[1]));
+            if start < first
+                || start + count > n
+                || !goes[start - first..start + count - first]
+                    .iter()
+                    .any(|c| *c != 0 && c & 0x80 == 0 && (c - 1) % 3 != 0)
+            {
+                continue;
+            }
+            for i in start..start + count {
+                if goes[i - first] != 0 {
+                    continue;
+                }
+                let (found, k) = parents_of(i);
+                let Some(top) = found[..k.min(found.len())]
+                    .iter()
+                    .filter(|b| usize::from(**b) < first && code_of(**b) == 0)
+                    .find_map(|b| loose_top(&up, usize::from(*b)))
+                else {
+                    continue;
+                };
+                let by_pose = (start..start + count)
+                    .filter(|j| {
+                        let c = goes[*j - first];
+                        c != 0 && c & 0x80 == 0 && (c - 1) % 3 != 0
+                    })
+                    .map(|j| ((now(j) - now(i)).length(), goes[j - first]))
+                    .filter(|(d, _)| *d <= SIBLING_M)
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, c)| c);
+                // Learnt again with this module's arms in the pose, the game's wrist is not
+                // where the watch's other bones are: as it was found before.
+                let key = (first as u32) << 16 | top as u32;
+                let code = match by_pose {
+                    Some(c) => {
+                        LOOSE[0].store(key, Ordering::Relaxed);
+                        LOOSE[1].store(u32::from(c), Ordering::Relaxed);
+                        c
+                    }
+                    None if LOOSE[0].load(Ordering::Relaxed) == key => {
+                        LOOSE[1].load(Ordering::Relaxed) as u8
+                    }
+                    None => continue,
+                };
+                if code == 0 {
+                    continue;
+                }
+                goes[i - first] = code | 0x80;
+                if !outer[..n_outer].iter().any(|(o, _)| usize::from(*o) == top)
+                    && n_outer < MAX_OUTER
+                {
+                    outer[n_outer] = (top as u16, code);
+                    n_outer += 1;
+                }
+            }
+        }
+    }
+    // What is below those bones of the body.
+    if parents_told {
         let tops = n_outer;
         for b in 0..first as u16 {
             let mut i = i32::from(rd::<i16>(parents + 2 * usize::from(b)));
@@ -5810,6 +5878,31 @@ unsafe fn clothes_bind(
         note.push_str("; (a list is full: some were left out)");
     }
     note
+}
+
+/// The loose bone a watch was last found on (the body's bones << 16 | the bone; 0: none yet) and
+/// how it turns ([`clothes_bind`]'s code).
+static LOOSE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+
+/// The most bones of a loose bone and what hangs from it.
+const MAX_BELOW_LOOSE: usize = 8;
+
+/// The bone under the root that `bone` is or hangs from, if only a few hang from it (a loose bone
+/// that the game puts somewhere, not the hips). `up`: each bone's parent (less than 0: none).
+fn loose_top(up: &[i32], bone: usize) -> Option<usize> {
+    let top_of = |b: usize| {
+        let mut b = b;
+        for _ in 0..64 {
+            let p = usize::try_from(*up.get(b)?).ok()?;
+            if up.get(p).is_some_and(|q| *q < 0) {
+                return Some(b);
+            }
+            b = p;
+        }
+        None
+    };
+    let top = top_of(bone)?;
+    ((0..up.len()).filter(|b| top_of(*b) == Some(top)).count() <= MAX_BELOW_LOOSE).then_some(top)
 }
 
 /// How far `p` is from the stretch from `a` to `b`, and how far along it the nearest point is
@@ -9274,6 +9367,19 @@ mod tests {
         let e1 = s + rotate(b.upper, e - s);
         let w1 = s + rotate(b.upper, w - s);
         (e1, b.elbow + rotate(b.fore, w1 - b.elbow))
+    }
+
+    #[test]
+    fn a_loose_bone_is_told_from_the_hips() {
+        // 0 the root; 1 the hips with a long chain; 12 loose, 13 and 14 below it.
+        let mut up = alloc::vec![-1, 0];
+        up.extend(1..11);
+        up.extend([0, 12, 13]);
+        assert_eq!(up.len(), 15);
+        assert_eq!([12, 13, 14].map(|b| loose_top(&up, b)), [Some(12); 3]);
+        assert_eq!([0, 1, 5, 11, 99].map(|b| loose_top(&up, b)), [None; 5]);
+        // Parents that never end.
+        assert_eq!(loose_top(&[-1, 2, 1], 1), None);
     }
 
     #[test]
