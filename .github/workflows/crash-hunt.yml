@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [all, all2, all3, all4, d3d, d3d2, d3d3, d3d4]
+        what: [serial1, serial2, serial3, serial4, serial5, d3d3, d3d4, only-marks]
     env:
       CARGO_PROFILE_RELEASE_DEBUG: "1"
       CARGO_PROFILE_RELEASE_STRIP: none
@@ -35,23 +35,23 @@ jobs:
           "cdb: $(Test-Path $cdb)"
           # Only what no one handles stops it. Half of the machines start each run without Direct3D's
           # shader cache, as a fresh machine does.
-          Set-Content cmds.txt 'sxd -c2 ".echo CAUGHT; .lastevent; r; .sympath srv*C:\sym*https://msdl.microsoft.com/download/symbols; .reload; kp 40; .echo ALL THREADS; ~*k 30; .echo MODULES; lm; q" av; g'
-          Remove-Item Env:_NT_SYMBOL_PATH -ErrorAction Ignore
+          Set-Content cmds.txt 'sxd -c2 ".echo CAUGHT; .lastevent; r; kp 40; .echo ALL THREADS; ~*k 30; .echo MODULES; lm; q" av; g'
           $what = "${{ matrix.what }}"
-          [string[]]$more = @("--test-threads=4")
-          if ($what -like "d3d*") {
+          [string[]]$more = @("--test-threads=$(if ($what -like 'serial*') { 1 } else { 4 })")
+          if ($what -eq "only-marks") { $more += "the_markers_are_drawn_in_parts" }
+          if ($what -like "d3d*" -or $what -like "serial*") {
             $more += "the_two_pictures_come_together_as_one", "the_joined_motion_leads_to_this_eyes_last_picture", "the_made_eye_sees_what_it_should", "the_markers_are_drawn_in_parts"
           }
           $cold = $what -notmatch "[34]$"
           $n = 0; $found = 0
           $end = (Get-Date).AddMinutes(20)
-          while ((Get-Date) -lt $end -and $found -lt 2) {
+          while ((Get-Date) -lt $end -and $found -lt 6) {
             $n++
             if ($cold) { Remove-Item -Recurse -Force "$env:LOCALAPPDATA\D3DSCache" -ErrorAction Ignore }
             Remove-Item d.txt -ErrorAction Ignore
             $p = Start-Process $cdb -ArgumentList (@("-G", "-cf", "cmds.txt", $exe) + $more) -PassThru -NoNewWindow -RedirectStandardOutput "d.txt" -RedirectStandardError "e.txt"
             $null = $p.Handle
-            $null = $p.WaitForExit(3500)
+            $null = $p.WaitForExit($(if ($what -like 'serial*') { 9000 } else { 3500 }))
             if (Select-String -Path d.txt -Pattern "^CAUGHT" -Quiet) {
               $found++; $null = $p.WaitForExit(180000)
               "=== caught in run $n"; Get-Content d.txt | Select-Object -Last 400
