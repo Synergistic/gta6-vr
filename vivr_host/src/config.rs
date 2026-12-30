@@ -41,7 +41,7 @@ pub(crate) struct Config {
     pub square_margin: f32,
     /// (0.5.107) With `square_view` and pure alternate eyes made by `own_other_eye`: the game draws for
     /// each eye only what that eye sees (an eye sees further out than towards the nose, and
-    /// further down than up). Needs vivr 0.9.203.
+    /// further down than up). Needs vivr 0.9.212.
     pub lens_view: bool,
     /// (0.5.52) In a turn of the head to a side, wider still: by what the head turns in this long
     /// (ms, about what a picture takes to the eyes). 0: never.

@@ -611,8 +611,8 @@ fn hiding_left(code: &[u8]) -> Option<[bool; 2]> {
     Some(left)
 }
 
-/// Takes the copy's two additions out. Without a shift both add 0, so the game is as it was, and it
-/// can stay in after an unload.
+/// Takes the copy's two additions out. They add 0 for a view without a shift, and the game was not seen
+/// to put one on any view itself, so it is as it was then, and this can stay in after an unload.
 ///
 /// # Safety
 /// As [`install_tangents`].
@@ -622,7 +622,7 @@ unsafe fn install_hiding(base: usize) -> Result<&'static str, String> {
     let left = hiding_left(&got).ok_or("other code there")?;
     for ((rva, code), left) in HIDING.iter().zip(left) {
         if left {
-            patch_line(base + rva, code, &NOTHING)?;
+            patch_line(base + rva, code, &NOTHING).map_err(|e| format!("at {rva:#x}: {e}"))?;
         }
     }
     Ok(if left == [false; 2] { "found" } else { "in" })
