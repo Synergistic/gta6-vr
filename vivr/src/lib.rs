@@ -745,6 +745,13 @@ impl HandsLink {
     /// Both sticks are pressed now, on the controllers or (a host that tells it, VRH1 flags bit
     /// 28) on a real pad: the game's own slow motion in a vehicle (slowmo.rs). As the block has
     /// it, fresh or not: a press that stays there only keeps the view in VR.
+    /// A real pad's LB is held (a host that tells it, VRH1 flags bit 29; 0 from an older one):
+    /// the game's weapon wheel, which slows the game's clock too (slowmo.rs). [`Hands::wheel`]
+    /// is the controllers' only.
+    fn pad_wheel(&self) -> bool {
+        self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & (1 << 29) != 0
+    }
+
     fn sticks_both(&self) -> bool {
         if self.base == 0 || self.rd32(0) != HANDS_MAGIC {
             return false;
@@ -3202,6 +3209,11 @@ impl Frame {
 
     /// Takes the camera away from the per-call update: once this returns, no hook call touches it.
     fn unpublish(&mut self) {
+        // (Getting in: the view's own way to the seat ends with the view. The game's menu keeps
+        // it over this, the timer.)
+        self.entry = None;
+        self.entry_eye = None;
+        self.car_follow_eye = None;
         self.seat_eye = None;
         self.seat_paused = 0;
         self.target = None;
@@ -4884,6 +4896,8 @@ impl Frame {
         // each new attachment smears one picture.
         let rare = !place && cfg.head_move != HeadMove::Attach;
         if viper_rt::engine::local_ped() != t.ped {
+            // (Nothing of the last call's is left on the picture.)
+            self.car_follow_eye = None;
             return;
         }
         if self.third {
@@ -5422,7 +5436,10 @@ impl Frame {
             && self.ride != ride::Ride::Bike
             && self.car.is_inside()
             && viper_rt::engine::plausible(veh)
-            && viper_rt::engine::plausible(t.ped);
+            && viper_rt::engine::plausible(t.ped)
+            // One left without its steps (another vehicle, calls that stopped for a while) is
+            // not gone on with.
+            && self.entry.is_none_or(|e| e.goes_on(veh, now_us));
         if !may {
             if self.entry.take().is_some() {
                 // Cut short (out again, the view from behind): the eye point is taken anew.
@@ -5462,11 +5479,20 @@ impl Frame {
                 return false;
             }
             self.entry_for = self.car.ins();
-            let from = self
-                .applied_off
-                .or(head.map(|h| lead::eye_point(h, eye_forward, eye_up)))
-                .unwrap_or(t.base);
-            self.entry = Some(car::Entry::begin(to_veh(from), learnt.is_some(), now_us));
+            // (`car_follow_eye` is still the last call's here: the head followed for a seat
+            // pending while on foot has the picture there already.)
+            let from = car::entry_from(
+                self.car_follow_eye.filter(|_| self.car_following),
+                self.applied_off,
+                head.map(|h| lead::eye_point(h, eye_forward, eye_up)),
+                t.base,
+            );
+            self.entry = Some(car::Entry::begin(
+                to_veh(from),
+                learnt.is_some(),
+                now_us,
+                veh,
+            ));
             self.entry_us = now_us;
         }
         let dt = (now_us.saturating_sub(self.entry_us) as f32 / 1_000_000.0).min(MAX_DT);
@@ -5784,6 +5810,9 @@ impl Frame {
     /// a picture). The view itself is taken out on the viewport ([`Self::third_tick`]).
     fn third_camera(&mut self, cam: Camera, t: Target, now_us: u64) {
         // Nothing follows the head bone meanwhile: all of it is taken anew back in first person.
+        // (Nor does a getting in go on: back in first person the view is where the head is.)
+        self.entry = None;
+        self.entry_eye = None;
         self.eye.forget();
         self.duck.forget();
         self.eye_head = None;
@@ -9301,13 +9330,16 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
                 veh.and_then(|v| v.velocity().ok()).map(|v| [v.x, v.y, v.z]),
             )
         });
-        let sticks = FRAME.with(|f| f.hands.sticks_both()).unwrap_or(false);
+        // (A real pad's weapon wheel slows the clock as the sticks do: the player's own too.)
+        let (sticks, pad_wheel) = FRAME
+            .with(|f| (f.hands.sticks_both(), f.hands.pad_wheel()))
+            .unwrap_or((false, false));
         let show = shared.borrow().config.crash_show;
         let (news, crash, kind, (ask, say)) = {
             let mut st = shared.borrow_mut();
             st.evidence
-                .sample(now_us, velocity.filter(|_| seated), sticks);
-            let counts = seated && !menu && !held && (!st.wheel || st.cine);
+                .sample(now_us, velocity.filter(|_| seated), sticks || pad_wheel);
+            let counts = seated && !menu && !held && !pad_wheel && (!st.wheel || st.cine);
             let news = st.clock.step(now_us, game_timer(), counts);
             // Judged once, when the clock goes slow, and kept until it runs as usual again.
             match news {
@@ -9322,7 +9354,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             }
             let kind = st.slow_kind;
             let crash = kind.is_some_and(|k| k.is_crash());
-            let ask = st.cancel.step(now_us, crash, counts && !show);
+            let ask = st.cancel.step(now_us, crash, counts && !show, sticks);
             (news, crash, kind, ask)
         };
         match (news, kind) {
@@ -9344,7 +9376,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             ) => viper::log!(
                 "vr slowmo: in a vehicle the game's clock runs at {rate:.2} of the real one (usually {usual:.2}): judged the player's own slow motion ({}; the vehicle at {speed:.1} m/s): the VR view stays and the game's speed is left alone until the clock runs as usual again",
                 match sticks_ms {
-                    Some(ms) => alloc::format!("both sticks pressed {ms} ms before"),
+                    Some(ms) => alloc::format!("both sticks pressed, or a real pad's LB held, {ms} ms before"),
                     None => String::from(
                         "no sudden change of the vehicle's velocity in the 2 s before, sticks not seen pressed"
                     ),
@@ -9423,7 +9455,11 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             let sat = f.ride_veh != 0 && !f.car_following && f.entry.is_none();
             let getting_in = f.ride_veh != 0 && (f.car_following || f.entry.is_some());
             let seat = f.eye.kept().filter(|_| sat).map(|e| (f.ride_veh, e));
+            // (Getting in goes on after the menu, from where the view was: its clock stands
+            // still meanwhile, below.)
+            let entry = f.entry.take();
             f.unpublish();
+            f.entry = entry;
             f.seat_eye = seat;
             if getting_in {
                 f.seat_paused = viper_rt::sys::now_us();
@@ -9467,8 +9503,12 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             f.steady_resume = true;
             let at = core::mem::take(&mut f.seat_paused);
             if at != 0 {
-                f.car
-                    .stood_still(viper_rt::sys::now_us().saturating_sub(at));
+                let us = viper_rt::sys::now_us().saturating_sub(at);
+                f.car.stood_still(us);
+                if let Some(e) = f.entry.as_mut() {
+                    e.paused(us);
+                    f.entry_us += us;
+                }
             }
         });
         viper::log!("vr: the menu or the weapon wheel is closed: the VR view goes on");

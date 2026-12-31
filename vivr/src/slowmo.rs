@@ -312,6 +312,9 @@ pub struct Cancel {
     last_slow: u64,
     judged: bool,
     useless: bool,
+    /// The player pressed both sticks since: nothing more is asked until the clock runs as
+    /// usual again (their own slow motion, begun in the crash's, is theirs).
+    theirs: bool,
 }
 
 impl Cancel {
@@ -320,14 +323,33 @@ impl Cancel {
         last_slow: 0,
         judged: false,
         useless: false,
+        theirs: false,
     };
 
     /// One run of the timer: the clock is `slow` ([`Clock::slow`]); `counts` as for the clock
     /// (seated, alive, no menu, no weapon wheel) and the setting asks for it. Whether to ask for
     /// normal speed on this run, and what to say. Nothing is asked when nothing was seen.
-    pub fn step(&mut self, now_us: u64, slow: bool, counts: bool) -> (bool, Option<Say>) {
+    /// `sticks`: both sticks are pressed now: from then on nothing is asked (not for the rest of
+    /// the three seconds either), until the clock has run as usual again.
+    pub fn step(
+        &mut self,
+        now_us: u64,
+        slow: bool,
+        counts: bool,
+        sticks: bool,
+    ) -> (bool, Option<Say>) {
         if !counts {
             *self = Cancel::NEW;
+            return (false, None);
+        }
+        if sticks && (self.since != 0 || slow) {
+            *self = Cancel {
+                theirs: true,
+                ..Cancel::NEW
+            };
+        }
+        if self.theirs {
+            self.theirs = slow;
             return (false, None);
         }
         let mut say = None;
@@ -521,39 +543,86 @@ mod tests {
     }
 
     #[test]
+    fn the_sticks_after_a_crash_end_the_asking() {
+        let mut c = Cancel::NEW;
+        let t0 = 5_000_000;
+        assert_eq!(c.step(t0, true, true, false), (true, Some(Say::Asks)));
+        // The clock is back after 0.4 s; normal speed is still asked for (the 3 s).
+        assert_eq!(
+            c.step(t0 + 400_000, false, true, false),
+            (true, Some(Say::Back { ms: 400 }))
+        );
+        assert_eq!(c.step(t0 + 800_000, false, true, false).0, true);
+        // Bullet time 1 s after the crash: nothing is asked from that run on, with the clock
+        // slow again (theirs) and for as long as it is.
+        assert_eq!(c.step(t0 + 1_000_000, false, true, true), (false, None));
+        for i in 1..50 {
+            assert_eq!(
+                c.step(t0 + 1_000_000 + i * 40_000, true, true, i < 5),
+                (false, None)
+            );
+        }
+        // Over: the next crash is asked about as the first was.
+        assert_eq!(c.step(t0 + 4_000_000, false, true, false), (false, None));
+        assert_eq!(
+            c.step(t0 + 9_000_000, true, true, false),
+            (true, Some(Say::Asks))
+        );
+        // Pressed in the crash's own slow motion: the same, and no "asks" for the rest of it.
+        assert_eq!(c.step(t0 + 9_100_000, true, true, true), (false, None));
+        assert_eq!(c.step(t0 + 9_200_000, true, true, false), (false, None));
+        // With nothing going on the sticks do nothing here.
+        let mut c = Cancel::NEW;
+        assert_eq!(c.step(1, false, true, true), (false, None));
+        assert_eq!(c.step(2, true, true, false), (true, Some(Say::Asks)));
+    }
+
+    #[test]
     fn normal_speed_is_asked_for_only_while_it_may_do_something() {
         let mut c = Cancel::NEW;
         // Nothing seen: nothing asked, however long.
         for t in 0..100u64 {
-            assert_eq!(c.step(1_000_000 + t * 40_000, false, true), (false, None));
+            assert_eq!(
+                c.step(1_000_000 + t * 40_000, false, true, false),
+                (false, None)
+            );
         }
         // The clock goes slow: asked from that run on, and said once.
         let t0 = 10_000_000;
-        assert_eq!(c.step(t0, true, true), (true, Some(Say::Asks)));
-        assert_eq!(c.step(t0 + 40_000, true, true), (true, None));
+        assert_eq!(c.step(t0, true, true, false), (true, Some(Say::Asks)));
+        assert_eq!(c.step(t0 + 40_000, true, true, false), (true, None));
         // It works: the clock is as usual 0.6 s later. Said once; asked on for a while (the
         // game may ask for its slow motion every frame), then no more.
         assert_eq!(
-            c.step(t0 + 600_000, false, true),
+            c.step(t0 + 600_000, false, true, false),
             (true, Some(Say::Back { ms: 600 }))
         );
-        assert_eq!(c.step(t0 + 2_000_000, false, true), (true, None));
-        assert_eq!(c.step(t0 + 40_000 + HOLD_US, false, true), (false, None));
-        assert_eq!(c.step(t0 + 9_000_000, false, true), (false, None));
+        assert_eq!(c.step(t0 + 2_000_000, false, true, false), (true, None));
+        assert_eq!(
+            c.step(t0 + 40_000 + HOLD_US, false, true, false),
+            (false, None)
+        );
+        assert_eq!(c.step(t0 + 9_000_000, false, true, false), (false, None));
         // It does not work: still slow a second after asking. Said once, and given up while
         // this one lasts.
         let t1 = 30_000_000;
-        assert_eq!(c.step(t1, true, true), (true, Some(Say::Asks)));
-        assert_eq!(c.step(t1 + 500_000, true, true), (true, None));
-        assert_eq!(c.step(t1 + JUDGE_US, true, true), (false, Some(Say::Still)));
-        assert_eq!(c.step(t1 + 3_000_000, true, true), (false, None));
+        assert_eq!(c.step(t1, true, true, false), (true, Some(Say::Asks)));
+        assert_eq!(c.step(t1 + 500_000, true, true, false), (true, None));
+        assert_eq!(
+            c.step(t1 + JUDGE_US, true, true, false),
+            (false, Some(Say::Still))
+        );
+        assert_eq!(c.step(t1 + 3_000_000, true, true, false), (false, None));
         // Over by itself; the next crash is tried again.
-        assert_eq!(c.step(t1 + 4_000_000, false, true), (false, None));
-        assert_eq!(c.step(t1 + 9_000_000, true, true), (true, Some(Say::Asks)));
+        assert_eq!(c.step(t1 + 4_000_000, false, true, false), (false, None));
+        assert_eq!(
+            c.step(t1 + 9_000_000, true, true, false),
+            (true, Some(Say::Asks))
+        );
         // The weapon wheel, the menu, out of the vehicle: not asked from that run on, and
         // nothing is left over.
-        assert_eq!(c.step(t1 + 9_040_000, true, false), (false, None));
-        assert_eq!(c.step(t1 + 9_080_000, false, true), (false, None));
+        assert_eq!(c.step(t1 + 9_040_000, true, false, false), (false, None));
+        assert_eq!(c.step(t1 + 9_080_000, false, true, false), (false, None));
     }
 
     #[test]

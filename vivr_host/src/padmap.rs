@@ -245,7 +245,9 @@ pub const NAV_RIGHT: u32 = 1 << 25;
 pub const NAV_SELECT: u32 = 1 << 26;
 pub const NAV_BACK: u32 = 1 << 27;
 pub const NAV_BOTH: u32 = 1 << 28;
-pub const NAV_MASK: u32 = 0x7F << 22;
+/// The left bumper is held: the game's weapon wheel, whose slow clock is no crash (vivr's slowmo.rs).
+pub const NAV_LB: u32 = 1 << 29;
+pub const NAV_MASK: u32 = 0xFF << 22;
 /// The left stick counts as a direction in the menu from here (the mod's own `STICK_ON` for the
 /// controllers' stick).
 const NAV_STICK_ON: i32 = 32767 * 6 / 10;
@@ -262,6 +264,7 @@ pub fn menu_nav(real: Pad) -> u32 {
         | bit(has(A), NAV_SELECT)
         | bit(has(B), NAV_BACK)
         | bit(has(LEFT_THUMB) && has(RIGHT_THUMB), NAV_BOTH)
+        | bit(has(LEFT_SHOULDER), NAV_LB)
 }
 
 /// Both sticks pressed on a real pad: held on they open or close the mod's menu, and the game
@@ -1481,7 +1484,9 @@ mod tests {
         assert_eq!(menu_nav(pad(DPAD_DOWN | A, 0, 0)), NAV_DOWN | NAV_SELECT);
         assert_eq!(menu_nav(pad(DPAD_LEFT | B, 0, 0)), NAV_LEFT | NAV_BACK);
         assert_eq!(menu_nav(pad(DPAD_RIGHT, 0, 0)), NAV_RIGHT);
-        assert_eq!(menu_nav(pad(X | Y | START | BACK | LEFT_SHOULDER, 0, 0)), 0);
+        assert_eq!(menu_nav(pad(X | Y | START | BACK, 0, 0)), 0);
+        // The left bumper (the weapon wheel) is told, but moves nothing in the menu.
+        assert_eq!(menu_nav(pad(LEFT_SHOULDER, 0, 0)), NAV_LB);
         // Both sticks pressed, not one.
         assert_eq!(menu_nav(pad(LEFT_THUMB, 0, 0)), 0);
         assert_eq!(menu_nav(pad(LEFT_THUMB | RIGHT_THUMB, 0, 0)), NAV_BOTH);
@@ -1495,7 +1500,11 @@ mod tests {
         };
         assert_eq!(menu_nav(other), 0);
         // Every bit is inside the mask, and the mask is clear of the other VRH1 flags.
-        let all = menu_nav(pad(A | B | LEFT_THUMB | RIGHT_THUMB | 0xF, 0, 0));
+        let all = menu_nav(pad(
+            A | B | LEFT_THUMB | RIGHT_THUMB | LEFT_SHOULDER | 0xF,
+            0,
+            0,
+        ));
         assert_eq!(all & !NAV_MASK, 0);
         assert_eq!(NAV_MASK & 0x003F_FFFF, 0);
     }

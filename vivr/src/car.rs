@@ -164,6 +164,9 @@ pub struct Entry {
     at: Vec3,
     vel: Vec3,
     began: u64,
+    /// The vehicle it is for, and when it was last stepped (us).
+    veh: usize,
+    last: u64,
     /// The usual place is a learnt one.
     learnt: bool,
     /// Let go (us; 0: not yet), and whether it goes to the head since.
@@ -198,6 +201,8 @@ const ENTRY_NEAR_M: f32 = 0.04;
 const ENTRY_THERE_M: f32 = 0.03;
 const ENTRY_SLOW: f32 = 0.02;
 const ENTRY_AFTER_US: u64 = 300_000;
+/// Not stepped for this long (us), it is over ([`Entry::goes_on`]).
+const ENTRY_STALE_US: u64 = 1_000_000;
 /// The head it goes to is smoothed over this (s): a bumpy road does not shake the way there.
 const ENTRY_HEAD_TAU_S: f32 = 0.4;
 /// Faster than this (m/s) is a movement, for the count.
@@ -209,12 +214,14 @@ const ENTRY_MOVING: f32 = 0.03;
 pub const SEAT_USUAL: Vec3 = Vec3::new(0.0, -0.12, 0.58);
 
 impl Entry {
-    /// Getting in begins: the view is at `from`.
-    pub fn begin(from: Vec3, learnt: bool, now_us: u64) -> Entry {
+    /// Getting in to `veh` begins: the view is at `from`.
+    pub fn begin(from: Vec3, learnt: bool, now_us: u64, veh: usize) -> Entry {
         Entry {
             at: from,
             vel: Vec3::new(0.0, 0.0, 0.0),
             began: now_us,
+            veh,
+            last: now_us,
             learnt,
             released: 0,
             to_head: false,
@@ -249,6 +256,7 @@ impl Entry {
             (Some(s), Some(h)) => Some(s + (h - s) * (1.0 - libm::expf(-dt / ENTRY_HEAD_TAU_S))),
             (s, h) => h.or(s),
         };
+        self.last = now_us;
         let since = now_us.saturating_sub(self.began);
         if !engine {
             self.engine_since = 0;
@@ -318,6 +326,25 @@ impl Entry {
         self.at
     }
 
+    /// It still goes on at `now_us` for the vehicle `veh`: the same vehicle, and stepped a
+    /// moment ago. One left without its steps (the view from behind, VR off, a cutscene, another
+    /// vehicle) is not gone on with later: where it had the view is nowhere by then.
+    pub fn goes_on(&self, veh: usize, now_us: u64) -> bool {
+        self.veh == veh && now_us.saturating_sub(self.last) <= ENTRY_STALE_US
+    }
+
+    /// The game stood still (its menu, the crash's shot) for `us`: that time does not count.
+    pub fn paused(&mut self, us: u64) {
+        self.began += us;
+        self.last += us;
+        if self.engine_since != 0 {
+            self.engine_since += us;
+        }
+        if self.released != 0 {
+            self.released += us;
+        }
+    }
+
     /// Where the view is.
     #[cfg(test)]
     pub fn at(&self) -> Vec3 {
@@ -342,6 +369,23 @@ impl Entry {
                 .head
                 .is_some_and(|h| (h - self.at).length() < ENTRY_NEAR_M)
     }
+}
+
+/// Where the view is when getting in begins (the ped's axes): where the picture already is if
+/// the head was being followed (a seat pending while still on foot), else where the camera is
+/// attached, else the head's eye point, else the fixed one.
+pub fn entry_from(
+    followed: Option<Vec3>,
+    attached: Option<Vec3>,
+    head: Option<Vec3>,
+    base: Vec3,
+) -> Vec3 {
+    let ok = |p: &Vec3| p.is_finite();
+    followed
+        .filter(ok)
+        .or(attached.filter(ok))
+        .or(head.filter(ok))
+        .unwrap_or(base)
 }
 
 /// The seats learnt: where the settled head has the eye point (the ped's axes) by vehicle model.
@@ -1602,7 +1646,7 @@ mod tests {
     /// view's speed and how fast it changes on the way.
     fn replay(seat: Vec3, usual: Vec3, learnt: bool, wires: bool, engine_s: f32) -> (Entry, f32) {
         let dt = 0.035f32;
-        let mut e = Entry::begin(head_at(0.0, seat, wires, engine_s), learnt, 1_000_000);
+        let mut e = Entry::begin(head_at(0.0, seat, wires, engine_s), learnt, 1_000_000, 1);
         let mut t = 0.0f32;
         let (mut was, mut vel) = (e.at(), Vec3::new(0.0, 0.0, 0.0));
         let mut still_since = 0.0f32;
@@ -1687,7 +1731,7 @@ mod tests {
     #[test]
     fn an_engine_that_never_starts_lets_go_in_the_end_and_a_bad_head_moves_nothing() {
         let seat = Vec3::new(0.0, -0.1, 0.6);
-        let mut e = Entry::begin(seat + Vec3::new(-0.8, 0.0, 0.2), true, 0);
+        let mut e = Entry::begin(seat + Vec3::new(-0.8, 0.0, 0.2), true, 0, 1);
         let mut now = 0u64;
         while now < ENTRY_MOST_US + 2_000_000 && !e.over(now) {
             now += 35_000;
@@ -1696,7 +1740,7 @@ mod tests {
         assert!(now > ENTRY_MOST_US && now < ENTRY_MOST_US + 1_000_000);
         assert!((e.at() - seat).length() < 0.01 && e.moves == 1 && !e.at_head());
         // A still head with no engine (a parked car): let go sooner, and nothing moves for it.
-        let mut e = Entry::begin(seat + Vec3::new(-0.8, 0.0, 0.2), true, 0);
+        let mut e = Entry::begin(seat + Vec3::new(-0.8, 0.0, 0.2), true, 0, 1);
         let mut at = 0u64;
         while at < ENTRY_MOST_US && !e.over(at) {
             at += 35_000;
@@ -1714,6 +1758,77 @@ mod tests {
             e.step(now + 70_000, f32::NAN, seat, None, true, true),
             at
         ));
+    }
+
+    #[test]
+    fn an_entry_left_without_its_steps_is_not_gone_on_with() {
+        let seat = Vec3::new(0.0, -0.1, 0.6);
+        let begin = || Entry::begin(seat + Vec3::new(-0.8, 0.0, 0.2), true, 1_000_000, 7);
+        let run = |e: &mut Entry, from: u64, calls: u64| {
+            for i in 1..=calls {
+                e.step(from + i * 35_000, 0.035, seat, Some(seat), true, true);
+            }
+            from + calls * 35_000
+        };
+        // The view from behind, VR off or a cutscene: no steps for a while. Over, whenever the
+        // first person comes back, in this vehicle or another.
+        let mut e = begin();
+        let now = run(&mut e, 1_000_000, 20);
+        assert!(e.goes_on(7, now + 35_000) && e.goes_on(7, now + 900_000));
+        assert!(!e.goes_on(7, now + 1_100_000) && !e.goes_on(7, now + 60_000_000));
+        // Another vehicle at the very next call (out of one and into the next): over.
+        assert!(!e.goes_on(8, now + 35_000) && !e.goes_on(0, now + 35_000));
+        // The game's menu for 20 s, 0.7 s in: that time does not count. It goes on, it is not
+        // let go at once (the 15 s are not over, nor the 2.5 s), and it ends as without the menu.
+        let mut e = begin();
+        let now = run(&mut e, 1_000_000, 20);
+        e.paused(20_000_000);
+        let now = now + 20_000_000;
+        assert!(e.goes_on(7, now + 35_000));
+        let now = run(&mut e, now, 10);
+        assert!(!e.over(now + 1_000_000) && e.released == 0, "{e:?}");
+        let mut now = now;
+        while !e.over(now) {
+            now = run(&mut e, now, 1);
+            assert!(now < 30_000_000);
+        }
+        let took = now - 20_000_000 - 1_000_000;
+        assert!((2_500_000..4_500_000).contains(&took), "{took}");
+        assert!(e.moves == 1 && (e.at() - seat).length() < 0.03);
+        // Without the pause told, the same gap is the end of it.
+        let mut e = begin();
+        let now = run(&mut e, 1_000_000, 20);
+        assert!(!e.goes_on(7, now + 20_000_000));
+    }
+
+    #[test]
+    fn getting_in_begins_where_the_picture_is() {
+        let (followed, attached, head, base) = (
+            Vec3::new(0.3, 0.2, 0.5),
+            Vec3::new(0.0, 0.1, 0.7),
+            Vec3::new(0.1, 0.1, 0.6),
+            Vec3::new(0.0, 0.0, 0.66),
+        );
+        // A seat pending while still on foot: the head is followed already, the picture is there.
+        assert!(near(
+            entry_from(Some(followed), Some(attached), Some(head), base),
+            followed
+        ));
+        assert!(near(
+            entry_from(None, Some(attached), Some(head), base),
+            attached
+        ));
+        assert!(near(entry_from(None, None, Some(head), base), head));
+        assert!(near(entry_from(None, None, None, base), base));
+        let nan = Vec3::new(f32::NAN, 0.0, 0.0);
+        assert!(near(
+            entry_from(Some(nan), Some(attached), None, base),
+            attached
+        ));
+        // From there the first call's step is a small one, not a jump.
+        let mut e = Entry::begin(followed, false, 0, 1);
+        let at = e.step(35_000, 0.035, attached, Some(head), false, false);
+        assert!((at - followed).length() < ENTRY_ACCEL * 0.035 * 0.035 + 1e-6);
     }
 
     #[test]
