@@ -705,6 +705,15 @@ static CAMERA: &[Item] = &[
         "Third person in a vehicle: how far above the vehicle's middle the view is."),
     flag("Crash cinematic", "crash_cinematic", M, true,
         "After a hard crash in a vehicle the game shows a slow-motion shot of its own. On: it is shown on the flat screen in front of you, then first person returns. Off: you stay in first person and the mod asks the game for normal speed."),
+    Item {
+        label: "Steady ride",
+        key: "veh_ride",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("Off", 0.0, "off"), ("Low", 1.0, "low"), ("Medium", 2.0, "medium"), ("High", 3.0, "high")]),
+        def: 2.0,
+        desc: "Driving on a bumpy road: the vehicle's fast shaking is kept out of your view (its nodding, rolling and hopping), so the cabin moves a little around you. Hills and kerbs are still followed. Your own head is never smoothed.",
+    },
 ];
 
 fn page_items(n: u8) -> &'static [Item] {
@@ -1561,6 +1570,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "third_side" => c.third_side,
         "veh_lean_hide" => b(c.veh_lean_hide),
         "veh_entry_hide" => b(c.veh_entry_hide),
+        "veh_ride" => f32::from(c.veh_ride),
         "pad_look" => b(c.pad_look),
         "body_with_view" => match c.body_with_view {
             None => 0.0,
@@ -1694,6 +1704,7 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "third_side" => c.third_side = v,
         "veh_lean_hide" => c.veh_lean_hide = on,
         "veh_entry_hide" => c.veh_entry_hide = on,
+        "veh_ride" => c.veh_ride = (v + 0.5).clamp(0.0, 3.0) as u8,
         "pad_look" => c.pad_look = on,
         "body_with_view" => {
             c.body_with_view = if v > 1.5 {
@@ -2693,7 +2704,8 @@ mod tests {
                 "veh_camera",
                 "third_veh_distance",
                 "third_veh_height",
-                "crash_cinematic"
+                "crash_cinematic",
+                "veh_ride"
             ]
         );
         // On foot and in a vehicle: each row writes the words third.rs reads.

@@ -518,6 +518,10 @@ pub static PAGINAS: &[Pagina] = &[
                         (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
                     ("Vista en vehículos", "View in vehicles"),
                     ("Aparte de la de a pie. En tercera persona ves el vehículo desde atrás. Aún atraviesa las paredes.", "Apart from the one on foot. In third person you see the vehicle from behind. It still goes through walls.")),
+                op(&["veh_ride"], M, Tipo::Lista(&[
+                        (("Apagado", "Off"), 0.0, "off|false|no|0"), (("Poco", "Low"), 1.0, "low|1"), (("Medio", "Medium"), 2.0, "medium|true|on|2"), (("Mucho", "High"), 3.0, "high|3")]), 2.0,
+                    ("Viaje estable", "Steady ride"),
+                    ("En carreteras con baches, las sacudidas rápidas del vehículo no llegan a la vista. Tu cabeza nunca se suaviza.", "On bumpy roads the vehicle's fast shaking is kept out of the view. Your own head is never smoothed.")),
                 op(&["third_veh_distance"], M, Tipo::Numero(2.0, 12.0, 0.25, 2, "m"), 5.0,
                     ("Distancia al vehículo", "Distance from the vehicle"),
                     ("En tercera persona, cuánto queda detrás.", "In third person, how far behind.")),

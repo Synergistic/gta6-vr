@@ -1269,6 +1269,21 @@ fn seat_name(p: Option<u32>) -> String {
     }
 }
 
+/// (`veh_ride`, bumps.rs) The pitch and roll of a frame (rad).
+pub fn tilt_of(b: [Vec3; 3]) -> (f32, f32) {
+    let r = rotation_of(b);
+    (r.pitch, r.roll)
+}
+
+/// (`veh_ride`) The frame `b` with another pitch and roll: its heading is not touched.
+pub fn with_tilt(b: [Vec3; 3], pitch: f32, roll: f32) -> [Vec3; 3] {
+    basis_of(Rotation {
+        pitch,
+        roll,
+        yaw: rotation_of(b).yaw,
+    })
+}
+
 /// The heading of a frame (radians).
 pub fn heading(b: [Vec3; 3]) -> f32 {
     heading_of(Vec3::new(b[1].x, b[1].y, 0.0))

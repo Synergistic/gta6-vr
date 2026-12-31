@@ -253,6 +253,13 @@ veh_entry_hide = true
 # Only the place moves, never where you look. false: the view follows the head for the first
 # seconds, as before.
 veh_calm_entry = true
+# Driving on a bumpy road (cars, trucks, boats; first person): the vehicle's fast shaking is kept
+# out of your view, as "lock to horizon" does in driving simulators. The quick part of its
+# nodding, rolling and hopping is removed and the cabin moves a little around you; hills, kerbs
+# and jumps are still followed, and a crash is shown as it is. "off", "low" (at most 1.5 degrees
+# and 2 cm), "medium" (3 degrees, 4 cm) or "high" (5 degrees, 6 cm). Only the vehicle's part: your
+# own head's turning is never smoothed or delayed. Not on bikes or in aircraft.
+veh_ride = "medium"
 # Motorbikes: your body's lean moves the rider's weight. Parachute: the view turns with it.
 bike_lean = true
 chute_turns = true

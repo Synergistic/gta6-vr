@@ -273,6 +273,7 @@ game's own rumble is still to be confirmed.*
 - **Getting in:** the view goes to the seat in one calm movement and waits there, instead of following
   the character's head (`veh_calm_entry = false` in `vivr.toml`: as before). *Built only so far: not yet
   tried in a headset.*
+- **Bumpy roads:** the vehicle's fast shaking is kept out of your view; menu > Camera > "Steady ride" sets how much (Off, Low, Medium, High). *Built only so far: not yet tried in a headset.*
 - **Getting in, you do not see the character's back or neck:** its torso is not drawn until your view and its head are together again (menu > Game > Vehicles > "Hide torso on entry"). *Built only so far: not yet tried in a headset.*
 - **If the character leans into your view by itself:** menu > Game > Vehicles > "Hide torso on lean"
   leaves its torso out meanwhile. *Built only so far: not yet tried in a headset.*

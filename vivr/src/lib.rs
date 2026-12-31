@@ -75,6 +75,7 @@ mod arsenal;
 mod barrels;
 mod blade;
 mod body;
+mod bumps;
 mod cadence;
 mod camfind;
 mod car;
@@ -1498,6 +1499,49 @@ fn stand_direction(
     (face, wrap_angle(face - heading).abs() > STAND_ARRIVED)
 }
 
+/// For the log, once each time the character goes into a crouch on foot or comes up from it:
+/// what went before. `head`: the head bone's height (m, the ped's axes); `ago`: how long ago
+/// (ms) B on the right controller and a stick's click were last down (`None`: never);
+/// `up`: the headset above where the player stands straight (m); `posed`: this mod holds the
+/// body lowered or bent with the headset.
+fn crouch_line(
+    down: bool,
+    head: f32,
+    ago: [Option<u64>; 2],
+    up: Option<f32>,
+    posed: bool,
+) -> String {
+    let button = |name: &str, ago: Option<u64>| match ago {
+        // (The game's crouch follows its button within a second or so.)
+        Some(ms) if ms <= 3000 => alloc::format!("{name} was down {ms} ms before"),
+        Some(ms) => alloc::format!("{name} was last down {} s before", ms / 1000),
+        None => alloc::format!("{name} was never down"),
+    };
+    let asked = ago.iter().any(|a| a.is_some_and(|ms| ms <= 3000));
+    alloc::format!(
+        "vr crouch: the character {} (head bone at {:.2}): {}, {}{}; the headset is {}; this mod {}",
+        if down { "went into a crouch" } else { "is up again" },
+        head,
+        button("B on the right controller", ago[0]),
+        button("a stick's click", ago[1]),
+        if asked {
+            ""
+        } else {
+            " (no button of the controllers: a real pad, the game itself, or this mod's own lowered body read as the game's)"
+        },
+        match up {
+            Some(u) if u >= 0.0 => alloc::format!("{u:.2} m above standing straight"),
+            Some(u) => alloc::format!("{:.2} m below standing straight", -u),
+            None => String::from("not placed"),
+        },
+        if posed {
+            "holds the body lowered or bent with the headset"
+        } else {
+            "leaves the body to the game"
+        }
+    )
+}
+
 /// (`body_with_view`) Whether a body with empty hands is held to the view on this call, as an
 /// armed one is. `on`: the setting; `pushed`: the movement stick is pushed; `sprint`: the sprint
 /// is held; `games`: the body is the game's now (swimming, a ladder, the parachute, using
@@ -1798,6 +1842,9 @@ struct Config {
     /// (`veh_entry_hide`, car.rs `EntryHide`) Getting into a vehicle, and seated with the engine
     /// off: while the character's head is away from the view's eye its trunk is not drawn.
     veh_entry_hide: bool,
+    /// (`veh_ride`, bumps.rs) Seated in first person: how much of the vehicle's fast shake is
+    /// taken out of the view (off, low, medium, high). Never the headset's own rotation.
+    veh_ride: u8,
     /// (`pad_look`, padwalk.rs) Gamepad mode on foot: while the left stick is held the path keeps
     /// the heading it had when the stick left rest (the head looks around freely, the right
     /// stick turns it), and standing still the body turns to the view quickly.
@@ -1991,6 +2038,7 @@ impl Config {
         crash_show: true,
         veh_lean_hide: false,
         veh_entry_hide: true,
+        veh_ride: bumps::MEDIUM,
         pad_look: false,
         body_with_view: None,
         veh_calm_entry: true,
@@ -2186,6 +2234,10 @@ impl Config {
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             veh_entry_hide: bool_setting(m, "veh_entry_hide", true),
+            veh_ride: m
+                .setting("veh_ride")
+                .and_then(bumps::parse)
+                .unwrap_or(bumps::MEDIUM),
             pad_look: bool_setting(m, "pad_look", false),
             body_with_view: match m
                 .setting("body_with_view")
@@ -2793,6 +2845,14 @@ struct Frame {
     eye_relevels: u32,
     verify: lead::Verify,
     lead_note: Option<String>,
+    /// For the line that names what went before a crouch of the game's (`crouch_line`): whether
+    /// the character was crouched at the last call, when B on the right controller and a stick's
+    /// click were last down (us; 0: never), and how far the headset is above where the player
+    /// stands straight (m).
+    crouch_was: bool,
+    crouch_b_us: u64,
+    crouch_stick_us: u64,
+    crouch_up: Option<f32>,
     calib_msg: Option<String>,
     follow_us: u64,
     /// A line for the log, written by the timer; when the last periodic one was made; the last
@@ -2930,6 +2990,8 @@ struct Frame {
     leans: car::Lean,
     /// (`veh_entry_hide`) The character's trunk was in the view's way at the last call (car.rs).
     entry_hides: car::EntryHide,
+    /// (`veh_ride`) The vehicle's smoothed tilt and height (bumps.rs).
+    bumps: bumps::Bumps,
     /// (`pad_look`) The heading the left stick walks from in Gamepad mode, a line for the log
     /// when one ends, and what was last said of the host turning the stick.
     walk: padwalk::Travel,
@@ -3140,6 +3202,10 @@ impl Frame {
             eye_relevels: 0,
             verify: lead::Verify::NEW,
             lead_note: None,
+            crouch_was: false,
+            crouch_b_us: 0,
+            crouch_stick_us: 0,
+            crouch_up: None,
             calib_msg: None,
             follow_us: 0,
             note: None,
@@ -3214,6 +3280,7 @@ impl Frame {
             third_glide: third::Glide::NEW,
             leans: car::Lean::NEW,
             entry_hides: car::EntryHide::NEW,
+            bumps: bumps::Bumps::NEW,
             third_seated: false,
             walk: padwalk::Travel::NEW,
             walked: padwalk::Walked::NEW,
@@ -4163,8 +4230,15 @@ impl Frame {
         // body held away from the game's pose was left undrawn in some frames.
         // Nor ducking (B held, the game's own button for it): the body is the game's then, and the
         // picture goes down with it.
-        let b_held = self.target.is_some_and(|t| !t.on_foot)
-            && self.hands.pressed(1) & fingers::BTN_FACE2 != 0;
+        let (left, right) = (self.hands.pressed(0), self.hands.pressed(1));
+        // (For `crouch_line`: the buttons the game crouches by.)
+        if right & fingers::BTN_FACE2 != 0 {
+            self.crouch_b_us = now_us.max(1);
+        }
+        if (left | right) & fingers::BTN_STICK != 0 {
+            self.crouch_stick_us = now_us.max(1);
+        }
+        let b_held = self.target.is_some_and(|t| !t.on_foot) && right & fingers::BTN_FACE2 != 0;
         if !b_held {
             self.duck_held_us = 0;
         } else if self.duck_held_us == 0 {
@@ -5234,6 +5308,23 @@ impl Frame {
                 t.on_foot && !following && anchor.is_some_and(|a| a.z < pose::CROUCHED_HEAD_M);
             pose::set_crouched(crouched);
             ride::set_ducked(crouched && !pedask::SWIMMING.yes(now_us), now_us);
+            // Once each time the character goes down or comes up on foot: what went before, for
+            // the log (a crouch nobody asked for was reported).
+            if crouched != self.crouch_was && t.on_foot {
+                let line = crouch_line(
+                    crouched,
+                    anchor.map_or(f32::NAN, |a| a.z),
+                    [self.crouch_b_us, self.crouch_stick_us]
+                        .map(|at| (at != 0).then(|| now_us.saturating_sub(at) / 1000)),
+                    self.crouch_up,
+                    body::posed_away(),
+                );
+                self.lead_note = Some(match self.lead_note.take() {
+                    Some(before) => alloc::format!("{before} || {line}"),
+                    None => line,
+                });
+            }
+            self.crouch_was = crouched && t.on_foot;
             if self.eye.relevels != before {
                 self.lead_note = Some(if t.on_foot {
                     alloc::format!(
@@ -5523,7 +5614,30 @@ impl Frame {
         } else {
             self.config.veh_tilt
         };
-        car::cockpit(b, tilt, self.ride == ride::Ride::Flying)
+        let frame = car::cockpit(b, tilt, self.ride == ride::Ride::Flying);
+        self.ride_frame(frame, now_us)
+    }
+
+    /// (`veh_ride`, bumps.rs) The cockpit frame with the fast part of the vehicle's pitch and
+    /// roll taken out, before the headset's rotation is put on it (which is not touched: it is
+    /// no input here). Its heading stays. Not from behind the vehicle, on a bike (the view
+    /// rides on the rider's head there) or in an aircraft (its frame is whole, loops and all),
+    /// nor while the view is on its way to the seat. With the setting off: the frame as given.
+    fn ride_frame(&mut self, frame: Option<[Vec3; 3]>, now_us: u64) -> Option<[Vec3; 3]> {
+        let seated = !self.third
+            && self.ride == ride::Ride::Other
+            && self.entry.is_none()
+            && !self.car_following;
+        let Some(b) = frame.filter(|_| seated) else {
+            self.bumps.forget();
+            return frame;
+        };
+        let (pitch, roll) = car::tilt_of(b);
+        let (p, r) = self.bumps.tilt(self.config.veh_ride, pitch, roll, now_us);
+        if p.to_bits() == pitch.to_bits() && r.to_bits() == roll.to_bits() {
+            return frame;
+        }
+        Some(car::with_tilt(b, p, r))
     }
 
     /// The frame the picture is drawn from in a vehicle: `veh_frame`, turned to what is behind
@@ -5788,6 +5902,23 @@ impl Frame {
                 self.game.step = (push != 0.0).then(|| roomstep::to_xinput([0.0, push]));
             }
         }
+        // (`veh_ride`, bumps.rs) The fast part of the eye's hops up and down is taken out, on the
+        // picture's place. The hands are placed from the same eye (`car_lean`), so they stay
+        // where the controllers are in the view.
+        if let (Some(b), true) = (self.veh_frame, cfg.head_position && self.verify.ok()) {
+            let eye = self.applied_off.unwrap_or(t.base);
+            // SAFETY: `t.ped` is the live local player ped (checked by the callers).
+            let z = unsafe {
+                viper_rt::engine::position(t.ped).z
+                    + car::in_frame(viper_rt::engine::basis(t.ped), eye).z
+            };
+            let up = self.bumps.heave(cfg.veh_ride, z, now_us);
+            if up != 0.0 && up.is_finite() {
+                let up = Vec3::new(0.0, 0.0, up);
+                world = world + up;
+                self.car_lean = self.car_lean + car::to_frame(b, up);
+            }
+        }
         if let Some(b) = self.veh_frame.filter(|_| self.back) {
             let veh = self.ride_veh;
             if viper_rt::engine::plausible(veh) {
@@ -5818,13 +5949,17 @@ impl Frame {
     /// For the report: the vehicle.
     fn car_line(&mut self) -> String {
         let l = self.car_lean;
+        // (`veh_ride`) What the road did since the last report, and what was left of it.
+        let ride = self.bumps.stats.line(self.config.veh_ride);
+        self.bumps.stats = bumps::Stats::default();
         alloc::format!(
-            "{}; ducked {} times; trunk not drawn for a lean {} times, for getting in {} times ({}); cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
+            "{}; ducked {} times; trunk not drawn for a lean {} times, for getting in {} times ({}); {}; cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
             self.car.describe(),
             self.duck.times,
             car::lean_times(),
             car::entry_hide_times(),
             pose::away_note(),
+            ride,
             if self.veh_frame.is_some() {
                 "on"
             } else {
@@ -6338,6 +6473,7 @@ impl Frame {
         // simulated head.
         if let (Some(p), Some(r0), true) = (placed, self.stand_ref, self.head_kind == 2) {
             let up = neck_of(&p)[1] - r0[1];
+            self.crouch_up = Some(up);
             if let Some(rise) =
                 lead::stand_rise(&mut self.rise_since, &mut self.rise_least, up, now_us)
             {
@@ -7538,7 +7674,7 @@ fn register(m: &mut Mod) {
         config.alternate_eyes
     );
     viper::log!(
-        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} veh_entry_hide={} pad_look={} veh_calm_entry={} body_with_view={}",
+        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} veh_entry_hide={} veh_ride={} pad_look={} veh_calm_entry={} body_with_view={}",
         third::word(config.third),
         config.third_distance,
         config.third_height,
@@ -7549,6 +7685,7 @@ fn register(m: &mut Mod) {
         slowmo::word(config.crash_show),
         config.veh_lean_hide,
         config.veh_entry_hide,
+        bumps::word(config.veh_ride),
         config.pad_look,
         config.veh_calm_entry,
         match config.body_with_view {
@@ -10167,6 +10304,18 @@ mod tests {
     fn empty_hands_are_held_to_the_view_only_where_an_armed_body_would_be() {
         // As it comes: on in Gamepad mode, off in Motion mode. What the player set wins.
         let cfg = Config::DEFAULT;
+        // (The crouch's line names the button, or that there was none.)
+        let l = crouch_line(true, -0.02, [Some(450), Some(90_000)], Some(-0.01), false);
+        assert!(l.contains("went into a crouch (head bone at -0.02)"));
+        assert!(l.contains("B on the right controller was down 450 ms before"));
+        assert!(
+            l.contains("a stick's click was last down 90 s before; the headset is 0.01 m below")
+        );
+        assert!(l.ends_with("leaves the body to the game") && !l.contains("no button"));
+        let l = crouch_line(true, 0.1, [None, Some(8000)], Some(0.03), true);
+        assert!(l.contains("was never down") && l.contains("(no button of the controllers"));
+        assert!(l.contains("0.03 m above") && l.ends_with("bent with the headset"));
+        assert!(crouch_line(false, 0.5, [None; 2], None, false).contains("is up again"));
         assert!(cfg.body_with_view.is_none());
         assert!(cfg.body_with_view_in(true) && !cfg.body_with_view_in(false));
         for set in [true, false] {
