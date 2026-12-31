@@ -26,6 +26,10 @@ controllers are your hands.
 - **Weapons:** the gun shoots where it points in your hand. Holsters on the body, two-handed
   holds, reloading by hand, fists, knives and bats by swinging, throwing by hand.
 - **Vehicles:** first person from the seat, a hand on the steering wheel, a seat height you set.
+- **Third person:** from behind the character on foot, from behind the vehicle, or both. Each is
+  chosen by itself.
+- **Gamepad mode:** no hand gestures, only the game's own buttons, on the headset's controllers or
+  on a real gamepad. A gamepad paired to the headset can play too, with a small program.
 - **A VR menu in the game** for all of it, saved as you change it.
 
 It is an alpha: expect faults and the odd crash. What has been tried in a headset, and what has
@@ -131,6 +135,22 @@ the controllers, your body, the weapons and the game. Among them:
 - **Game > Exit game:** closes the game from the headset. It asks twice, and the game closes as
   it is, so save first.
 
+- **Camera:** first or third person on foot and in vehicles, how far behind and how high, and
+  whether the game's slow-motion shot of a crash is shown.
+- **Controllers > Controls:** Motion (your hands) or Gamepad (the game's buttons).
+
+### With a gamepad
+
+With "Controls" on Gamepad every hand gesture is off and the game aims by itself with the right
+stick; the view still follows your head. On foot, "Look while running" lets you look around and
+keep running the same way, and standing still the body turns quickly to where you look.
+
+A gamepad paired to the PC works as it is. One paired to the Steam Frame stays there: Steam Link
+does not pass it on during VR. [`tools/headset_pad`](tools/headset_pad/README.md) has a program for
+the headset that sends its buttons to the PC over your home network and brings the game's rumble
+back, and how to set it up. Both sides share a secret key: take it out of `vivr_host.toml` before
+you give that file to anyone.
+
 ## Settings
 
 The VR menu and the launcher write the settings for you. Edit the files by hand for what they
@@ -154,6 +174,15 @@ Some of them:
 | `ui_dash` (off) | `vivr_host.toml` | In a vehicle the radar leaves the HUD panel and sits on the dash like a GPS screen, fixed in the cabin. `ui_dash_right`, `ui_dash_up`, `ui_dash_ahead` and `ui_dash_width` place and size it. |
 | `veh_eye_up`, `veh_eye_forward` | `vivr.toml` | Where your eyes sit in a vehicle (the menu's seat height). |
 | `square_margin` (1.2) | `vivr_host.toml` | How much wider than your eyes see the game draws to the sides, 0.7 to 1.5. Lower is sharper. Under 1.0 the far sides are always black, as in a diving mask. |
+| `square_turn_need` (on) | `vivr_host.toml` | The game draws wider only in head turns that need it, so slow looking around stays sharp. A little black may show at the edge if `square_margin` is near 1. `false`: wider in every turn. |
+| `stereo_quick` (on) | `vivr_host.toml` | The two eyes' pictures for about a fifth of the graphics card's work, with the same result. `false`: the older way, to compare. |
+| `control_mode` (`"motion"`) | `vivr.toml` | `"gamepad"`: the game's own buttons and no hand gestures. The mod copies it into `vivr_host.toml`. |
+| `pad_look` (on) | `vivr.toml` | Gamepad mode, on foot: look around while you run, and a fast turn of the body when you stand. |
+| `camera`, `veh_camera` (`"first"`) | `vivr.toml` | `"third"`: from behind the character on foot, or from behind the vehicle. The `third_*` lines place the view. It goes through walls. |
+| `crash_cinematic` (on) | `vivr.toml` | The game's slow-motion shot after a hard crash, on the flat screen. `false`: you stay in first person. |
+| `veh_calm_entry` (on) | `vivr.toml` | Getting in, the view goes to the seat in one calm movement instead of following the character's head. |
+| `veh_lean_hide` (off) | `vivr.toml` | In a vehicle, hides the torso while the character leans into your view by itself. |
+| `net_pad` (off) | `vivr_host.toml` | Takes the gamepad paired to the headset. It needs `net_pad_key`, which is set by hand; `net_pad_port` and `net_pad_rumble` go with it. |
 | `fps_lock` (off) | `vivr_host.toml` | Holds the game to a whole part of the headset's refresh. |
 | `ready_pictures` (off, test) | `vivr_host.toml` | A new picture of the game goes to the headset once the card has finished it; until then the one before stays up and still follows your head. |
 | `queue_high` (off, test) | `vivr_host.toml` | The headset's pictures go to the card ahead of the game's own work. Read when the game starts. |
@@ -173,12 +202,20 @@ Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
   the game by itself (the two logs say so).
 - **Seen in the headset:** `body_shown = "hands"`. The body went but the clothes stayed and were
   in the way: the game does not draw clothes from those bones.
+- **Seen in the headset, and good:** third person, on foot and in vehicles; the seat in a bus;
+  bullet time, which now stays in VR; the game's shot of a crash, on the flat screen without its
+  black bars over your view; and a gamepad paired to the headset (8BitDo SN30 Pro+): every button,
+  stick and trigger. That gamepad's rumble works in its own test (`--rumble-test`).
 - **Tried once, not working yet:** `hide_clothes`. Only 1 of 43 items came off.
 - **Measured in the log, in play:** `ready_pictures`. With it on, the headset's own loop held its
   90 frames a second while the game drew at 25 to 40; turned off in the same session it fell to
   about 75. `queue_high` was on as well and did not do this by itself.
 - **Builds only, not yet seen in a headset:** steering with a grip on the wheel in the Steam Frame
-  layout, `body_shown` as `"arms"` or `"torso"`, `ui_dash`, `stereo_car_far`.
+  layout, `body_shown` as `"arms"` or `"torso"`, `ui_dash`, `stereo_car_far`; the game's own rumble
+  on the gamepad paired to the headset; Gamepad mode's fast turn and free look (`pad_look`);
+  `veh_calm_entry`; `veh_lean_hide`; the sharper view while turning (`square_turn_need`);
+  `stereo_quick`, only measured on recorded pictures; and `stereo_thin`, `stereo_fill_wide` and
+  `stereo_knee`, which are tests and off.
 
 Nothing else on this page is a claim that it was tried in a headset.
 

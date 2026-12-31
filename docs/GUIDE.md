@@ -19,8 +19,8 @@ that step is Steam Link: connect the headset first, then start the game.*
 
 **In this guide:** [Before you start](#before-you-start) · [The launcher](#the-launcher-vodka) ·
 [Turning VR on](#turning-vr-on) · [Steam Frame controllers](#steam-frame-controllers) ·
-[Weapons](#weapons) · [Throwing and picking up](#throwing-and-picking-up) · [Doors](#doors) ·
-[Car](#in-a-car) · [Aircraft and parachute](#in-the-air) · [Ladders](#ladders) ·
+[Gamepad](#playing-with-a-gamepad) · [Weapons](#weapons) · [Throwing and picking up](#throwing-and-picking-up) · [Doors](#doors) ·
+[Car](#in-a-car) · [Third person](#third-person) · [Aircraft and parachute](#in-the-air) · [Ladders](#ladders) ·
 [Phone and food](#phone-food-and-water) · [Your body](#your-body-in-the-room) ·
 [Keyboard](#keyboard-numlock-on) · [VR menu](#the-vr-menu) · [Settings files](#settings-files) ·
 [Quest Touch layout](#quest-touch-layout) · [Known problems](#known-problems) ·
@@ -75,6 +75,9 @@ Virtual Desktop, with this setup SteamVR.*
 
 The list on the left has a page for each part of the mod: Picture, HUD and radar, Controllers, Body and view,
 Weapons, World and vehicles, and Advanced. You can also type a word in **Find a setting**.
+The camera on foot is in Body and view, the one in vehicles in World and vehicles, and the kind of
+controls and the gamepad paired to the headset in Controllers. That gamepad's secret key is not shown
+there: you write it in `vivr_host.toml` yourself.
 
 <img src="launcher-settings.png" alt="The Weapons page of the launcher, with switches, bars and choices" width="640">
 
@@ -160,6 +163,32 @@ second and the VR menu opens.
 `vivr_host.toml` never asks SteamVR for it: the Frame controllers then reach the mod as if they
 were Quest Touch ones, with the [Quest Touch layout](#quest-touch-layout).
 
+### Playing with a gamepad
+
+Menu > Controllers > "Controls" chooses how you play:
+
+- **Motion** (as it comes): with your hands, as the rest of this guide says.
+- **Gamepad:** with the game's own buttons, on the Steam Frame controllers held as a pad or on a real
+  gamepad. Every hand gesture is off (holsters, reloading, throwing, doors, the steering wheel...), and
+  the game aims with the right stick; a dot shows where. The view still follows your head. Your
+  gesture settings are kept for when you go back to Motion.
+
+In Gamepad mode, on foot (menu > Controllers > "Look while running", on as it comes):
+
+- **Running:** while you hold the left stick you can look around and keep running the same way. The
+  right stick bends the path.
+- **Standing:** the body turns quickly to where you look, so the next push of the stick goes there.
+
+*The fast turn and the free look have only been built so far: not yet tried in a headset.*
+
+**A gamepad paired to the headset:** Steam Link does not pass it on to the PC during VR. A small
+program on the Steam Frame sends it over your home network instead, and brings the game's rumble back.
+[Its own page](../tools/headset_pad/README.md) says how to set it up. On the PC, in `vivr_host.toml`:
+`net_pad = true`, and in `net_pad_key` the key the headset shows. That key is a secret: take it out
+before you give the file to anyone. `net_pad_rumble` is how strong it shakes (0 to 1). *Tried with an
+8BitDo SN30 Pro+: every button, stick and trigger works, and so does the program's rumble test. The
+game's own rumble is still to be confirmed.*
+
 ### Weapons
 
 <img src="guide/holsters.svg" alt="Where the weapons are: long guns over the shoulders, pistols at the hips, melee weapons and throwables at the chest" width="900">
@@ -238,6 +267,14 @@ were Quest Touch ones, with the [Quest Touch layout](#quest-touch-layout).
 - The view is the car's cabin; lean to look out of the window.
 - **Where you sit:** if you look out at the top of the windscreen, lower menu > Game > Vehicles >
   "Seat height" and recenter. "Seat forward" moves your eyes ahead or back.
+- **Getting in:** the view goes to the seat in one calm movement and waits there, instead of following
+  the character's head (`veh_calm_entry = false` in `vivr.toml`: as before). *Built only so far: not yet
+  tried in a headset.*
+- **If the character leans into your view by itself:** menu > Game > Vehicles > "Hide torso on lean"
+  leaves its torso out meanwhile. *Built only so far: not yet tried in a headset.*
+- **After a hard crash** the game's slow-motion shot is on the flat screen, and then you are back in
+  first person. To stay in first person, turn off menu > Camera > "Crash cinematic". Your own bullet
+  time stays in VR.
 - **The pad drives as it is:** right trigger gas, left trigger brake, left stick steers. Getting in
   and out works as usual (the game's button for it).
 - **Steer by hand:** put a hand where the wheel is and close its grip. Turn it as you would turn
@@ -274,6 +311,19 @@ The other buttons are the game's own, in any vehicle on land or water:
 | Direction pad held left | Vehicle menu |
 | Direction pad held right | Partner menu |
 | Direction pad down | A touch: the radar. Held: the markers |
+
+### Third person
+
+Menu > Camera shows you the game from behind, with your head still free to look around. On foot
+("Camera") and in vehicles ("Vehicle camera") are two choices: you can have one without the other.
+
+- **On foot** you see the whole character. The right stick takes the view round it.
+- **In a vehicle** the view turns with it and stays level. Pull the right stick back to see it from in
+  front.
+- **How far and how high** has its own rows in the same page for each; on foot also how far to a side.
+- You play with the buttons: your hands do nothing. In a vehicle a grip closed where the wheel would be
+  still steers; turn off "Steer by hand" if that gets in the way.
+- Walls do not stop the view yet: it goes through them.
 
 ### In the air
 
@@ -353,17 +403,18 @@ The first page has VR on, Recenter and a row for each page, in this order:
 | Recenter | Where you look becomes "ahead" (as Numpad5) |
 | Sharp and smooth | Frame lock, room at the sides, room when turning, room up and down |
 | Game | Pick things up, throw by hand, doors by hand, climb by hand, food from chest, and **Exit game** |
-| Game > Vehicles | Seat height, seat forward, flat far scenery, steer by hand, both hands on wheel, lean on the bike, turn with the chute |
+| Game > Vehicles | Seat height, seat forward, flat far scenery, steer by hand, both hands on wheel, lean on the bike, hide torso on lean, turn with the chute |
 | Weapons | Aim dot, weapon kick, straight bullets, rifle scope and scope zoom, knives and bats |
 | Weapons > Weapon in hand | The weapon you hold: where it sits in your hand (ahead or back, up or down, right or left) and how it is turned (muzzle up or down, muzzle to a side, rolled to a side); back to normal |
 | Weapons > Reloading | Reload only by hand, pull the slide, pull the bolt, pump the shotgun, rounds one by one, open the barrels, empty one drops, magazine in hand, reload sounds, guide lights |
 | Weapons > Holding them | Two-handed weapons, virtual stock, long gun on back, fingers on each gun |
 | Body | **Calibrate** (height and arms), height, arm length, play seated, body shown (no body, hands only, arms only, torso and arms, full body), hide clothes, body follows you, turn the body and its turn angle |
+| Camera | First or third person on foot, its distance, height and side; the same for vehicles (vehicle camera, distance, height); crash cinematic |
 | HUD | The HUD panel: distance, size, height, follow your gaze, brightness. Radar on wrist, hide the crosshair, menu size |
 | HUD > Radar on the dash | Radar on the dash (on / off), to the right, height, ahead, size |
 | Picture | 3D depth and depth strength, no camera effects (no motion blur, depth of field, vignette, aberration), scenes in 3D, flat screen distance and width |
 | Picture > Advanced | Mode (auto, screen, VR), HUD panel, picture size, delay, prediction, camera leads, crouch and lean, hide the head |
-| Controllers | Vibration, vibration by gun, turn (smooth, or snap turns of 15° to 90°), look back, sidestep, weapon wheel in 3D, dead zone |
+| Controllers | Controls (Motion or Gamepad), vibration, vibration by gun, turn (smooth, or snap turns of 15° to 90°), look back, look while running, sidestep, weapon wheel in 3D, dead zone |
 
 Some of these pages:
 
@@ -373,6 +424,9 @@ Some of these pages:
   when it does not. "Room at the sides" is how much wider than your eyes see the game draws to the
   sides: lower is sharper, and under 1.00 the far sides are black, as in a diving mask. "Room when
   turning" draws wider while you turn your head: more means less black at the edge in a fast turn.
+  It only does so in turns that need it, so that looking around slowly stays sharp; a little black may
+  show at the edge then if "Room at the sides" is near 1.00 (`square_turn_need = false` in
+  `vivr_host.toml`: in every turn). *Built only so far: not yet tried in a headset.*
   "Room up and down" is the same for the height: under 1.00 black shows at the top or bottom.
 - **Game > Vehicles** is where your eyes sit in a vehicle and what your hands do there. Lower "Seat
   height" if you look out at the top of the windscreen, then recenter.
