@@ -62,7 +62,10 @@ cbuffer C : register(b0) {
     // (0.5.116) `stereo_car_far`: the depths (1 at the near plane) between which what is seen
     // loses its move sideways: all of it at `flat_from` and nearer, none at `flat_to` and farther
     // (both 0: off).
-    float flat_from; float flat_to; float spare_a; float spare_b;
+    // (0.5.117) `stereo_fill_wide` (`fill_wide`): the far side beside a gap is stretched over the
+    // gap from this many gap widths (0: off). `stereo_knee` (`knee`): the part of `max_shift`
+    // over which the move sideways comes to it softly (0: cut off at it).
+    float flat_from; float flat_to; float fill_wide; float knee;
 };
 
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -352,6 +355,18 @@ float flattened(float d) {
     return d * saturate((d - flat_to) / (flat_from - flat_to));
 }
 
+// (0.5.117) The move sideways `x` kept under `max_shift`. Cut off there, everything nearer than
+// one distance has the same move and is seen flat, at that distance. With `knee`, the last part
+// of the way to `max_shift` is taken ever more slowly instead and never ends: nearer things
+// always move more, only less and less so.
+float capped(float x) {
+    if (knee <= 0.0) return min(x, max_shift);
+    float from = (1.0 - knee) * max_shift;
+    if (x <= from) return x;
+    float room = max_shift - from;
+    return from + room * (1.0 - exp(-(x - from) / room));
+}
+
 float shift_at(float u, float v) {
     float du = (u - bars) / (1.0 - 2.0 * bars);
     if (du < 0.0 || du > 1.0) return 0.0;
@@ -367,7 +382,7 @@ float shift_at(float u, float v) {
         d = inverted != 0 ? max(max(d, d1), max(d2, d3)) : min(min(d, d1), min(d2, d3));
     }
     if (inverted == 0) d = 1.0 - d;
-    return min(flattened(saturate(d)) * k, max_shift);
+    return capped(flattened(saturate(d)) * k);
 }
 
 // The same for this eye's own last picture (its depth, as it was drawn).
@@ -385,7 +400,7 @@ float hist_shift_at(float u, float v) {
         d = inverted != 0 ? max(max(d, d1), max(d2, d3)) : min(min(d, d1), min(d2, d3));
     }
     if (inverted == 0) d = 1.0 - d;
-    return min(flattened(saturate(d)) * k, max_shift);
+    return capped(flattened(saturate(d)) * k);
 }
 
 // (0.5.116) `stereo_thin`: the depth without what is near and thin. A wire against the sky, a drop
@@ -456,6 +471,10 @@ float4 ps_stereo(V i) : SV_Target {
     float found = 0.0;
     // In the gap behind a rim: the far side's own move there (else -1).
     float rim_d = -1.0;
+    // (0.5.117) `stereo_fill_wide`: the gap was filled with the far side stretched; the ray came
+    // to a surface (no gap).
+    bool stretched = false;
+    bool walked = false;
     float sp = max_shift;
     float dp = shift_at(u + eye * sp, v);
     if (dp >= sp) {
@@ -474,18 +493,31 @@ float4 ps_stereo(V i) : SV_Target {
                     float lo = s;
                     float hi = sp;
                     float dhi = dp;
+                    float dlo = dc;
                     for (int j = 0; j < 5; j++) {
                         float m = 0.5 * (lo + hi);
                         float dm = shift_at(u + eye * m, v);
-                        if (dm - dhi > 0.5 * edge) { lo = m; } else { hi = m; dhi = dm; }
+                        if (dm - dhi > 0.5 * edge) { lo = m; dlo = dm; } else { hi = m; dhi = dm; }
                     }
                     float g = max(hi - dhi, 0.0);
                     found = max(hi + fill_margin + fill * g, dhi);
                     rim_d = dhi;
+                    if (fill_wide > 0.0) {
+                        // (0.5.117) The far side stretched over the gap: this far from the near
+                        // thing's edge (`t`, of a gap `gap` wide), what is `t` times the stretch
+                        // past the rim. The far side beside the gap goes on from there (below).
+                        float gap = max(dlo - dhi, 1e-6);
+                        float wide = fill_wide * gap;
+                        float t = clamp(dlo - hi, 0.0, gap);
+                        float past = min(fill_margin, 0.5 * wide);
+                        found = hi + past + t * (wide - past) / (gap + wide);
+                        stretched = true;
+                    }
                 } else {
                     float fc = dc - s;
                     float fp = dp - sp;
                     found = s + (sp - s) * fc / max(fc - fp, 1e-7);
+                    walked = true;
                 }
                 break;
             }
@@ -493,8 +525,43 @@ float4 ps_stereo(V i) : SV_Target {
             dp = dc;
         }
     }
+    if (fill_wide > 0.0 && walked) {
+        // (0.5.117) Beside a gap, on its far side: is there the rim of something nearer within
+        // `fill_wide` widths of its gap, towards it? As far as the widest gap reaches, one depth
+        // point at a time (two with DEPTH_NEAREST, which reads two across at each place). Then
+        // this is part of what is stretched over the gap.
+        float at = (DEPTH_NEAREST != 0 ? 2.0 : 1.0) / depth_used.x;
+        int most = (int)min(ceil(fill_wide * max_shift / at), 64.0);
+        float back = 0.0;
+        [loop] for (int q = 1; q <= most; q++) {
+            float sg = at * float(q);
+            float dq = shift_at(u + eye * (found - sg), v);
+            float gap = dq - found;
+            if (gap > edge) {
+                if (sg - at < fill_wide * gap) {
+                    float lo = back;
+                    float hi = sg;
+                    float dn = dq;
+                    for (int j = 0; j < 4; j++) {
+                        float m = 0.5 * (lo + hi);
+                        float dm = shift_at(u + eye * (found - m), v);
+                        if (dm - found > 0.5 * edge) { hi = m; dn = dm; } else { lo = m; }
+                    }
+                    gap = max(dn - found, 1e-6);
+                    float wide = fill_wide * gap;
+                    if (lo < wide) {
+                        float past = min(fill_margin, 0.5 * wide);
+                        found = found - lo + past + (gap + lo) * (wide - past) / (gap + wide);
+                    }
+                }
+                break;
+            }
+            back = sg;
+        }
+    }
     // (0.5.18) Away from the gaps: the fine reading and the sharpening (not in a gap's fill).
-    float3 c = rim_d < 0.0 ? fine_sharp(src, float2(u + eye * found, v), px) : saturate(src.SampleLevel(smp, float2(u + eye * found, v), 0).rgb);
+    // (0.5.117) Nor is the far side stretched over a gap a fill: it is read as the rest.
+    float3 c = (rim_d < 0.0 || stretched) ? fine_sharp(src, float2(u + eye * found, v), px) : saturate(src.SampleLevel(smp, float2(u + eye * found, v), 0).rgb);
     bool real = false;
     if (alt == 2.0 && hist != 0.0 && rim_d >= 0.0) {
         // In the gap: what this eye really saw there in its own last picture, when that was the
@@ -504,7 +571,7 @@ float4 ps_stereo(V i) : SV_Target {
             real = true;
         }
     }
-    if (!real && fill_blur > 0.0 && rim_d >= 0.0) {
+    if (!real && !stretched && fill_blur > 0.0 && rim_d >= 0.0) {
         // The gap blurred: 3 x 3 places `fill_blur` apart around a point one step farther from
         // the rim, leaving out any nearer than the far side (the near thing stays out of it).
         float cu = u + eye * (found + fill_blur);
@@ -603,6 +670,12 @@ pub(crate) struct Stereo {
     /// (0.5.18) `aim_eye`, slewed (-1 to 1): with a picture from between the eyes, the eye on
     /// this side (+ right) gets less of the parallax (none at 1) and the other more (twice).
     pub aim: f32,
+    /// (0.5.117) `stereo_fill_wide`: the far side beside a gap is stretched over the gap, from this
+    /// many widths of the gap (0: off, the fill above).
+    pub fill_wide: f32,
+    /// (0.5.117) `stereo_knee`: the part of `max_shift` over which the move comes to it softly
+    /// (0: cut off at it).
+    pub knee: f32,
     /// (0.5.116) `stereo_car_far`: the depths (1 at the near plane) from which and at which what
     /// is seen loses its move sideways ((0, 0): off).
     pub flat: (f32, f32),
@@ -665,6 +738,14 @@ pub(crate) struct Renderer {
     warped: bool,
     /// (0.5.67) The last made picture was `own_other_eye`'s, not PureDark's (for the log).
     own_made: bool,
+    /// (0.5.117) `host_timing`: the card's clock in each list of draws; the list being recorded,
+    /// and the slot of the one recorded last (until the card is given it).
+    timer: crate::cardtime::Lazy,
+    ticks: u64,
+    timing: Option<crate::cardtime::Running>,
+    timed: Option<usize>,
+    #[cfg(test)]
+    last_timed: Option<usize>,
 }
 
 /// (0.5.95) The markers seen, by their direction in the world (`ps_remember`).
@@ -863,6 +944,14 @@ pub(crate) enum Alt {
     Warped(f32, bool),
 }
 
+/// (0.5.117) `stereo_steps_auto`: the places along the row for a largest move of `max_shift`
+/// (widths of the picture) over a depth `depth_width` points wide: one for each depth point the
+/// move crosses, which reads every point there is, and never more than `steps`.
+pub(crate) fn steps_for(max_shift: f32, depth_width: u32, steps: u32) -> u32 {
+    let points = (max_shift.max(0.0) * depth_width as f32).ceil() as u32;
+    points.clamp(8, steps.max(8))
+}
+
 /// Which eye (0 left, 1 right) a picture was drawn for, from the mod's stamp (1 left, 2 right).
 pub(crate) fn drawn_for(eye: u8) -> Option<usize> {
     match eye {
@@ -933,6 +1022,8 @@ fn stereo_constants(
             c[6] = max_shift.to_bits();
             c[32] = stereo.flat.0.to_bits();
             c[33] = stereo.flat.1.to_bits();
+            c[34] = stereo.fill_wide.clamp(0.0, 4.0).to_bits();
+            c[35] = stereo.knee.clamp(0.0, 1.0).to_bits();
             // Between two places looked at, a surface seen at a slant gets this much nearer at
             // most; more is the rim of something in front.
             c[7] = (2.0 * max_shift / steps as f32).to_bits();
@@ -1018,6 +1109,7 @@ impl Renderer {
         if let Some(kind) = crate::config::get().reflex_queue {
             crate::oob::notify(&queue, kind);
         }
+        let ticks = queue.GetTimestampFrequency().unwrap_or(0);
         let root = root_signature(device)?;
         // (0.5.17) The edge fade goes in as a #define (the shaders are made once a session).
         let cfg = crate::config::get();
@@ -1098,6 +1190,12 @@ impl Renderer {
             own: Default::default(),
             warped: false,
             own_made: false,
+            timer: Default::default(),
+            ticks,
+            timing: None,
+            timed: None,
+            #[cfg(test)]
+            last_timed: None,
         })
     }
 
@@ -1299,10 +1397,14 @@ impl Renderer {
         copy_fence: &ID3D12Fence,
         value: u64,
     ) -> Result<(), String> {
-        let recorded = self
-            .record(index, frame)
-            .and_then(|()| self.record_ui(frame, ui));
-        let recorded = recorded.and_then(|()| self.list.Close());
+        let recorded = self.record(index, frame).and_then(|()| {
+            self.time_mark();
+            self.record_ui(frame, ui)
+        });
+        let recorded = recorded.and_then(|()| {
+            self.time_stop();
+            self.list.Close()
+        });
         self.submit(recorded, frame, copy_fence, value)
     }
 
@@ -1326,8 +1428,14 @@ impl Renderer {
         self.warped = false;
         let recorded = self
             .record_stereo(indices, frame, other, stereo)
-            .and_then(|()| self.record_ui(frame, ui));
-        let recorded = recorded.and_then(|()| self.list.Close());
+            .and_then(|()| {
+                self.time_mark();
+                self.record_ui(frame, ui)
+            });
+        let recorded = recorded.and_then(|()| {
+            self.time_stop();
+            self.list.Close()
+        });
         let result = self.submit(recorded, frame, copy_fence, value);
         if self.warped {
             // (Signalled in every case, so a failed submit cannot keep PureDark waiting.)
@@ -1347,6 +1455,47 @@ impl Renderer {
         result
     }
 
+    /// (0.5.117) `host_timing`: the first reading of the card's clock, in the list `begin` opened.
+    unsafe fn time_start(&mut self) {
+        self.timed = None;
+        self.timing = self
+            .timer
+            .get(
+                &self.device,
+                self.ticks,
+                &crate::cardtime::DRAWS,
+                "the headset's draws",
+            )
+            .map(|t| t.start(&self.list));
+    }
+
+    /// A part of the list ends here: what comes before the eyes, then the eyes.
+    unsafe fn time_mark(&mut self) {
+        if let (Some(running), Some(t)) = (self.timing.as_mut(), self.timer.made_mut()) {
+            t.mark(&self.list, running);
+        }
+    }
+
+    /// The list ends here.
+    unsafe fn time_stop(&mut self) {
+        if let (Some(running), Some(t)) = (self.timing.take(), self.timer.made_mut()) {
+            self.timed = Some(t.stop(&self.list, running));
+        }
+    }
+
+    /// (For the offline checks.) What the last list took on the card, once it has run (ms): before
+    /// the eyes, the eyes, the interface.
+    #[cfg(test)]
+    pub(crate) fn last_time(&self) -> Option<[f64; crate::cardtime::PARTS]> {
+        // SAFETY: the buffer is mapped for as long as the timer lives.
+        unsafe {
+            self.timer
+                .made()
+                .zip(self.last_timed)
+                .and_then(|(t, s)| t.of(s))
+        }
+    }
+
     unsafe fn submit(
         &mut self,
         recorded: windows::core::Result<()>,
@@ -1354,6 +1503,7 @@ impl Renderer {
         copy_fence: &ID3D12Fence,
         value: u64,
     ) -> Result<(), String> {
+        let timed = self.timed.take();
         let mut result = recorded.map_err(|e| format!("recording the draw: {e}"));
         if result.is_ok() {
             match self.list.cast::<ID3D12CommandList>() {
@@ -1362,6 +1512,13 @@ impl Renderer {
                         result = Err(format!("ID3D12CommandQueue::Wait: {e}"));
                     } else {
                         self.queue.ExecuteCommandLists(&[Some(list)]);
+                        if let (Some(slot), Some(t)) = (timed, self.timer.made_mut()) {
+                            t.sent(slot);
+                            #[cfg(test)]
+                            {
+                                self.last_timed = Some(slot);
+                            }
+                        }
                         self.allocator_busy[self.next_allocator] = value;
                         self.next_allocator = (self.next_allocator + 1) % ALLOCATORS;
                         self.keep.push((value, frame.tex.clone()));
@@ -1494,10 +1651,16 @@ impl Renderer {
         if index >= t.images.len() {
             return Err(windows::core::Error::empty());
         }
-        self.begin(&t.pso, frame, None)?;
+        let (pso, format) = (t.pso.clone(), t.format);
+        self.begin(&pso, frame, None)?;
+        self.time_start();
+        self.time_mark();
+        let Some(t) = self.targets.as_ref() else {
+            return Err(windows::core::Error::empty());
+        };
         let mut constants = [0u32; CONSTANTS];
         constants[0] = u32::from(is_linear_source(frame.format));
-        constants[1] = u32::from(is_srgb_target(t.format));
+        constants[1] = u32::from(is_srgb_target(format));
         self.fill(t, index, &constants);
         Ok(())
     }
@@ -1841,10 +2004,12 @@ impl Renderer {
             return Err(windows::core::Error::empty());
         }
         self.begin(&eyes[0].pso, frame, other)?;
+        self.time_start();
         let warped = self.warp(frame, other, stereo);
         if !stereo.pure && stereo.k > 0.0 && stereo.max_shift > 0.0 {
             self.thin_depth(frame, stereo.thin, stereo.inverted);
         }
+        self.time_mark();
         let Some(eyes) = self.eyes.as_ref() else {
             return Err(windows::core::Error::empty());
         };
@@ -2048,6 +2213,7 @@ impl Drop for Renderer {
             }
             std::mem::forget(self.memory.take());
             std::mem::forget(self.thin.take());
+            std::mem::forget(std::mem::take(&mut self.timer));
             std::mem::forget(std::mem::take(&mut self.own));
             std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
         }
@@ -2657,6 +2823,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn steps_are_the_depth_points_the_largest_move_crosses() {
+        // The play file's cap in a square view: 0.0155 of 1440 points.
+        assert_eq!(steps_for(0.0155, 1440, 48), 23);
+        // Never more than asked for, never fewer than the least there is.
+        assert_eq!(steps_for(0.06, 1440, 48), 48);
+        assert_eq!(steps_for(0.001, 1440, 48), 8);
+        assert_eq!(steps_for(0.0155, 0, 48), 8);
+        assert_eq!(steps_for(f32::NAN, 1440, 4), 8);
+    }
+
+    #[test]
     #[ignore]
     fn stereo_offline() {
         let out = PathBuf::from(std::env::var("VR_OUT").unwrap_or_else(|_| ".".into()));
@@ -2751,6 +2928,12 @@ pub(crate) mod tests {
         );
         let aspect = crate::capture::view_aspect(shape, w, h);
         let (th, _) = crate::math::fov_tangents(fov_deg, aspect, false, 1.0);
+        // VR_STEPS_AUTO=1: `stereo_steps_auto`.
+        let steps = if std::env::var("VR_STEPS_AUTO").is_ok_and(|v| v == "1") {
+            steps_for(max_shift, used.0, steps)
+        } else {
+            steps
+        };
         let stereo = Stereo {
             k: crate::math::stereo_shift(0.064 * strength, near, th),
             max_shift,
@@ -2761,6 +2944,15 @@ pub(crate) mod tests {
             fill,
             fill_margin_px,
             fill_blur_px,
+            // VR_WIDE: `stereo_fill_wide`; VR_KNEE: `stereo_knee`.
+            fill_wide: std::env::var("VR_WIDE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
+            knee: std::env::var("VR_KNEE")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.0),
             bars: bars.unwrap_or(if dump.is_some() { 49.0 / 3840.0 } else { 0.0 }),
             alternate: false,
             pure: false,
@@ -2939,8 +3131,9 @@ pub(crate) mod tests {
                     .unwrap();
                 assert!(renderer.wait_idle(20_000));
                 println!(
-                    "{name}: both eyes drawn in {:.2} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
+                    "{name}: both eyes drawn in {:.2} ms; on the card's clock {:?} ms (before the eyes, the eyes, the interface)",
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    renderer.last_time()
                 );
                 for (eye, tex) in [("izq", &left), ("der", &right)] {
                     write_bmp(
@@ -2955,8 +3148,14 @@ pub(crate) mod tests {
             // Timed again now that the pipelines are warm.
             shot(&mut renderer, &frame, None, &stereo, "estereo");
             // And many times, for the least: the card may be busy with something else.
+            // VR_TIMES: how many times.
+            let times: u32 = std::env::var("VR_TIMES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30);
             let mut least = f64::MAX;
-            for _ in 0..30 {
+            let mut card = [f64::MAX; 2];
+            for _ in 0..times {
                 value.set(value.get() + 1);
                 assert!(renderer.ready());
                 let started = std::time::Instant::now();
@@ -2973,8 +3172,47 @@ pub(crate) mod tests {
                     .unwrap();
                 assert!(renderer.wait_idle(20_000));
                 least = least.min(started.elapsed().as_secs_f64() * 1000.0);
+                if let Some(t) = renderer.last_time() {
+                    card = [card[0].min(t[0]), card[1].min(t[1])];
+                }
             }
-            println!("estereo: both eyes drawn in {least:.2} ms at the least, of 30 times");
+            println!("estereo: both eyes drawn in {least:.2} ms at the least, of {times} times");
+            println!(
+                "estereo: on the card's clock, at the least: {:.3} ms before the eyes, {:.3} ms the two eyes",
+                card[0], card[1]
+            );
+            // What the copies at each present take (`capture.rs`): the picture's, and the
+            // interface's of 3840 x 2560, as plain copies between textures of those sizes.
+            let ticks = queue.GetTimestampFrequency().unwrap_or(0);
+            if let Ok(mut timer) =
+                crate::cardtime::Timer::new(&device, ticks, &crate::cardtime::COPIES)
+            {
+                for (what, cw, ch) in [("picture", w, h), ("interface", 3840, 2560)] {
+                    let make = |state| {
+                        committed(
+                            &device,
+                            D3D12_HEAP_TYPE_DEFAULT,
+                            &tex_desc(cw, ch, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE),
+                            state,
+                        )
+                    };
+                    let from = make(D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    let to = make(D3D12_RESOURCE_STATE_COPY_DEST);
+                    let mut least = f64::MAX;
+                    for _ in 0..times {
+                        let mut slot = 0;
+                        run(&device, &queue, |list| {
+                            let running = timer.start(list);
+                            list.CopyResource(&to, &from);
+                            slot = timer.stop(list, running);
+                        });
+                        if let Some(t) = timer.of(slot) {
+                            least = least.min(t.iter().sum());
+                        }
+                    }
+                    println!("estereo: a copy of the {what} ({cw}x{ch}) takes {least:.3} ms on the card's clock at the least");
+                }
+            }
             shot(
                 &mut renderer,
                 &frame,

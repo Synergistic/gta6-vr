@@ -99,6 +99,8 @@ struct Gpu {
     motion_ring: Vec<ID3D12Resource>,
     ring_size: (u32, u32),
     next: usize,
+    /// (0.5.117) `host_timing`: the card's clock around each copy.
+    timer: crate::cardtime::Lazy,
 }
 
 struct State {
@@ -554,6 +556,7 @@ impl Gpu {
             motion_ring: Vec::new(),
             ring_size: (0, 0),
             next: 0,
+            timer: Default::default(),
         })
     }
 
@@ -808,6 +811,17 @@ unsafe fn copy_depth(
     // Into the title's list, right where DLSS is about to read the same depth (so it is in a
     // state a compute shader reads it in). DLSS sets its own heaps, signature and pipeline after
     // this, and larp sets the title's again after DLSS.
+    // (0.5.117) `host_timing`: the card's clock before and after the copy.
+    let ticks = crate::center::TICKS.load(Ordering::Relaxed);
+    let timed = gpu
+        .timer
+        .get(
+            &gpu.device,
+            ticks,
+            &crate::cardtime::DEPTHS,
+            "the depth's copies",
+        )
+        .map(|t| t.start(&glist));
     glist.ResourceBarrier(&[
         transition(
             &target,
@@ -837,6 +851,11 @@ unsafe fn copy_depth(
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
         ),
     ]);
+    // (The engine gives its list to the card later; read `SLOTS` copies on, it has run.)
+    if let (Some(running), Some(t)) = (timed, gpu.timer.made_mut()) {
+        let slot = t.stop(&glist, running);
+        t.sent(slot);
+    }
 
     // The part of the texture the upscaler reads.
     let used_w = ngx_u32(params, c"DLSS.Render.Subrect.Dimensions.Width", reversed)

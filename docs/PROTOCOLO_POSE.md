@@ -78,7 +78,7 @@ llamada del hook para llevar las manos del personaje a los mandos.
 | 0      | u32      | magic        | `0x31485256` ("VRH1") |
 | 4      | u32      | version      | 1 |
 | 8      | u32      | seq          | seqlock |
-| 12     | u32      | flags        | mano izquierda en los bits 0-7, derecha en los bits 8-15: bit0 orientacion valida, bit1 posicion valida, bit2 el mando se esta viendo ahora (si no, las gafas lo estiman). Bit 16 (host 0.4.3): la palanca derecha esta en 112. Bit 20 (valor 1048576, host 0.5.77, mod 0.9.193): la mano izquierda tiene cogido el volante (su `grip` llega a 0); el mod guarda la pistola que llevara en ella |
+| 12     | u32      | flags        | mano izquierda en los bits 0-7, derecha en los bits 8-15: bit0 orientacion valida, bit1 posicion valida, bit2 el mando se esta viendo ahora (si no, las gafas lo estiman). Bit 16 (host 0.4.3): la palanca derecha esta en 112. Bit 20 (valor 1048576, host 0.5.77, mod 0.9.193): la mano izquierda tiene cogido el volante (su `grip` llega a 0); el mod guarda la pistola que llevara en ella. Bits 22 a 28 (host con `padmap::NAV_*`, mod con `vrmenu.rs` `PAD_*`; un host anterior los deja a 0): lo que hace un mando Xbox de verdad en el menu VR del mod: 22 arriba, 23 abajo, 24 izquierda, 25 derecha (palanca izquierda o cruceta), 26 A, 27 B, 28 las dos palancas hundidas (L3+R3). El host los escribe tambien sin mandos Touch, y en cada fotograma mientras alguno este puesto; el mod solo los cree si `seq` ha cambiado en los ultimos 500 ms |
 | 16     | u64      | time_us      | microsegundos desde que empezo la sesion de las gafas |
 | 24     | u32      | head_seq     | el `seq` de VRP1 publicado en el mismo fotograma |
 | 28     | u32      | frame        | contador de fotogramas de las gafas |

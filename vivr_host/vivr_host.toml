@@ -176,6 +176,35 @@ stereo_car_far = 0
 # finger seen from its side) then lose their depth too. Changes while playing. Builds only so far.
 stereo_thin = 0
 
+# (Test) With 3D depth: the gap one eye sees beside something close is filled with the background
+# beside it stretched over the gap, with no seam and no blur: what lies within this many widths of
+# the gap past the edge is spread over the gap and itself (0 = off: stereo_fill, stereo_fill_margin
+# and stereo_fill_blur fill it as before; 1 to 4, try 2). More = a gentler stretch over a wider
+# strip, steadier from frame to frame, and more work for the card (about 0.3 ms a picture for each 1
+# at 2160x1440). stereo_fill_margin still says how far past the edge the fill starts; stereo_fill
+# and stereo_fill_blur are not used with it. Changes while playing. Builds only so far.
+stereo_fill_wide = 0
+
+# (Test) With 3D depth: how softly a close thing's shift comes to stereo_max (0 = cut off, as before;
+# up to 1, try 1). Cut off, everything closer than one distance (about 0.6 m at stereo_strength 1
+# and stereo_max 0.015: in a car, most of the cabin) has the same shift and is seen flat at that
+# distance. With this the shift of closer things grows ever more slowly instead and never stops
+# growing: a closer thing is always seen closer, only less so than it is, and nothing moves further
+# than stereo_max. At 1 things from about 2 m in are already seen a little farther than they are.
+# Changes while playing. Builds only so far.
+stereo_knee = 0
+
+# (Test) With 3D depth: no more search steps than the largest shift crosses points of the game's
+# depth (and never more than stereo_steps). The depth has no more to find than that, and the card
+# has about half the work for each eye at stereo_max 0.015. Leaves and other fine things at many
+# depths can come out a little different. Changes while playing. Builds only so far.
+stereo_steps_auto = false
+
+# Writes in vivr_host.log (with stats = true) what this mod's own work takes on the card for each of
+# the game's pictures: its copy, the copy of its depth, the pictures of the two eyes ("stats:
+# host_timing: ..."). A few readings of the card's clock for each picture. Changes while playing.
+host_timing = false
+
 # Only to force an OpenXR runtime other than the one active in Windows:
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"
 

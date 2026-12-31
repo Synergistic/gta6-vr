@@ -143,6 +143,13 @@ struct Shared {
     real_stick: Option<([f32; 2], Instant)>,
     /// For the log: a real pad is plugged in (`None`: the game has not asked yet).
     real_said: Option<bool>,
+    /// A real pad in the mod's menu (padmap.rs `NAV_*`) as the game last read it, and when.
+    real_nav: Option<(u32, Instant)>,
+    /// A real pad's both sticks pressed (the mod's menu; padmap.rs), the clock it counts on, and
+    /// (for the log) whether a hold is the menu's now.
+    both: crate::padmap::BothSticks,
+    born: Option<Instant>,
+    both_said: bool,
 }
 
 impl Shared {
@@ -344,6 +351,10 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     hand_walk_logged: None,
     real_stick: None,
     real_said: None,
+    real_nav: None,
+    both: crate::padmap::BothSticks::NEW,
+    born: None,
+    both_said: false,
     focused: false,
     phone: false,
     phone_dpad: 0,
@@ -375,6 +386,15 @@ pub(crate) fn real_right_stick() -> Option<[f32; 2]> {
         .real_stick
         .filter(|(_, at)| at.elapsed() < STRAFE_STALE)
         .map(|(s, _)| s)
+}
+
+/// What a real pad does in the mod's menu now (padmap.rs `NAV_*`: left stick or direction pad, A,
+/// B, both sticks pressed); 0: none is plugged in, or the game has not read it for a moment.
+pub(crate) fn menu_nav() -> u32 {
+    shared()
+        .real_nav
+        .filter(|(_, at)| at.elapsed() < STRAFE_STALE)
+        .map_or(0, |(n, _)| n)
 }
 
 /// The game's rumble on slot 0 now, 0 to 1: (left motor, right motor).
@@ -471,6 +491,35 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 Instant::now(),
             )
         });
+        // A real pad moves the mod's menu as the controllers do: told to the mod as it is read
+        // here (xr.rs), before anything is taken from the game.
+        s.real_nav = real_pad.then(|| {
+            (
+                crate::padmap::menu_nav(to_pad(&(*state).pad)),
+                Instant::now(),
+            )
+        });
+        // Both sticks pressed on it open and close that menu: kept from the game (its bullet time)
+        // while held, and a short press is given when it ends (padmap.rs `BothSticks`). Only while
+        // the mod is there (its hook calls go on, or its menu is open).
+        let menu_early = s.menu_open();
+        let mod_there = menu_early
+            || s.game_at
+                .is_some_and(|t| Instant::now().duration_since(t) < STRAFE_STALE);
+        let real_buttons = if real_pad { (*state).pad.buttons } else { 0 };
+        let now_ms = s
+            .born
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            .as_millis() as u64;
+        let seen_buttons = s.both.step(real_buttons, real_pad && mod_there, now_ms);
+        let both_held = s.both.held_on(now_ms);
+        if both_held != s.both_said {
+            s.both_said = both_held;
+            if both_held {
+                log!("pad: both sticks held on the real pad: the mod's menu opens or closes, the game does not see them");
+            }
+        }
         if s.real_said != Some(real_pad) {
             s.real_said = Some(real_pad);
             log!(
@@ -485,7 +534,14 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         if !s.active {
             // No controllers: a real pad stays as it is, but for the aim the mod asks for. The
             // room step's push (a test with the simulated head and no pad) is given as a pad.
-            if !((real_pad || step.is_some()) && (strafe || s.own_packets || step.is_some())) {
+            // (Nor while the mod's menu is open, when the game gets the pad at rest, or both
+            // sticks pressed are kept from the game.)
+            let ours = strafe
+                || s.own_packets
+                || step.is_some()
+                || menu_early
+                || seen_buttons != real_buttons;
+            if !((real_pad || step.is_some()) && ours) {
                 AIMING.store(
                     on_foot && real_pad && (*state).pad.left_trigger > 128,
                     Ordering::Relaxed,
@@ -511,7 +567,10 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             );
         }
         let real = if real_pad {
-            to_pad(&(*state).pad)
+            Pad {
+                buttons: seen_buttons,
+                ..to_pad(&(*state).pad)
+            }
         } else {
             Pad::default()
         };

@@ -235,6 +235,95 @@ pub fn either_stick(controllers: [f32; 2], real: Option<[f32; 2]>) -> [f32; 2] {
     }
 }
 
+/// What a real pad does in the mod's menu, as the mod is told it (VRH1 flags, bits 22 to 28): the
+/// left stick or the direction pad moves, A chooses, B goes back, and both sticks pressed (L3+R3)
+/// held on open or close it, as with the controllers.
+pub const NAV_UP: u32 = 1 << 22;
+pub const NAV_DOWN: u32 = 1 << 23;
+pub const NAV_LEFT: u32 = 1 << 24;
+pub const NAV_RIGHT: u32 = 1 << 25;
+pub const NAV_SELECT: u32 = 1 << 26;
+pub const NAV_BACK: u32 = 1 << 27;
+pub const NAV_BOTH: u32 = 1 << 28;
+pub const NAV_MASK: u32 = 0x7F << 22;
+/// The left stick counts as a direction in the menu from here (the mod's own `STICK_ON` for the
+/// controllers' stick).
+const NAV_STICK_ON: i32 = 32767 * 6 / 10;
+
+/// The `NAV_*` bits of a real pad as XInput gives it (before anything is taken from the game).
+pub fn menu_nav(real: Pad) -> u32 {
+    let bit = |on: bool, b: u32| if on { b } else { 0 };
+    let has = |b: u16| real.buttons & b != 0;
+    let (x, y) = (i32::from(real.lx), i32::from(real.ly));
+    bit(y > NAV_STICK_ON || has(DPAD_UP), NAV_UP)
+        | bit(y < -NAV_STICK_ON || has(DPAD_DOWN), NAV_DOWN)
+        | bit(x < -NAV_STICK_ON || has(DPAD_LEFT), NAV_LEFT)
+        | bit(x > NAV_STICK_ON || has(DPAD_RIGHT), NAV_RIGHT)
+        | bit(has(A), NAV_SELECT)
+        | bit(has(B), NAV_BACK)
+        | bit(has(LEFT_THUMB) && has(RIGHT_THUMB), NAV_BOTH)
+}
+
+/// Both sticks pressed on a real pad: held on they open or close the mod's menu, and the game
+/// (whose bullet time they are) must not see that. So the game sees neither stick pressed while
+/// both are held; a press shorter than [`TAP_MS`] is given to the game when it ends, for
+/// [`PULSE_MS`] (bullet time still works, a moment later); a longer one is the menu's alone. A
+/// stick still pressed after the other was let go stays hidden until it is let go too.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct BothSticks {
+    /// Since when both are held (`None`: they are not).
+    since: Option<u64>,
+    /// Both were held and a stick is still pressed.
+    taken: bool,
+    pulse_until: u64,
+}
+
+impl BothSticks {
+    pub const NEW: Self = Self {
+        since: None,
+        taken: false,
+        pulse_until: 0,
+    };
+
+    /// The real pad's `buttons` as the game is to see them at `now_ms` (any clock that only goes
+    /// forward). `on`: the mod is there to open its menu; without it nothing is changed.
+    pub fn step(&mut self, buttons: u16, on: bool, now_ms: u64) -> u16 {
+        const THUMBS: u16 = LEFT_THUMB | RIGHT_THUMB;
+        if !on {
+            *self = Self::NEW;
+            return buttons;
+        }
+        let pressed = buttons & THUMBS;
+        if pressed == THUMBS {
+            self.since.get_or_insert(now_ms);
+            self.taken = true;
+        } else {
+            if let Some(since) = self.since.take() {
+                if now_ms.saturating_sub(since) < TAP_MS {
+                    self.pulse_until = now_ms + PULSE_MS;
+                }
+            }
+            if pressed == 0 {
+                self.taken = false;
+            }
+        }
+        let mut out = buttons;
+        if self.taken {
+            out &= !THUMBS;
+        }
+        if now_ms < self.pulse_until {
+            out |= THUMBS;
+        }
+        out
+    }
+
+    /// Both have been held for longer than a short press: the hold is the menu's.
+    pub fn held_on(&self, now_ms: u64) -> bool {
+        self.since
+            .is_some_and(|since| now_ms.saturating_sub(since) >= TAP_MS)
+    }
+}
+
 /// Of two sticks, the one pushed further.
 fn further(a: (i16, i16), b: (i16, i16)) -> (i16, i16) {
     let m = |s: (i16, i16)| i64::from(s.0).pow(2) + i64::from(s.1).pow(2);
@@ -1370,5 +1459,78 @@ mod tests {
         assert_eq!((m.lx, m.ly), (0, -20000));
         assert_eq!((m.rx, m.ry), (0, -30000));
         assert_eq!(a.merged(Pad::default()), a);
+    }
+
+    #[test]
+    fn a_real_pad_moves_the_mods_menu() {
+        let pad = |buttons: u16, lx: i16, ly: i16| Pad {
+            buttons,
+            lx,
+            ly,
+            ..Pad::default()
+        };
+        assert_eq!(menu_nav(Pad::default()), 0);
+        // The left stick, past the same push as the controllers' stick; not a small one.
+        assert_eq!(menu_nav(pad(0, 0, 30000)), NAV_UP);
+        assert_eq!(menu_nav(pad(0, 0, i16::MIN)), NAV_DOWN);
+        assert_eq!(menu_nav(pad(0, -25000, 0)), NAV_LEFT);
+        assert_eq!(menu_nav(pad(0, 25000, 0)), NAV_RIGHT);
+        assert_eq!(menu_nav(pad(0, 15000, -15000)), 0);
+        // The direction pad, A, B; what the menu does not use is nothing.
+        assert_eq!(menu_nav(pad(DPAD_UP, 0, 0)), NAV_UP);
+        assert_eq!(menu_nav(pad(DPAD_DOWN | A, 0, 0)), NAV_DOWN | NAV_SELECT);
+        assert_eq!(menu_nav(pad(DPAD_LEFT | B, 0, 0)), NAV_LEFT | NAV_BACK);
+        assert_eq!(menu_nav(pad(DPAD_RIGHT, 0, 0)), NAV_RIGHT);
+        assert_eq!(menu_nav(pad(X | Y | START | BACK | LEFT_SHOULDER, 0, 0)), 0);
+        // Both sticks pressed, not one.
+        assert_eq!(menu_nav(pad(LEFT_THUMB, 0, 0)), 0);
+        assert_eq!(menu_nav(pad(LEFT_THUMB | RIGHT_THUMB, 0, 0)), NAV_BOTH);
+        // The right stick and the triggers are not the menu's.
+        let other = Pad {
+            rx: 32767,
+            ry: -32767,
+            lt: 255,
+            rt: 255,
+            ..Pad::default()
+        };
+        assert_eq!(menu_nav(other), 0);
+        // Every bit is inside the mask, and the mask is clear of the other VRH1 flags.
+        let all = menu_nav(pad(A | B | LEFT_THUMB | RIGHT_THUMB | 0xF, 0, 0));
+        assert_eq!(all & !NAV_MASK, 0);
+        assert_eq!(NAV_MASK & 0x003F_FFFF, 0);
+    }
+
+    #[test]
+    fn both_sticks_held_are_the_menus_and_a_short_press_the_games() {
+        const BOTH: u16 = LEFT_THUMB | RIGHT_THUMB;
+        // Without the mod nothing is changed.
+        let mut c = BothSticks::default();
+        assert_eq!(c.step(BOTH | A, false, 0), BOTH | A);
+        // One stick alone is the game's as ever.
+        assert_eq!(c.step(LEFT_THUMB | A, true, 10), LEFT_THUMB | A);
+        assert_eq!(c.step(0, true, 20), 0);
+        // A short press of both: hidden while held, given when it ends, for a moment.
+        assert_eq!(c.step(BOTH | A, true, 100), A);
+        assert_eq!(c.step(BOTH, true, 300), 0);
+        assert!(!c.held_on(300));
+        assert_eq!(c.step(0, true, 350), BOTH);
+        assert_eq!(c.step(X, true, 350 + PULSE_MS - 1), BOTH | X);
+        assert_eq!(c.step(X, true, 350 + PULSE_MS), X);
+        // A long hold (the menu): the game never sees it, nor the stick let go last.
+        assert_eq!(c.step(BOTH, true, 1000), 0);
+        assert_eq!(c.step(BOTH, true, 1000 + TAP_MS), 0);
+        assert!(c.held_on(1000 + TAP_MS));
+        assert_eq!(c.step(RIGHT_THUMB, true, 1700), 0);
+        assert!(!c.held_on(1700));
+        assert_eq!(c.step(RIGHT_THUMB | B, true, 1900), B);
+        assert_eq!(c.step(0, true, 2000), 0);
+        // And after that a stick is the game's again.
+        assert_eq!(c.step(RIGHT_THUMB, true, 2100), RIGHT_THUMB);
+        // A short press whose second stick stays down: the game gets the press, then nothing
+        // more of that stick until it is let go.
+        assert_eq!(c.step(BOTH, true, 3000), 0);
+        assert_eq!(c.step(LEFT_THUMB, true, 3100), BOTH);
+        assert_eq!(c.step(LEFT_THUMB, true, 3100 + PULSE_MS), 0);
+        assert_eq!(c.step(0, true, 3400), 0);
     }
 }

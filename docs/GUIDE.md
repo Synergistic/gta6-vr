@@ -337,7 +337,9 @@ The other Ctrl/Shift + numpad keys are developer tests: avoid them while playing
 
 ## The VR menu
 
-Open it with **both sticks held in for half a second**, or **Ctrl+Alt+M**. The left stick or the
+Open it with **both sticks held in for half a second**, or **Ctrl+Alt+M**. An Xbox pad works the
+same way: both of its sticks held in, then its left stick or direction pad, A and B (a short press
+of both sticks is still the game's bullet time, given when you let go). The left stick or the
 direction pad moves: up and down pick a row, left and right change its value. **A** chooses and
 **B** goes back (on the first page, B closes the menu). On a row that opens a page, right opens it
 and left goes back a page. With the keyboard: arrows, Enter, Backspace. You don't walk while the

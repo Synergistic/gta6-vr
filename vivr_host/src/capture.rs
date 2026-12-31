@@ -162,6 +162,9 @@ struct Gpu {
     ui_desc: (u64, u32, DXGI_FORMAT),
     /// The last interface larp handed over that was copied (its `frame`).
     ui_frame: u64,
+    /// (0.5.117) `host_timing`: the card's clock around each copy.
+    timer: crate::cardtime::Lazy,
+    ticks: u64,
 }
 
 struct Capture {
@@ -357,6 +360,8 @@ impl Gpu {
             ui_ring: Vec::new(),
             ui_desc: (0, 0, DXGI_FORMAT(0)),
             ui_frame: 0,
+            timer: Default::default(),
+            ticks: queue.GetTimestampFrequency().unwrap_or(0),
         })
     }
 
@@ -708,6 +713,16 @@ unsafe fn copy_frame(
     allocator.Reset()?;
     gpu.list.Reset(allocator, None)?;
     let tex = &gpu.ring[slot].clone();
+    // (0.5.117) `host_timing`: the card's clock before and after the copies.
+    let timed = gpu
+        .timer
+        .get(
+            &gpu.device,
+            gpu.ticks,
+            &crate::cardtime::COPIES,
+            "the copies",
+        )
+        .map(|t| t.start(&gpu.list));
     gpu.list.ResourceBarrier(&[
         transition(
             &back,
@@ -765,9 +780,16 @@ unsafe fn copy_frame(
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
         ),
     ]);
+    let timed = match (timed, gpu.timer.made_mut()) {
+        (Some(running), Some(t)) => Some(t.stop(&gpu.list, running)),
+        _ => None,
+    };
     gpu.list.Close()?;
     let list: ID3D12CommandList = gpu.list.cast()?;
     cap.queue.ExecuteCommandLists(&[Some(list)]);
+    if let (Some(slot), Some(t)) = (timed, gpu.timer.made_mut()) {
+        t.sent(slot);
+    }
     gpu.next_fence += 1;
     cap.queue.Signal(&gpu.fence, gpu.next_fence)?;
     gpu.allocator_fence[a] = gpu.next_fence;

@@ -180,6 +180,9 @@ pub(crate) struct Config {
     pub stereo_max: f32,
     /// Places along the row looked at for each point (more: finer, slower).
     pub stereo_steps: u32,
+    /// (0.5.117) No more places along the row than the largest move crosses points of the depth
+    /// (and at most `stereo_steps`): the same picture for less of the card. render.rs, `steps_for`.
+    pub stereo_steps_auto: bool,
     /// The widest each eye's picture is made, pixels (0: as wide as the game's).
     pub stereo_width: u32,
     /// Show the depth instead of the picture (to check it).
@@ -204,6 +207,13 @@ pub(crate) struct Config {
     pub stereo_fill_margin: f32,
     /// The gap's fill blurred over places this many pixels apart (0: not blurred).
     pub stereo_fill_blur: f32,
+    /// (0.5.117) The gap is filled with the far side beside it stretched over it: what lies within
+    /// this many widths of the gap past the rim is spread over the gap and itself, with no seam and
+    /// no blur (0: off, the three settings above; 1 to 4). render.rs.
+    pub stereo_fill_wide: f32,
+    /// (0.5.117) The move sideways comes to `stereo_max` softly over this part of it (0: cut off at
+    /// it, and all that is nearer than one distance is seen flat there; 1: softly all the way).
+    pub stereo_knee: f32,
     /// The hooks that find the depth are installed at the game's start (read then only).
     pub stereo_hooks: bool,
     /// Alternate-eye stereo: while the mod moves the game's camera to the left and the right eye
@@ -225,6 +235,9 @@ pub(crate) struct Config {
     pub dlss_center_show: bool,
     /// (0.5.112) Measures on the card what the upscaling takes (in the log's stats).
     pub dlss_timing: bool,
+    /// (0.5.117) Measures on the card what this DLL's own work takes: the copies of each picture and
+    /// of its depth, the eyes' pictures (in the log's stats). cardtime.rs.
+    pub host_timing: bool,
     /// (0.5.62) With pure alternate eyes: the other eye of every frame is made by us (othereye.rs)
     /// and not by PureDark's add-on, which is then only for what this cannot do. Read live.
     pub own_other_eye: bool,
@@ -332,6 +345,7 @@ impl Config {
         stereo_near: 0.12,
         stereo_max: 0.03,
         stereo_steps: 48,
+        stereo_steps_auto: false,
         stereo_width: 0,
         stereo_show_depth: false,
         puredark_near: 0.75,
@@ -341,6 +355,8 @@ impl Config {
         stereo_fill: 1.0,
         stereo_fill_margin: 0.0,
         stereo_fill_blur: 0.0,
+        stereo_fill_wide: 0.0,
+        stereo_knee: 0.0,
         stereo_hooks: true,
         stereo_alternate: false,
         stereo_alternate_pure: false,
@@ -349,6 +365,7 @@ impl Config {
         dlss_center_edges: 1.0,
         dlss_center_show: false,
         dlss_timing: false,
+        host_timing: false,
         own_other_eye: false,
         ui_panel: true,
         ui_capture: true,
@@ -677,6 +694,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .ok()
                 .map(|x| c.stereo_steps = x.clamp(8, 160))
                 .is_some(),
+            "stereo_steps_auto" => parse_bool(v).map(|x| c.stereo_steps_auto = x).is_some(),
             "stereo_width" => v
                 .parse::<u32>()
                 .ok()
@@ -705,6 +723,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .is_some(),
             "dlss_center_show" => parse_bool(v).map(|x| c.dlss_center_show = x).is_some(),
             "dlss_timing" => parse_bool(v).map(|x| c.dlss_timing = x).is_some(),
+            "host_timing" => parse_bool(v).map(|x| c.host_timing = x).is_some(),
             "stereo_fill" => parse_f32(v, 0.0, 1.0).map(|x| c.stereo_fill = x).is_some(),
             "stereo_fill_margin" => parse_f32(v, 0.0, 16.0)
                 .map(|x| c.stereo_fill_margin = x)
@@ -712,6 +731,10 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stereo_fill_blur" => parse_f32(v, 0.0, 32.0)
                 .map(|x| c.stereo_fill_blur = x)
                 .is_some(),
+            "stereo_fill_wide" => parse_f32(v, 0.0, 4.0)
+                .map(|x| c.stereo_fill_wide = x)
+                .is_some(),
+            "stereo_knee" => parse_f32(v, 0.0, 1.0).map(|x| c.stereo_knee = x).is_some(),
             "ui_panel" | "panel_hud" => parse_bool(v).map(|x| c.ui_panel = x).is_some(),
             "ui_capture" | "hud_propio" => parse_bool(v).map(|x| c.ui_capture = x).is_some(),
             "start_fixes" => parse_bool(v).map(|x| c.start_fixes = x).is_some(),
@@ -887,6 +910,13 @@ pub(crate) fn load(first: bool) {
         c.stereo_car_far
     );
     crate::log!("settings (0.5.116): stereo_thin={}", c.stereo_thin);
+    crate::log!(
+        "settings (0.5.117): stereo_fill_wide={} stereo_knee={} stereo_steps_auto={} host_timing={}",
+        c.stereo_fill_wide,
+        c.stereo_knee,
+        c.stereo_steps_auto,
+        c.host_timing
+    );
     crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!(
         "settings: control_mode={}",
@@ -966,6 +996,16 @@ mod tests {
             [2, 8, 0, 0]
         );
         assert!(!parse("hdr_off = false\n").0.hdr_off && parse("").0.hdr_off);
+        // (0.5.117) Off unless asked for, and kept in their ranges.
+        let c = parse("").0;
+        assert!(c.stereo_fill_wide == 0.0 && c.stereo_knee == 0.0);
+        assert!(!c.stereo_steps_auto && !c.host_timing);
+        let (c, _, bad) = parse(
+            "stereo_fill_wide = 9\nstereo_knee = 0,5\nstereo_steps_auto = true\nhost_timing = true\n",
+        );
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(c.stereo_fill_wide == 4.0 && c.stereo_knee == 0.5);
+        assert!(c.stereo_steps_auto && c.host_timing);
         assert_eq!(parse("").0.move_dir, MoveDir::Hand);
         assert_eq!(
             parse("direccion_paso = \"cabeza\"").0.move_dir,

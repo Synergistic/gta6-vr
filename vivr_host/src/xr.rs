@@ -1713,6 +1713,8 @@ impl<'a> Session<'a> {
 
     /// Publishes where the two controllers are at `time` (the head's time), for the mod's arms.
     unsafe fn publish_hands(&mut self, touch: Option<Touch>, time: xr::Time) {
+        // A real pad moves the mod's menu too (pad.rs `menu_nav`): told with or without controllers.
+        shm::set_pad_nav(pad::menu_nav());
         let (Some(input), Some(spaces)) = (self.rt.input.as_ref(), self.hand_spaces.as_ref())
         else {
             return;
@@ -2133,18 +2135,26 @@ impl<'a> Session<'a> {
         };
         // The picture as the game drew it (not as `image_scale` shows it).
         let (th, _) = math::fov_tangents(fov_deg, frame.aspect, cfg.fov_horizontal, 1.0);
+        // (A part of a 16:9 picture's width: the same angle in a narrower view.)
+        let max_shift =
+            cfg.stereo_max * frame.width as f32 / (frame.height.max(1) as f32 * frame.aspect);
         Stereo {
             k: math::stereo_shift(self.ipd * cfg.stereo_strength, cfg.stereo_near, th),
-            // (A part of a 16:9 picture's width: the same angle in a narrower view.)
-            max_shift: cfg.stereo_max * frame.width as f32
-                / (frame.height.max(1) as f32 * frame.aspect),
-            steps: cfg.stereo_steps,
+            max_shift,
+            steps: match &frame.depth {
+                Some(d) if cfg.stereo_steps_auto => {
+                    crate::render::steps_for(max_shift, d.used.0, cfg.stereo_steps)
+                }
+                _ => cfg.stereo_steps,
+            },
             inverted: true,
             show_depth: cfg.stereo_show_depth,
             bars: cfg.stereo_bars,
             fill: cfg.stereo_fill,
             fill_margin_px: cfg.stereo_fill_margin,
             fill_blur_px: cfg.stereo_fill_blur,
+            fill_wide: cfg.stereo_fill_wide,
+            knee: cfg.stereo_knee,
             alternate: cfg.stereo_alternate,
             pure: cfg.stereo_alternate && cfg.stereo_alternate_pure,
             aim: self.aim_shift,
@@ -3515,6 +3525,28 @@ impl<'a> Session<'a> {
                     "stats: dlss_timing: {:.2} ms on the card for each upscaling ({n} measured, dlss_center={})",
                     ns as f64 / n.max(1) as f64 / 1e6,
                     cfg.dlss_center
+                );
+            }
+            if cfg.host_timing {
+                // (0.5.117) What this DLL takes from the card, which the game fills.
+                let (n, draw, draw_least) = crate::cardtime::DRAWS.take();
+                let (copies, copy, copy_least) = crate::cardtime::COPIES.take();
+                let (depths, depth, depth_least) = crate::cardtime::DEPTHS.take();
+                let drawn: f64 = draw.iter().sum();
+                let all = n as f64 * drawn + copies as f64 * copy[0] + depths as f64 * depth[0];
+                log!(
+                    "stats: host_timing: for each game picture the card took {:.2} ms on the headset's draws ({:.2} before the eyes, {:.2} the two eyes, {:.2} the interface; least {:.2}; {n} measured), {:.2} ms copying it (least {:.2}; {copies}) and {:.2} ms copying its depth (least {:.2}; {depths}): {:.1} ms of the card in each second, {:.3} ms for each headset frame; a headset frame without a new picture draws nothing here",
+                    drawn,
+                    draw[0],
+                    draw[1],
+                    draw[2],
+                    draw_least,
+                    copy[0],
+                    copy_least,
+                    depth[0],
+                    depth_least,
+                    all / f64::from(secs),
+                    all / f64::from(s.frames.max(1))
                 );
             }
             if self.square != 0.0 {

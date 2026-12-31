@@ -377,7 +377,12 @@ pub(crate) fn publish_hands(
         wr32(
             p,
             12,
-            (hands[0].flags & 0xFF) | ((hands[1].flags & 0xFF) << 8) | stick | left | pressed,
+            (hands[0].flags & 0xFF)
+                | ((hands[1].flags & 0xFF) << 8)
+                | stick
+                | left
+                | pressed
+                | PAD_NAV.load(Ordering::Relaxed),
         );
         let [sx, sy] = right_stick.unwrap_or([0.0; 2]);
         wr32(p, 112, sx.to_bits());
@@ -405,8 +410,41 @@ pub(crate) fn publish_hands(
     }
 }
 
+/// VRH1 flags, bits 22 to 28 (`padmap::NAV_*`): what a real pad does in the mod's menu, as last
+/// told (the left stick or the direction pad, A, B, both sticks pressed).
+static PAD_NAV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Tells the mod what a real pad does in its menu (`padmap::NAV_*` bits). The XR thread, every
+/// headset frame, with or without controllers: written when it changes, and again on every frame
+/// while anything is held, so that the mod (which only believes a block that goes on changing)
+/// never keeps a button the host stopped telling.
+pub(crate) fn set_pad_nav(nav: u32) {
+    let nav = nav & crate::padmap::NAV_MASK;
+    let was = PAD_NAV.swap(nav, Ordering::Relaxed);
+    if nav == 0 && was == 0 {
+        return;
+    }
+    let p = HANDS.load(Ordering::Acquire);
+    if p == 0 {
+        return;
+    }
+    // SAFETY: as in `publish_hands` (the same writer thread); only the flags' own bits change.
+    unsafe {
+        let mut seq = rd32(p, 8).wrapping_add(1) | 1;
+        if seq == u32::MAX {
+            seq = 1;
+        }
+        wr32(p, 8, seq);
+        fence(Ordering::SeqCst);
+        wr32(p, 12, (rd32(p, 12) & !crate::padmap::NAV_MASK) | nav);
+        fence(Ordering::SeqCst);
+        wr32(p, 8, seq.wrapping_add(1));
+    }
+}
+
 /// Marks the hands as gone (no controllers, or the headset went away).
 pub(crate) fn unpublish_hands() {
+    PAD_NAV.store(0, Ordering::Relaxed);
     let p = HANDS.load(Ordering::Acquire);
     if p == 0 {
         return;
