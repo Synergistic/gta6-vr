@@ -286,6 +286,8 @@ unsafe extern "system" fn hook_create_swap_chain_for_hwnd(
     let hr = orig(this, device, hwnd, desc, fullscreen, output, out);
     if hr.is_ok() && !out.is_null() && !(*out).is_null() && !device.is_null() {
         let chain = *out;
+        // (0.5.116) For "Exit game" in the VR menu.
+        crate::exit::note_window(hwnd);
         guarded("the swap chain hook", || on_swap_chain(chain, device));
     }
     hr

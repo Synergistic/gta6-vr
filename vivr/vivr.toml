@@ -35,6 +35,10 @@ follow_head = true
 # Where the eyes are from the head bone, in metres: forward and up.
 eye_forward = 0.10
 eye_up = 0.07
+# The same in a vehicle (also VR menu > Game > Vehicles > Seat height / Seat forward). Lower
+# veh_eye_up (down to -0.30) if you look out at the top of the windscreen, then recenter.
+veh_eye_forward = 0.10
+veh_eye_up = 0.02
 # Smoothing when following the head, in seconds (0 = none). Removes the bob of the steps.
 head_smooth = 0.05
 

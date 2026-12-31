@@ -73,6 +73,8 @@ enum Act {
     /// The weapon in the hand back as the game holds it (adjust.rs).
     Unadjust,
     Close,
+    /// Closes the game, through the host (`vivr_host_exit`), at the second press.
+    Exit,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -190,7 +192,11 @@ static MAIN: &[Item] = &[
         6,
         "Two hands, aim dot, kick, reloading and throwing by hand.",
     ),
-    page("Game", 4, "Sharp picture, sidestep, body turn."),
+    page(
+        "Game",
+        4,
+        "Sharp picture, sidestep, body turn, vehicles, exit the game.",
+    ),
     page(
         "Sharp and smooth",
         11,
@@ -370,16 +376,29 @@ static GAME: &[Item] = &[
     flag("Sidestep", "strafe", M, true, "On foot, the body keeps facing ahead when you walk sideways or backwards."),
     flag("Food from chest", "body_food", M, true,
         "Left hand to the left of your chest: close the grip and go straight up to your mouth to eat food or medicine you carry. Kept still, the grip opens the weapon wheel."),
-    flag("Lean on the bike", "bike_lean", M, true,
-        "On a motorbike or a bicycle, lean your body ahead or back to move the rider's weight."),
-    flag("Turn with the chute", "chute_turns", M, true,
-        "Under the parachute the view turns with the body. Off: it stays, and you turn your head."),
     flag("Doors by hand", "hand_doors", M, true,
         "Close a grip on a door and move it with your hand, or push it open."),
     flag("Eye camera (test)", "eye_follow", M, false,
         "Experimental: the view sits at the character's eyes, turned to where you look, smoothed against sickness."),
     flag("Climb by hand", "climb_hands", M, true,
         "On a ladder, close your hand on a rung (grip) and pull down to climb, push up to go down. The stick works too."),
+    page("Vehicles", 12, "Where your eyes sit in a vehicle, leaning on a bike, the parachute."),
+    act("Exit game", Act::Exit,
+        "Closes the game as it is: save first. Press A, then A again."),
+];
+
+/// In a vehicle.
+static VEHICLES: &[Item] = &[
+    num("Seat height", "veh_eye_up", M, (-0.30, 0.20, 0.01, 2), "m", 0.02,
+        "In a vehicle: how far above the character's head your eyes sit. Lower it if you look out at the top of the windscreen, then Recenter."),
+    num("Seat forward", "veh_eye_forward", M, (-0.10, 0.30, 0.01, 2), "m", 0.10,
+        "In a vehicle: how far ahead of the character's head your eyes sit."),
+    num("Flat far scenery", "stereo_car_far", H, (0.0, 30.0, 1.0, 0), "m", 0.0,
+        "In a vehicle, with 3D depth: what is farther than this is one flat backdrop (0 = off; try 6). Against rain and dirt on the glass looking smeared."),
+    flag("Lean on the bike", "bike_lean", M, true,
+        "On a motorbike or a bicycle, lean your body ahead or back to move the rider's weight."),
+    flag("Turn with the chute", "chute_turns", M, true,
+        "Under the parachute the view turns with the body. Off: it stays, and you turn your head."),
 ];
 
 static BODY: &[Item] = &[
@@ -552,6 +571,7 @@ fn page_items(n: u8) -> &'static [Item] {
         9 => HOLDING,
         10 => DASH,
         11 => SMOOTH,
+        12 => VEHICLES,
         1 => PICTURE,
         2 => HUD,
         3 => CONTROLS,
@@ -573,6 +593,7 @@ fn page_title(n: u8) -> &'static str {
         9 => "Holding them",
         10 => "Radar on the dash",
         11 => "Sharp and smooth",
+        12 => "Vehicles",
         _ => "VR",
     }
 }
@@ -934,6 +955,21 @@ static BEAT: AtomicU32 = AtomicU32::new(0);
 
 type OpenFileMappingW = unsafe extern "system" fn(u32, i32, *const u16) -> *mut c_void;
 type MapViewOfFile = unsafe extern "system" fn(*mut c_void, u32, u32, u32, usize) -> *mut c_void;
+
+/// Asks the host to close the game (its export `vivr_host_exit`, host 0.5.116): it closes the
+/// game's window as its X would, and ends the program if that is not taken. `false`: no such host.
+fn ask_host_exit() -> bool {
+    // SAFETY: looks an export up in a loaded DLL; the host's takes nothing and returns at once.
+    unsafe {
+        match viper::host::resolve_proc("vivr_host.dll", "vivr_host_exit") {
+            Some(p) => {
+                let f: unsafe extern "system" fn() -> u32 = core::mem::transmute(p);
+                f() != 0
+            }
+            None => false,
+        }
+    }
+}
 
 fn kernel(name: &str) -> Option<*const c_void> {
     unsafe {
@@ -1315,6 +1351,8 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "hide_clothes" => b(c.hide_clothes),
         "turn_body" => b(c.turn_body),
         "turn_angle" => c.turn_angle,
+        "veh_eye_up" => c.veh_eye_up,
+        "veh_eye_forward" => c.veh_eye_forward,
         "strafe" => b(c.strafe),
         "aim_dot" => b(crate::DOT_ON.load(Ordering::Relaxed)),
         "camera_lead" => b(c.camera_lead),
@@ -1412,6 +1450,8 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "hide_clothes" => c.hide_clothes = on,
         "turn_body" => c.turn_body = on,
         "turn_angle" => c.turn_angle = v,
+        "veh_eye_up" => c.veh_eye_up = v,
+        "veh_eye_forward" => c.veh_eye_forward = v,
         "strafe" => c.strafe = on,
         "camera_lead" => c.camera_lead = on,
         "head_position" => c.head_position = on,
@@ -1549,6 +1589,8 @@ struct Menu {
     placed: f32,
     /// A calibration was asked from the menu: save what it measures.
     calib_asked: bool,
+    /// "Exit game" was pressed once: the next press on it closes the game.
+    exit_armed: bool,
     /// The weapon in the hand and its name, for its page.
     weapon: (u32, String),
 }
@@ -1565,6 +1607,7 @@ impl Menu {
             shown: None,
             placed: f32::NAN,
             calib_asked: false,
+            exit_armed: false,
             weapon: (0, String::new()),
         }
     }
@@ -1642,6 +1685,10 @@ impl Menu {
         let items = page_items(page);
         let item = items[sel.min(items.len() - 1)];
         let count = items.len();
+        // "Exit game" asks twice: anything else in between takes the first press back.
+        let exit_again =
+            self.exit_armed && n == Nav::Select && matches!(item.kind, Kind::Act(Act::Exit));
+        self.exit_armed = false;
         match n {
             Nav::Up => self.stack.last_mut().unwrap().1 = (sel + count - 1) % count,
             Nav::Down => self.stack.last_mut().unwrap().1 = (sel + 1) % count,
@@ -1654,6 +1701,14 @@ impl Menu {
                             self.set(g, &item, w);
                         }
                     }
+                } else if n == Nav::Right {
+                    // On a row with nothing to change: right opens a page, as A does.
+                    if let Kind::Page(p) = item.kind {
+                        self.stack.push((p, 0));
+                    }
+                } else if self.stack.len() > 1 {
+                    // ... and left goes back a page (never out of the menu: that is B).
+                    self.stack.pop();
                 }
             }
             Nav::Select => match item.kind {
@@ -1664,6 +1719,23 @@ impl Menu {
                 }
                 Kind::Page(p) => self.stack.push((p, 0)),
                 Kind::Act(Act::Close) => self.close(),
+                Kind::Act(Act::Exit) if exit_again => {
+                    let asked = ask_host_exit();
+                    viper::log!(
+                        "vr menu: exit game: {}",
+                        if asked {
+                            "the host was asked to close the game"
+                        } else {
+                            "the host has no vivr_host_exit (older than 0.5.116, or not loaded)"
+                        }
+                    );
+                    let _ = g.notify(if asked {
+                        "VR: closing the game"
+                    } else {
+                        "VR: this headset host cannot close the game"
+                    });
+                }
+                Kind::Act(Act::Exit) => self.exit_armed = true,
                 Kind::Act(Act::Calibrate) => self.calibrate(g),
                 Kind::Act(Act::Unadjust) => adjust_weapon(g, None),
                 Kind::Act(Act::Recenter) => {
@@ -1775,6 +1847,10 @@ impl Menu {
                 }
                 Kind::Act(Act::Calibrate) => {
                     let detail = if self.calib_asked { "measuring…" } else { "" };
+                    encode_row(&mut rows, "a", it.label, detail)
+                }
+                Kind::Act(Act::Exit) => {
+                    let detail = if self.exit_armed { "press again" } else { "" };
                     encode_row(&mut rows, "a", it.label, detail)
                 }
                 Kind::Act(_) => encode_row(&mut rows, "a", it.label, ""),
@@ -2225,7 +2301,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..12 {
+        for p in 0..13 {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {
