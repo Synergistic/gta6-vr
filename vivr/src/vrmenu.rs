@@ -72,7 +72,6 @@ enum Act {
     Recenter,
     /// The weapon in the hand back as the game holds it (adjust.rs).
     Unadjust,
-    Close,
     /// Closes the game, through the host (`vivr_host_exit`), at the second press.
     Exit,
 }
@@ -164,6 +163,9 @@ const PAGE_ADJUST: u8 = 8;
 const H: Src = Src::Host;
 const M: Src = Src::Mod;
 
+/// The first page, in the order things are used: what is pressed every time, the pages changed
+/// while playing, then the ones set once. It has no row to close the menu: B does that here (and
+/// what opened it does anywhere).
 static MAIN: &[Item] = &[
     act("VR on", Act::Vr, "Turns VR on or off (same as Numpad0)."),
     act(
@@ -172,55 +174,102 @@ static MAIN: &[Item] = &[
         "Look straight ahead, standing or sitting as you play, and press A (same as Numpad5).",
     ),
     page(
-        "Picture",
-        1,
-        "Field of view, size and delay of the picture in the headset, 3D depth.",
-    ),
-    page(
-        "HUD",
-        2,
-        "The floating panel with the game's HUD and menus.",
-    ),
-    page("Controllers", 3, "Vibration, dead zone and turning."),
-    page(
-        "Body",
-        5,
-        "Calibrate your height and arms, camera leads, the head.",
-    ),
-    page(
-        "Weapons",
-        6,
-        "Two hands, aim dot, kick, reloading and throwing by hand.",
+        "Sharp and smooth",
+        11,
+        "How wide and high the game draws and how its frames are timed.",
     ),
     page(
         "Game",
         4,
-        "Sharp picture, sidestep, body turn, vehicles, exit the game.",
+        "Vehicles, what your hands do in the world, exit the game.",
     ),
     page(
-        "Sharp and smooth",
-        11,
-        "How wide the game draws and how its frames are timed.",
+        "Weapons",
+        6,
+        "The weapon in your hand, aim dot, kick, scope, reloading, holding them.",
     ),
-    act(
-        "Close",
-        Act::Close,
-        "Closes the menu (also B or Ctrl+Alt+M). Everything is saved at once.",
+    page(
+        "Body",
+        5,
+        "Calibrate your height and arms, play seated, how much of the body you see.",
+    ),
+    page(
+        "HUD",
+        2,
+        "The floating panel with the game's HUD and menus, the radar, this menu's size.",
+    ),
+    page(
+        "Picture",
+        1,
+        "3D depth, camera effects, cutscenes, the flat screen. Advanced is in here.",
+    ),
+    page(
+        "Controllers",
+        3,
+        "Vibration, turning, walking sideways, the weapon wheel.",
     ),
 ];
 
+/// What the picture is made of, and the flat screen. What makes it sharper or steadier has its own
+/// page ([`SMOOTH`]); what is only for when something looks wrong is in [`ADVANCED`].
 static PICTURE: &[Item] = &[
-    num("Field of view", "fov_margin", H, (0.80, 1.50, 0.01, 2), "x", 1.10,
-        "How much wider than the headset the game draws (1.10 = 10 % more). If the world moves when you turn your head, change it."),
-    num("Picture size", "image_scale", H, (0.50, 2.00, 0.01, 2), "x", 1.0,
-        "Makes the game's picture bigger or smaller in the headset (1.00 = as the field of view says)."),
-    num("Delay", "delay_frames", H, (0.0, 8.0, 1.0, 0), "", 1.0,
-        "Frames of delay between turning your head and seeing it. If the picture shakes when you turn, try another value."),
-    num("Prediction", "predict_ms", H, (0.0, 60.0, 1.0, 0), "ms", 0.0,
-        "Predicts the head pose this many milliseconds ahead."),
-    flag("3D depth", "stereo", H, false, "Depth taken from the game's depth buffer (costs some performance)."),
-    num("Depth strength", "stereo_strength", H, (0.0, 3.0, 0.1, 1), "", 1.0,
-        "How much depth the 3D gives (with 3D depth on)."),
+    flag(
+        "3D depth",
+        "stereo",
+        H,
+        false,
+        "Depth taken from the game's depth buffer (costs some performance).",
+    ),
+    num(
+        "Depth strength",
+        "stereo_strength",
+        H,
+        (0.0, 3.0, 0.1, 1),
+        "",
+        1.0,
+        "How much depth the 3D gives (with 3D depth on).",
+    ),
+    flag(
+        "No camera effects",
+        "sharp",
+        M,
+        true,
+        "Removes motion blur, depth of field, vignette and aberration while VR is on.",
+    ),
+    flag(
+        "Scenes in 3D",
+        "scenes_3d",
+        M,
+        true,
+        "You are inside the game's cutscenes and look round with your head. Off: the flat screen.",
+    ),
+    num(
+        "Screen distance",
+        "screen_distance",
+        H,
+        (0.5, 10.0, 0.1, 1),
+        "m",
+        2.2,
+        "How far away the flat screen hangs (menus).",
+    ),
+    num(
+        "Screen width",
+        "screen_width",
+        H,
+        (0.5, 20.0, 0.1, 1),
+        "m",
+        3.2,
+        "The width of the flat screen.",
+    ),
+    page(
+        "Advanced",
+        13,
+        "Only if something looks or works wrong. Best left alone.",
+    ),
+];
+
+/// Last resort: what a player sets once, if ever, and what is only there to find a fault.
+static ADVANCED: &[Item] = &[
     Item {
         label: "Mode",
         key: "mode",
@@ -228,13 +277,28 @@ static PICTURE: &[Item] = &[
         src: H,
         kind: Kind::Choice(&[("Auto", 0.0, "auto"), ("Screen", 1.0, "pantalla"), ("VR", 2.0, "vr")]),
         def: 0.0,
-        desc: "Auto: VR when turned on, a flat screen in menus (and in cutscenes, without Scenes in 3D).",
+        desc: "Auto: VR when turned on, a flat screen in menus (and in cutscenes, without Scenes in 3D). Screen: always the flat screen. VR: always around you (tests).",
     },
-    num("Screen distance", "screen_distance", H, (0.5, 10.0, 0.1, 1), "m", 2.2,
-        "How far away the flat screen hangs (menus)."),
-    num("Screen width", "screen_width", H, (0.5, 20.0, 0.1, 1), "m", 3.2, "The width of the flat screen."),
-    flag("Scenes in 3D", "scenes_3d", M, true,
-        "You are inside the game's cutscenes and look round with your head. Off: the flat screen."),
+    Item {
+        label: "HUD panel",
+        key: "ui_panel",
+        aliases: &["panel_hud"],
+        src: H,
+        kind: Kind::Bool,
+        def: 1.0,
+        desc: "The game's HUD and menus on a separate sharp panel. Off: they stay in the game's picture, and the game draws its whole wide view again (less sharp).",
+    },
+    num("Picture size", "image_scale", H, (0.50, 2.00, 0.01, 2), "x", 1.0,
+        "Makes the game's picture bigger or smaller in the headset (1.00 = as it is drawn). Only if the world moves with you or against you when you turn your head."),
+    num("Delay", "delay_frames", H, (0.0, 8.0, 1.0, 0), "", 1.0,
+        "Frames between turning your head and seeing it. Only used when the game's frames come without their head pose: then, if the picture shakes, try 0 to 3."),
+    num("Prediction", "predict_ms", H, (0.0, 60.0, 1.0, 0), "ms", 0.0,
+        "Predicts the head pose this many milliseconds ahead (0 = not at all)."),
+    flag("Camera leads", "camera_lead", M, true,
+        "The view is your head and the body follows it. Off: the camera rides the character's head, as it first did. Scenes in 3D need it on."),
+    flag("Crouch and lean", "head_position", M, true,
+        "When you really crouch or lean, the view moves with you. Scenes in 3D need it on."),
+    flag("Hide the head", "head_hide", M, true, "The character's head shrinks so it doesn't block the view."),
 ];
 
 /// What trades the width of the view and the frame rate for a sharper, steadier picture.
@@ -252,9 +316,25 @@ static SMOOTH: &[Item] = &[
         "How much wider than your eyes see the game draws to the sides. Lower is sharper; under 1.00 the far sides are black, as in a diving mask."),
     num("Room when turning", "square_turn_ms", H, (0.0, 200.0, 10.0, 0), "ms", 80.0,
         "While you turn your head the game draws wider, for as far as the head gets in this time. More = less black at the edge in a fast turn."),
+    // `fov_margin`: with the view as wide as the eyes see (`square_view`) the sides are
+    // `square_margin`'s, and this one is left with the height.
+    num("Room up and down", "fov_margin", H, (0.80, 1.50, 0.01, 2), "x", 1.10,
+        "How much higher than your eyes see the game draws, above and below. Lower is sharper; under 1.00 black shows at the top or bottom. More = less of it in a fast nod."),
 ];
 
+/// The panel first (where it floats is what gets changed), then the radar, then what is set once.
 static HUD: &[Item] = &[
+    num("Distance", "ui_distance", H, (0.4, 5.0, 0.05, 2), "m", 1.5, "How far away the panel floats."),
+    num("Size", "ui_width", H, (0.2, 6.0, 0.05, 2), "m", 1.4, "The width of the panel."),
+    num("Height", "ui_height", H, (-2.0, 2.0, 0.05, 2), "m", -0.05, "Moves the panel up or down from your eyes."),
+    num("Follow your gaze", "ui_follow_deg", H, (0.0, 90.0, 5.0, 0), "°", 20.0,
+        "The panel follows you when you look more than this many degrees to a side (0 = always in front)."),
+    num("Brightness", "ui_brightness", H, (0.2, 3.0, 0.05, 2), "", 1.0, "The brightness of the panel."),
+    flag("Radar on wrist", "ui_wrist", H, true,
+        "Look at the back of your left wrist, like a watch, to see the radar and your ammo."),
+    page("Radar on the dash", 10, "In a vehicle: the radar on the dash, like a GPS screen. Where it sits and how big."),
+    flag("Hide the crosshair", "ui_hide_reticle", H, true,
+        "Hides the game's aiming cross in the middle of the panel: you aim with your hand."),
     Item {
         label: "Menu size",
         key: "menu_size",
@@ -264,26 +344,6 @@ static HUD: &[Item] = &[
         def: 1.9,
         desc: "The size of this menu. Bigger shows fewer rows at a time (they scroll by themselves).",
     },
-    Item {
-        label: "HUD panel",
-        key: "ui_panel",
-        aliases: &["panel_hud"],
-        src: H,
-        kind: Kind::Bool,
-        def: 1.0,
-        desc: "The game's HUD and menus on a separate sharp panel (with larp in VR UI mode).",
-    },
-    num("Distance", "ui_distance", H, (0.4, 5.0, 0.05, 2), "m", 1.5, "How far away the panel floats."),
-    num("Size", "ui_width", H, (0.2, 6.0, 0.05, 2), "m", 1.4, "The width of the panel."),
-    num("Height", "ui_height", H, (-2.0, 2.0, 0.05, 2), "m", -0.05, "Moves the panel up or down from your eyes."),
-    num("Follow your gaze", "ui_follow_deg", H, (0.0, 90.0, 5.0, 0), "°", 20.0,
-        "The panel follows you when you look more than this many degrees to a side (0 = always in front)."),
-    flag("Radar on wrist", "ui_wrist", H, true,
-        "Look at the back of your left wrist, like a watch, to see the radar and your ammo."),
-    page("Radar on the dash", 10, "In a vehicle: the radar on the dash, like a GPS screen. Where it sits and how big."),
-    flag("Hide the crosshair", "ui_hide_reticle", H, true,
-        "Hides the game's aiming cross in the middle of the panel: you aim with your hand."),
-    num("Brightness", "ui_brightness", H, (0.2, 3.0, 0.05, 2), "", 1.0, "The brightness of the panel."),
 ];
 
 static DASH: &[Item] = &[
@@ -332,9 +392,11 @@ static DASH: &[Item] = &[
     ),
 ];
 
+/// What the controllers do on foot (in a vehicle: [`VEHICLES`]; with the hands: [`GAME`]).
 static CONTROLS: &[Item] = &[
     num("Vibration", "vibration", H, (0.0, 1.0, 0.1, 1), "", 1.0, "Strength of the controllers' vibration (0 = none)."),
-    num("Dead zone", "dead_zone", H, (0.0, 0.5, 0.01, 2), "", 0.12, "How far the sticks must move before they count."),
+    flag("Vibration by gun", "gun_rumble", M, true,
+        "Every kind of gun shakes the controllers its own way, and only the hands that hold it."),
     Item {
         label: "Turn",
         key: "snap_turn",
@@ -353,36 +415,29 @@ static CONTROLS: &[Item] = &[
     },
     flag("Look back", "look_back", M, true,
         "Right stick pulled back: on foot you turn round, and in a vehicle you see what is behind while you hold it."),
-    flag("Each gun its own", "gun_rumble", M, true,
-        "Every kind of gun shakes the controllers its own way, and only the hands that hold it."),
-    flag("Steer by hand", "wheel_hand", H, true,
-        "In a vehicle: close the right grip to take hold of the wheel, and turn it with your hand."),
-    flag("Both hands on wheel", "wheel_two_hands", H, true,
-        "In a car the left grip takes the wheel too, with the hand on it. Anywhere else it draws your pistol."),
+    flag("Sidestep", "strafe", M, true, "On foot, the body keeps facing ahead when you walk sideways or backwards."),
     flag("Weapon wheel in 3D", "wheel_3d", M, true,
         "The weapon wheel opens over the VR view. Off: the game goes to a flat screen while it is open."),
+    num("Dead zone", "dead_zone", H, (0.0, 0.5, 0.01, 2), "", 0.12,
+        "How far the sticks must move before they count. Raise it if the character walks by itself."),
+];
+
+/// Out in the world: the vehicles' page first, what the hands do, and the way out last (one row
+/// up from the top).
+static GAME: &[Item] = &[
+    page("Vehicles", 12, "Where your eyes sit in a vehicle, steering by hand, leaning on a bike, the parachute."),
     flag("Pick things up", "hand_grab", M, true,
         "An empty hand by something small and loose feels a buzz: close the grip to take it, swing and let go to throw it."),
     flag("Throw by hand", "hand_throw", M, true,
         "Grenades and bottles fly the way your arm throws them: hold the trigger, swing and let go. With the hand still, the game throws."),
-];
-
-static GAME: &[Item] = &[
-    flag("Sharp picture", "sharp", M, true,
-        "Removes motion blur, depth of field, vignette and aberration while VR is on."),
-    flag("Turn the body", "turn_body", M, true, "Standing still, the body turns to where you look past the angle below."),
-    num("Turn angle", "turn_angle", M, (10.0, 150.0, 5.0, 0), "°", 45.0,
-        "How far you must look to a side, standing still, for the body to turn."),
-    flag("Sidestep", "strafe", M, true, "On foot, the body keeps facing ahead when you walk sideways or backwards."),
-    flag("Food from chest", "body_food", M, true,
-        "Left hand to the left of your chest: close the grip and go straight up to your mouth to eat food or medicine you carry. Kept still, the grip opens the weapon wheel."),
     flag("Doors by hand", "hand_doors", M, true,
         "Close a grip on a door and move it with your hand, or push it open."),
-    flag("Eye camera (test)", "eye_follow", M, false,
-        "Experimental: the view sits at the character's eyes, turned to where you look, smoothed against sickness."),
     flag("Climb by hand", "climb_hands", M, true,
         "On a ladder, close your hand on a rung (grip) and pull down to climb, push up to go down. The stick works too."),
-    page("Vehicles", 12, "Where your eyes sit in a vehicle, leaning on a bike, the parachute."),
+    // (With the Steam Frame controllers a grip kept still there is nothing of the game's: no
+    // weapon wheel, as the other layout has.)
+    flag("Food from chest", "body_food", M, true,
+        "Left hand to the left of your chest: close the grip and go straight up to your mouth to eat food or medicine you carry."),
     act("Exit game", Act::Exit,
         "Closes the game as it is: save first. Press A, then A again."),
 ];
@@ -395,12 +450,18 @@ static VEHICLES: &[Item] = &[
         "In a vehicle: how far ahead of the character's head your eyes sit."),
     num("Flat far scenery", "stereo_car_far", H, (0.0, 30.0, 1.0, 0), "m", 0.0,
         "In a vehicle, with 3D depth: what is farther than this is one flat backdrop (0 = off; try 6). Against rain and dirt on the glass looking smeared."),
+    flag("Steer by hand", "wheel_hand", H, true,
+        "In a vehicle: close the right grip to take hold of the wheel, and turn it with your hand."),
+    flag("Both hands on wheel", "wheel_two_hands", H, true,
+        "In a car the left grip takes the wheel too, with the hand on it. Anywhere else it draws your pistol."),
     flag("Lean on the bike", "bike_lean", M, true,
         "On a motorbike or a bicycle, lean your body ahead or back to move the rider's weight."),
     flag("Turn with the chute", "chute_turns", M, true,
         "Under the parachute the view turns with the body. Off: it stays, and you turn your head."),
 ];
 
+/// Your measures and how you sit first, then how the character is drawn and follows you.
+/// (`calibration_done` looks the two measures up here.)
 static BODY: &[Item] = &[
     act("Calibrate", Act::Calibrate,
         "Stand straight with your arms out to the sides and press A: measures your height and arms in 4 s and saves them."),
@@ -408,12 +469,8 @@ static BODY: &[Item] = &[
         "Your height (set by Calibrate; fine-tune it here). Uncalibrated, the character's height is used."),
     num("Arm length", "arm_length", M, (0.40, 0.90, 0.01, 2), "m", 0.0,
         "From shoulder to wrist (set by Calibrate; fine-tune it here)."),
-    flag("Camera leads", "camera_lead", M, true,
-        "Like VRIK: the view is your head and the body follows it (otherwise the camera rides the character's head)."),
-    flag("Crouch and lean", "head_position", M, true,
-        "When you really crouch or lean, the view moves with you."),
-    flag("Body follows you", "body_lean", M, true,
-        "The character's body crouches and leans when you do. Off, the body stays as the game poses it and only the view moves."),
+    flag("Play seated", "seated", M, false,
+        "For playing in a chair: sit up straight and turn it on. The character stands; bend down to lower the view."),
     Item {
         label: "Body shown",
         key: "body_shown",
@@ -429,26 +486,19 @@ static BODY: &[Item] = &[
         def: 0.0,
         desc: "How much of your character you see: nothing, the hands, the arms, down to the waist, or all of it. Clothes are not cut with it.",
     },
-    flag("Hide the head", "head_hide", M, true, "The character's head shrinks so it doesn't block the view."),
     flag("Hide clothes", "hide_clothes", M, false,
         "Takes the character's clothes off while VR is on and puts them back after. The game sees the character undressed meanwhile."),
-    flag("Play seated", "seated", M, false,
-        "For playing in a chair: sit up straight and turn it on. The character stands; bend down to lower the view."),
+    flag("Body follows you", "body_lean", M, true,
+        "The character's body crouches and leans when you do. Off, the body stays as the game poses it and only the view moves."),
+    flag("Turn the body", "turn_body", M, true, "Standing still, the body turns to where you look past the angle below."),
+    num("Turn angle", "turn_angle", M, (10.0, 150.0, 5.0, 0), "°", 45.0,
+        "How far you must look to a side, standing still, for the body to turn."),
 ];
 
+/// The weapon in the hand first (each new weapon is set there), the two other pages last (one and
+/// two rows up from the top).
 static WEAPONS: &[Item] = &[
-    Item {
-        label: "Virtual stock",
-        key: "virtual_stock",
-        aliases: &[],
-        src: M,
-        kind: Kind::Choice(&[("Off", 0.0, "0"), ("Light", 1.0, "1"), ("Medium", 2.0, "2"), ("Strong", 3.0, "3")]),
-        def: 2.0,
-        desc: "A long gun held with both hands trembles less, as with its stock at your shoulder. Turning it is as quick as before.",
-    },
-    flag("Rifle scope", "scope", M, true,
-        "Bring a sniper rifle to your eye and you see through its scope."),
-    num("Scope zoom", "scope_zoom", M, (2.0, 10.0, 0.5, 1), "x", 4.0, "How much the scope of a sniper rifle brings things closer."),
+    page("Weapon in hand", 8, "Move and turn the weapon you hold until it sits right in your hand. Each one keeps its own."),
     flag("Aim dot", "aim_dot", M, false, "A dot where the bullet from the gun in your hand will hit (also Ctrl+Num0)."),
     num("Weapon kick", "gun_kick", M, (0.0, 2.0, 0.25, 2), "", 1.0,
         "How hard the gun jumps in your hands when you fire (0 = none). Held with both hands it jumps less."),
@@ -461,19 +511,17 @@ static WEAPONS: &[Item] = &[
         def: 2.0,
         desc: "Your bullets go exactly where the gun points. Not shotguns: their pellets still spread. Off: the game's own spread.",
     },
+    flag("Rifle scope", "scope", M, true,
+        "Bring a sniper rifle to your eye and you see through its scope."),
+    num("Scope zoom", "scope_zoom", M, (2.0, 10.0, 0.5, 1), "x", 4.0, "How much the scope of a sniper rifle brings things closer."),
     flag("Knives and bats", "blade_swing", M, true,
         "Hold the right trigger and swing your arm fast to hit. Off: the right trigger attacks."),
     page("Reloading", 7, "Magazines, slides, pumps and loose rounds, all with your hands."),
-    page("Holding them", 9, "Both hands on long guns, the fingers, the long gun on your back."),
-    page("Weapon in hand", 8, "Move and turn the weapon you hold until it sits right in your hand. Each one keeps its own."),
+    page("Holding them", 9, "Both hands on long guns, the virtual stock, the fingers, the long gun on your back."),
 ];
 
+/// What the hands must do first, then what is only seen or heard.
 static RELOADING: &[Item] = &[
-    flag("Magazine in hand", "mag_show", M, true,
-        "Reloading by hand, you see the magazine come up from your belt and go into the gun."),
-    flag("Empty one drops", "mag_drops", M, true,
-        "With no rounds left, the empty magazine falls out of the gun and leaves it ready for the new one."),
-    flag("Reload sounds", "reload_sounds", M, true, "The game's magazine sounds when you reload by hand."),
     flag("Reload only by hand", "reload_only_hand", M, true,
         "The game no longer reloads for you: close your left grip at your belt to take a magazine, and put it in the gun."),
     flag("Pull the slide", "rack_slide", M, true,
@@ -486,6 +534,11 @@ static RELOADING: &[Item] = &[
         "Shotguns and revolvers take one round at a time from your belt. Off: all of them at once."),
     flag("Open the barrels", "break_open", M, true,
         "Double-barrel shotguns: close your left grip on the barrels and pull down to open, load, and lift them to shut. X does it too."),
+    flag("Empty one drops", "mag_drops", M, true,
+        "With no rounds left, the empty magazine falls out of the gun and leaves it ready for the new one."),
+    flag("Magazine in hand", "mag_show", M, true,
+        "Reloading by hand, you see the magazine come up from your belt and go into the gun."),
+    flag("Reload sounds", "reload_sounds", M, true, "The game's magazine sounds when you reload by hand."),
     flag("Guide lights", "guides", M, true,
         "Low on rounds, a ring shows where to take the magazine and where it goes in; also on doors and things in reach."),
 ];
@@ -493,9 +546,18 @@ static RELOADING: &[Item] = &[
 static HOLDING: &[Item] = &[
     flag("Two-handed weapons", "two_hand", M, true,
         "With a long gun, your other hand holds the barrel when you bring it close."),
-    flag("Fingers on each gun", "gun_fingers", M, true, "Your left hand holds every gun with its own grip."),
+    Item {
+        label: "Virtual stock",
+        key: "virtual_stock",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("Off", 0.0, "0"), ("Light", 1.0, "1"), ("Medium", 2.0, "2"), ("Strong", 3.0, "3")]),
+        def: 2.0,
+        desc: "A long gun held with both hands trembles less, as with its stock at your shoulder. Turning it is as quick as before.",
+    },
     flag("Long gun on back", "gun_on_back", M, true,
         "With a pistol or the phone out, the long gun goes on your back instead of in your left hand."),
+    flag("Fingers on each gun", "gun_fingers", M, true, "Your left hand holds every gun with its own grip."),
 ];
 
 /// The weapon in the hand moved to the player's liking (adjust.rs, `KEYS`): kept per weapon in the
@@ -572,6 +634,7 @@ fn page_items(n: u8) -> &'static [Item] {
         10 => DASH,
         11 => SMOOTH,
         12 => VEHICLES,
+        13 => ADVANCED,
         1 => PICTURE,
         2 => HUD,
         3 => CONTROLS,
@@ -594,6 +657,7 @@ fn page_title(n: u8) -> &'static str {
         10 => "Radar on the dash",
         11 => "Sharp and smooth",
         12 => "Vehicles",
+        13 => "Advanced",
         _ => "VR",
     }
 }
@@ -1358,7 +1422,6 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "camera_lead" => b(c.camera_lead),
         "head_position" => b(c.head_position),
         "head_hide" => b(c.head_hide),
-        "eye_follow" => b(c.eye_follow),
         "body_lean" => b(c.body_lean),
         "gun_kick" => crate::kick::how(),
         "mag_show" => b(crate::magazine::show_on()),
@@ -1456,7 +1519,6 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "camera_lead" => c.camera_lead = on,
         "head_position" => c.head_position = on,
         "head_hide" => c.head_hide = on,
-        "eye_follow" => c.eye_follow = on,
         "body_lean" => c.body_lean = on,
         "player_height" => c.player_height = v,
         "arm_length" => c.arm_length = v,
@@ -1718,7 +1780,6 @@ impl Menu {
                     }
                 }
                 Kind::Page(p) => self.stack.push((p, 0)),
-                Kind::Act(Act::Close) => self.close(),
                 Kind::Act(Act::Exit) if exit_again => {
                     let asked = ask_host_exit();
                     viper::log!(
@@ -2218,7 +2279,7 @@ mod tests {
         assert_eq!(fmt_num(1.1, 2, true), "1,10");
         assert_eq!(fmt_num(-0.0001, 2, false), "0.00");
         assert_eq!(fmt_num(-0.15, 2, false), "-0.15");
-        let it = &PICTURE[0];
+        let it = &SMOOTH[3];
         assert_eq!(shown(it, 1.10), "‹ 1.10x ›");
         assert_eq!(shown(it, 1.50), "‹ 1.50x  ");
         assert_eq!(file_word(it, 1.1), "1.10");
@@ -2228,7 +2289,7 @@ mod tests {
     fn host_file_is_edited_in_place() {
         let text =
             "# ajustes\r\nmode = auto\r\nfov_margin = 1.10   # margen\r\nui_height = -0.15\r\n";
-        let it = &PICTURE[0];
+        let it = &SMOOTH[3];
         assert_eq!(find_value(text, &keys_of(it)), Some("1.10"));
         let out = with_value(text, &keys_of(it), "1.02");
         assert_eq!(
@@ -2252,13 +2313,13 @@ mod tests {
 
     #[test]
     fn words_read_as_the_host_reads_them() {
-        let mode = &PICTURE[6];
+        let mode = &ADVANCED[0];
         assert_eq!(parse_word(mode, "pantalla"), Some(1.0));
         assert_eq!(parse_word(mode, "VR"), Some(2.0));
         let vib = &CONTROLS[0];
         assert_eq!(parse_word(vib, "off"), Some(0.0));
         assert_eq!(parse_word(vib, "0,5"), Some(0.5));
-        assert_eq!(parse_word(&HUD[1], "sí"), Some(1.0));
+        assert_eq!(parse_word(&ADVANCED[1], "sí"), Some(1.0));
         assert_eq!(file_word(&CONTROLS[2], 30.0), "30");
     }
 
@@ -2301,7 +2362,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..13 {
+        for p in 0..14 {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {
@@ -2312,6 +2373,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nothing_is_in_the_menu_twice() {
+        let mut keys: Vec<&str> = Vec::new();
+        let mut ways_in = [0u8; 14];
+        for p in 0..14 {
+            for it in page_items(p) {
+                match it.kind {
+                    Kind::Page(n) => ways_in[n as usize] += 1,
+                    Kind::Act(_) => {}
+                    _ => {
+                        assert!(!keys.contains(&it.key), "{} has two rows", it.key);
+                        keys.push(it.key);
+                    }
+                }
+            }
+        }
+        // One row opens each page; none opens the first.
+        assert_eq!(ways_in[0], 0);
+        assert!(ways_in[1..].iter().all(|n| *n == 1), "{ways_in:?}");
+        // The rows that the tests above take by their place.
+        assert_eq!(SMOOTH[3].key, "fov_margin");
+        assert_eq!(ADVANCED[0].key, "mode");
+        assert_eq!(ADVANCED[1].key, "ui_panel");
+        assert_eq!(CONTROLS[0].key, "vibration");
+        assert_eq!(CONTROLS[2].key, "snap_turn");
     }
 
     #[test]
