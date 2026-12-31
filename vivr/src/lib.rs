@@ -80,6 +80,7 @@ mod camfind;
 mod car;
 mod carry;
 mod climb;
+mod control;
 mod door;
 mod eyes;
 mod fingers;
@@ -850,6 +851,10 @@ const GAME_BLADE: u32 = GAME_FISTS | action::GAME_NO_FIRE;
 /// 0.9.180: the player sits in a vehicle, and (host 0.5.42) that this mod says so: "not on foot"
 /// alone is not a seat (a scene, a load, the first calls after VR is turned on).
 const GAME_IN_VEHICLE: u32 = 1 << 8;
+/// What the hands ask of the host: the holsters' grips, the fists and the blade, the trigger kept
+/// back until a round is in the chamber. None of it goes out in Gamepad mode (control.rs).
+const GAME_GESTURES: u32 =
+    holster::GAME_HOLSTER_L | holster::GAME_HOLSTER_R | GAME_FISTS | action::GAME_NO_FIRE;
 const GAME_SEAT_TOLD: u32 = 1 << 25;
 /// 0.9.164 (host 0.5.32): the player has the phone out (phone.rs): the host makes the controllers'
 /// right stick the direction pad and leaves B as it is.
@@ -1046,6 +1051,12 @@ impl GameLink {
             } else {
                 0
             };
+        // Gamepad mode (control.rs): nothing a hand does is asked of the host.
+        let strafe = if control::gamepad() {
+            strafe & !GAME_GESTURES
+        } else {
+            strafe
+        };
         wheel::watch(now_us, holster::left_grip(), strafe);
         if driven {
             self.put(GAME_HEAD_DRIVEN | strafe | snap, seq, fov, rx);
@@ -4124,7 +4135,10 @@ impl Frame {
         let seated = self
             .target
             .is_some_and(|t| !t.on_foot && viper_rt::engine::local_ped() == t.ped);
-        let fists = cfg.fists && cfg.arms && me.is_some_and(|t| !t.armed) && !phone::out(now_us);
+        let fists = control::gesture(cfg.fists)
+            && cfg.arms
+            && me.is_some_and(|t| !t.armed)
+            && !phone::out(now_us);
         // 0.9.204: a knife or a bat hits with the arm's swing too.
         let blade =
             cfg.arms && me.is_some_and(|t| t.armed) && blade::swings() && !phone::out(now_us);
@@ -4246,6 +4260,22 @@ impl Frame {
             return;
         };
         action::set_on_foot(t.on_foot);
+        // Gamepad mode (control.rs): the arms are the game's own, as in a vehicle, and no hand is
+        // looked at: no holster, nothing taken, thrown or reloaded. The skeleton is still learnt
+        // (the head is hidden, lead.rs).
+        if control::gamepad() {
+            holster::clear();
+            self.climb_hands = [None; 2];
+            pose::set_goals(now_us, [None; 2], [None; 2]);
+            guide::publish(self.link.last_seq, core::iter::empty());
+            if self.config.camera_lead && self.config.head_hide {
+                // SAFETY: inside the hook (or the timer); `t.ped` is the local player's ped.
+                if let Some(line) = unsafe { pose::prepare(t.ped) } {
+                    self.arm_note = Some(line);
+                }
+            }
+            return;
+        }
         match arm_pause(
             t.on_foot,
             t.armed,
@@ -6286,13 +6316,46 @@ fn room_to_turn(g: &Game<'_>, at: Vec3, heading: f32) -> bool {
     })
 }
 
+/// The line the dot is put along: where it starts and where it points (world).
+struct AimLine {
+    start: Vec3,
+    dir: Vec3,
+}
+
+/// Gamepad mode (control.rs): the game aims its shots with its own camera (the right stick), which
+/// is not the one drawn: the view is the head's. With VR on and a weapon in the hand, the line
+/// that camera looks along, so the dot shows in the view where the game's aim is. `None`: no weapon
+/// in the hand, VR off, the VR menu open, or the camera's place does not read.
+fn pad_aim_line(g: &Game<'_>) -> Option<AimLine> {
+    let armed = reload::armed(viper_rt::sys::now_us());
+    if !armed || !LIVE.load(Ordering::Acquire) || vrmenu::is_open() {
+        return None;
+    }
+    let cam = g.gameplay_camera();
+    let dir = viper_rt::math::look_direction(cam.rotation);
+    (cam.position.is_finite() && dir.is_finite()).then_some(AimLine {
+        start: cam.position,
+        dir,
+    })
+}
+
 /// One run of the dot: with a gun in the hands posed here, the dot where the first thing the
 /// gun's line meets is on screen (the end of the line while it meets nothing). In the hands test
 /// a second, green mark goes on the muzzle: it shows in the captures whether the places on screen
 /// are worked out right.
 fn dot_tick(g: &Game<'_>, pictures: &mut [DotPicture; 2]) -> Result<Flow> {
-    let Some(l) = pose::gun_line().filter(|_| DOT_ON.load(Ordering::Relaxed) && pose::hand_aim())
-    else {
+    // Gamepad mode (control.rs): the dot is the game's own aim, where its camera looks.
+    let line = if control::gamepad() {
+        pad_aim_line(g)
+    } else {
+        pose::gun_line()
+            .filter(|_| DOT_ON.load(Ordering::Relaxed) && pose::hand_aim())
+            .map(|l| AimLine {
+                start: l.start,
+                dir: l.dir,
+            })
+    };
+    let Some(l) = line else {
         dot_hide(g);
         return Ok(Flow::Continue);
     };
@@ -6477,6 +6540,13 @@ fn register(m: &mut Mod) {
         config.synced_eyes,
         config.alternate_eyes
     );
+    // How the game is played (control.rs): over every gesture's own setting below.
+    let controls = m
+        .setting("control_mode")
+        .and_then(control::parse)
+        .unwrap_or(control::Mode::Motion);
+    control::set(controls);
+    viper::log!("vr controls: {}", control::line(controls));
     holster::configure(
         bool_setting(m, "holster", true),
         bool_setting(m, "holster_instant", true),

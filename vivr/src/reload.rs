@@ -50,7 +50,8 @@ pub fn set_on(on: bool) {
 
 /// Whether the hand reloads (`reload_hand`).
 pub fn is_on() -> bool {
-    ON.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs.)
+    crate::control::gesture(ON.load(Ordering::Relaxed))
 }
 
 /// The game says "menu open" as well while its own scope is up (a sniper rifle aimed, 0.9.186):
@@ -329,7 +330,7 @@ fn step(g: &Game<'_>) -> Result<()> {
     let wanted = crate::twohand::take_reloads();
     if wanted > 0 {
         match w {
-            Some(w) if ON.load(Ordering::Relaxed) => {
+            Some(w) if is_on() => {
                 // What has no magazine takes its rounds one by one.
                 let one = crate::action::loose_on()
                     && crate::arsenal::of(hash)

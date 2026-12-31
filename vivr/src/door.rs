@@ -25,7 +25,8 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 pub fn on() -> bool {
-    ON.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs.)
+    crate::control::gesture(ON.load(Ordering::Relaxed))
 }
 
 /// How far the palm may be from a door to take it (m), and to push it.

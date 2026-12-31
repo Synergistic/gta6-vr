@@ -217,6 +217,24 @@ pub fn stick_dpad(x: i16, y: i16, held: u16) -> u16 {
     }
 }
 
+/// A real pad's stick as the controllers' are told to the mod (x to the right, y forward, -1 to
+/// 1), with the same round dead zone taken out.
+pub fn pad_stick(x: i16, y: i16, dead: f32) -> [f32; 2] {
+    let (x, y) = stick([f32::from(x) / 32767.0, f32::from(y) / 32767.0], dead);
+    [f32::from(x) / 32767.0, f32::from(y) / 32767.0]
+}
+
+/// Of the controllers' stick and a real pad's (`None`: none plugged in), the one pushed further:
+/// what the mod is told the right stick does in Gamepad mode (xr.rs), where either pad may turn
+/// the view.
+pub fn either_stick(controllers: [f32; 2], real: Option<[f32; 2]>) -> [f32; 2] {
+    let m = |s: [f32; 2]| s[0] * s[0] + s[1] * s[1];
+    match real.filter(|r| r.iter().all(|v| v.is_finite())) {
+        Some(r) if m(r) > m(controllers) => r,
+        _ => controllers,
+    }
+}
+
 /// Of two sticks, the one pushed further.
 fn further(a: (i16, i16), b: (i16, i16)) -> (i16, i16) {
     let m = |s: (i16, i16)| i64::from(s.0).pow(2) + i64::from(s.1).pow(2);
@@ -560,6 +578,23 @@ mod tests {
     use super::*;
 
     const DEAD: f32 = 0.1;
+
+    #[test]
+    fn a_real_pads_stick_is_told_like_the_controllers() {
+        // At rest, and within the dead zone: nothing.
+        assert_eq!(pad_stick(0, 0, DEAD), [0.0, 0.0]);
+        assert_eq!(pad_stick(2000, -1500, DEAD), [0.0, 0.0]);
+        // Pushed all the way, either way.
+        let [x, y] = pad_stick(32767, 0, DEAD);
+        assert!((x - 1.0).abs() < 1e-3 && y == 0.0, "{x} {y}");
+        let [x, _] = pad_stick(i16::MIN, 0, DEAD);
+        assert!((x + 1.0).abs() < 1e-3, "{x}");
+        // The one pushed further counts; no real pad, or one that reads badly, changes nothing.
+        assert_eq!(either_stick([0.2, 0.0], Some([-0.9, 0.1])), [-0.9, 0.1]);
+        assert_eq!(either_stick([0.8, 0.0], Some([0.1, 0.1])), [0.8, 0.0]);
+        assert_eq!(either_stick([0.3, 0.0], None), [0.3, 0.0]);
+        assert_eq!(either_stick([0.3, 0.0], Some([f32::NAN, 1.0])), [0.3, 0.0]);
+    }
 
     #[test]
     fn plain_controls_map_one_to_one() {

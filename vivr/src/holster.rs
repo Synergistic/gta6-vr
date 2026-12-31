@@ -358,6 +358,16 @@ static GRABS: AtomicU32 = AtomicU32::new(0);
 
 /// The settings: `holster` (on/off), `holster_instant` (no draw animation), `holster_size`;
 /// `instant_all` (`instant_draw`): every weapon change of the player without its animation.
+/// `holster`, as it counts now (off in Gamepad mode, control.rs: the weapon wheel draws and puts away).
+fn on() -> bool {
+    crate::control::gesture(ON.load(Ordering::Relaxed))
+}
+
+/// `veh_draw`, as it counts now.
+fn car_draw() -> bool {
+    crate::control::gesture(CAR_DRAW.load(Ordering::Relaxed))
+}
+
 pub fn configure_all(instant_all: bool) {
     INSTANT_ALL.store(instant_all, Ordering::Relaxed);
 }
@@ -440,7 +450,7 @@ pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<
     AT_WAIST.store(rel[0].is_some_and(waist), Ordering::Relaxed);
     let down = rel[0].map_or(f32::NAN, |r| -r.z);
     LEFT_DOWN.store(down.to_bits(), Ordering::Relaxed);
-    if !ON.load(Ordering::Relaxed) {
+    if !on() {
         ELSEWHERE.store(false, Ordering::Relaxed);
         return;
     }
@@ -636,7 +646,7 @@ pub fn car_held(was: bool, grip: f32) -> bool {
 /// ([`car_step`]). The body's holsters rest there (the hands are at the wheel).
 pub fn in_car(now_us: u64, hand: Option<CarHand>) {
     clear();
-    if !CAR_DRAW.load(Ordering::Relaxed) {
+    if !car_draw() {
         return;
     }
     let Some(hand) = hand else { return };
@@ -1189,7 +1199,7 @@ mod game {
 
     fn run_car(g: &Game<'_>, now_us: u64) -> Option<String> {
         let want = CAR_WANT.load(Ordering::Relaxed);
-        if !CAR_DRAW.load(Ordering::Relaxed) || want == 0 {
+        if !car_draw() || want == 0 {
             return None;
         }
         if now_us.saturating_sub(CAR_SEEN.load(Ordering::Relaxed)) > STALE_US {
@@ -1285,7 +1295,7 @@ mod game {
     }
 
     fn run_grab(g: &Game<'_>, now_us: u64) -> Option<String> {
-        if !ON.load(Ordering::Relaxed) {
+        if !on() {
             return None;
         }
         HOME.with(|h| {

@@ -139,6 +139,10 @@ struct Shared {
     /// For the log: the stick walks where the left hand points, and when that was last logged.
     hand_walk: bool,
     hand_walk_logged: Option<Instant>,
+    /// A real pad's right stick as the game last read it (x right, y forward, -1 to 1), and when.
+    real_stick: Option<([f32; 2], Instant)>,
+    /// For the log: a real pad is plugged in (`None`: the game has not asked yet).
+    real_said: Option<bool>,
 }
 
 impl Shared {
@@ -338,6 +342,8 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     stepped: false,
     hand_walk: false,
     hand_walk_logged: None,
+    real_stick: None,
+    real_said: None,
     focused: false,
     phone: false,
     phone_dpad: 0,
@@ -360,6 +366,15 @@ pub(crate) fn set(pad: Option<Pad>, frame: bool) {
     s.active = pad.is_some();
     s.pad = pad.unwrap_or_default();
     s.frame = frame && s.active;
+}
+
+/// A real pad's right stick now (x right, y forward, -1 to 1); `None`: none is plugged in, or the
+/// game has not read it for a moment. For what the mod is told in Gamepad mode (xr.rs).
+pub(crate) fn real_right_stick() -> Option<[f32; 2]> {
+    shared()
+        .real_stick
+        .filter(|(_, at)| at.elapsed() < STRAFE_STALE)
+        .map(|(s, _)| s)
 }
 
 /// The game's rumble on slot 0 now, 0 to 1: (left motor, right motor).
@@ -446,6 +461,27 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             (strafe, turn_rx, step)
         };
         let real_pad = r == ERROR_SUCCESS;
+        let cfg = crate::config::get();
+        // Gamepad mode: the pad is a pad, the controllers' or a real one (config.rs `played`).
+        let gamepad = cfg.gamepad();
+        s.real_stick = real_pad.then(|| {
+            let g = &(*state).pad;
+            (
+                crate::padmap::pad_stick(g.rx, g.ry, cfg.dead_zone),
+                Instant::now(),
+            )
+        });
+        if s.real_said != Some(real_pad) {
+            s.real_said = Some(real_pad);
+            log!(
+                "pad: a real pad in slot 1: {}",
+                if real_pad {
+                    "yes (it plays together with the controllers: the buttons of either, the deeper trigger, the stick pushed further)"
+                } else {
+                    "none"
+                }
+            );
+        }
         if !s.active {
             // No controllers: a real pad stays as it is, but for the aim the mod asks for. The
             // room step's push (a test with the simulated head and no pad) is given as a pad.
@@ -594,7 +630,12 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 );
             }
         } else if s.active {
-            let mut keep = crate::holster::keep_from_game(s.pad.buttons);
+            // (Gamepad mode: no holsters, the grips are the game's from the first moment.)
+            let mut keep = if gamepad {
+                0
+            } else {
+                crate::holster::keep_from_game(s.pad.buttons)
+            };
             // `right_grip = false`: the right grip is RB (take cover) for no one but the mod.
             // (0.5.33) But RB dives in the water and eats what is in the hand, and (0.5.34) while
             // the player uses something the buttons are the game's own.
@@ -649,7 +690,9 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             } else {
                 s.b_stands = None;
             }
+            // (Gamepad mode: B is B, the game's crouch.)
             let no_b = quest.focus
+                && !gamepad
                 && on_foot
                 && !menu_now
                 && !phone

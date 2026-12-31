@@ -20,7 +20,8 @@ pub fn set_on(on: bool) {
 }
 
 pub fn on() -> bool {
-    ON.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs.)
+    crate::control::gesture(ON.load(Ordering::Relaxed))
 }
 
 /// Frag grenade, molotov, flash grenade.

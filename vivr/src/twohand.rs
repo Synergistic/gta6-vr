@@ -793,7 +793,12 @@ pub fn set_mode(mode: u32) {
 }
 
 pub fn mode() -> u32 {
-    MODE.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs.)
+    if crate::control::gesture(true) {
+        MODE.load(Ordering::Relaxed)
+    } else {
+        OFF
+    }
 }
 
 /// The palm's offsets from the wrist (the mod's `hand_back`, `hand_depth`).

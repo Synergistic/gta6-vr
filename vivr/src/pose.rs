@@ -3119,11 +3119,7 @@ unsafe extern "system" fn record_detour(weapon: usize) -> usize {
         0
     };
     let mode = RECORD_MODE.load(Ordering::Relaxed);
-    if mode != 0
-        && HAND_AIM.load(Ordering::Relaxed) != 0
-        && plausible(weapon)
-        && rd::<u8>(weapon + REC_VALID) == 1
-    {
+    if mode != 0 && hand_aim() && plausible(weapon) && rd::<u8>(weapon + REC_VALID) == 1 {
         record_seen(weapon, mode);
     }
     IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
@@ -4022,7 +4018,7 @@ unsafe extern "system" fn vector_detour(
     let mut set = false;
     if mine {
         V_MINE.fetch_add(1, Ordering::Relaxed);
-        if HAND_AIM.load(Ordering::Relaxed) != 0 {
+        if hand_aim() {
             if !arm_posed(GUN_HAND.load(Ordering::Relaxed), viper_rt::sys::now_us()) {
                 V_NO_ARM.fetch_add(1, Ordering::Relaxed);
             } else if rd::<u8>(ctx + SHOT_FLAGS) & SHOT_FROM_GUN != 0 {
@@ -7622,7 +7618,8 @@ pub fn set_hand_aim(on: bool) {
 }
 
 pub fn hand_aim() -> bool {
-    HAND_AIM.load(Ordering::Relaxed) != 0
+    // (Off in Gamepad mode, control.rs: the game aims its shots itself.)
+    crate::control::gesture(HAND_AIM.load(Ordering::Relaxed) != 0)
 }
 
 /// With `hand_aim`: the line the game gives is moved from its own hand to the hand posed here,

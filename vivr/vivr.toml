@@ -2,6 +2,19 @@
 # in the in-game VR menu (Ctrl+Alt+M); what the menu saves wins over this file.
 # Booleans: true/false. Numbers with a decimal point.
 [mod]
+# How you play (VR menu: Controllers > Controls).
+# "motion"  = with your hands, as ever: every gesture below that is on counts.
+# "gamepad" = as a pad game seen in VR, on the headset's controllers held as a pad or on a real
+#             Xbox pad: the game's own buttons draw (weapon wheel), reload, throw, punch, open doors,
+#             climb, eat and steer. Every hand gesture reads as off whatever its own line says
+#             (holster, veh_draw, fists, blade_swing, hand_throw, hand_grab, hand_doors, climb_hands,
+#             body_food, reload_hand, reload_only_hand, rack_slide, pull_bolt, pump_shots,
+#             loose_rounds, break_open, two_hand, bike_lean), the arms are the game's own, and the
+#             game aims its shots itself (right stick); a dot shows where while you hold a weapon.
+#             The view still follows your head. Back in "motion" each line counts again as it is.
+# The mod writes the same line into vivr_host.toml when the game starts, so set it here.
+control_mode = "motion"
+
 # The body crouches and leans with the headset (false = only the view moves).
 body_lean = true
 # The body pose is also written into the secondary animation layers.

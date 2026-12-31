@@ -18,6 +18,7 @@ use viper_rt::math::Vec3;
 /// VRG1 flag (host 0.5.44): the controllers' right trigger does not reach the game.
 pub const GAME_NO_FIRE: u32 = 1 << 26;
 
+// (Each reads as off in Gamepad mode, control.rs.)
 static SLIDE_ON: AtomicBool = AtomicBool::new(true);
 static PUMP_ON: AtomicBool = AtomicBool::new(true);
 static BOLT_ON: AtomicBool = AtomicBool::new(true);
@@ -27,25 +28,25 @@ pub fn set_slide(on: bool) {
     SLIDE_ON.store(on, Ordering::Relaxed);
 }
 pub fn slide_on() -> bool {
-    SLIDE_ON.load(Ordering::Relaxed)
+    crate::control::gesture(SLIDE_ON.load(Ordering::Relaxed))
 }
 pub fn set_pump(on: bool) {
     PUMP_ON.store(on, Ordering::Relaxed);
 }
 pub fn pump_on() -> bool {
-    PUMP_ON.load(Ordering::Relaxed)
+    crate::control::gesture(PUMP_ON.load(Ordering::Relaxed))
 }
 pub fn set_bolt(on: bool) {
     BOLT_ON.store(on, Ordering::Relaxed);
 }
 pub fn bolt_on() -> bool {
-    BOLT_ON.load(Ordering::Relaxed)
+    crate::control::gesture(BOLT_ON.load(Ordering::Relaxed))
 }
 pub fn set_loose(on: bool) {
     LOOSE_ON.store(on, Ordering::Relaxed);
 }
 pub fn loose_on() -> bool {
-    LOOSE_ON.load(Ordering::Relaxed)
+    crate::control::gesture(LOOSE_ON.load(Ordering::Relaxed))
 }
 
 /// What the hand moves on a gun.
@@ -419,6 +420,10 @@ pub fn shown(hash: u32, now_us: u64) -> Option<f32> {
 
 /// VRG1 flags.
 pub fn flags(now_us: u64) -> u32 {
+    // Gamepad mode (control.rs): the trigger is the game's own.
+    if crate::control::gamepad() {
+        return 0;
+    }
     let gun = GUN.load(Ordering::Acquire);
     // (0.9.206) Barrels that hang open: also while the hands are not told for a moment.
     let open = ON_FOOT.load(Ordering::Relaxed) && crate::barrels::open_lately(gun, now_us);

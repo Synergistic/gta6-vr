@@ -96,7 +96,8 @@ pub fn set_lean(on: bool) {
 }
 
 pub fn lean_on() -> bool {
-    LEAN_ON.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs: the stick alone moves the rider's weight.)
+    crate::control::gesture(LEAN_ON.load(Ordering::Relaxed))
 }
 
 static CHUTE_TURNS: AtomicBool = AtomicBool::new(true);

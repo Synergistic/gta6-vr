@@ -27,6 +27,16 @@ pub(crate) enum MoveDir {
     Head,
 }
 
+/// How the game is played (`control_mode`; the mod has the same setting, control.rs there).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ControlMode {
+    /// With the hands, as ever: every gesture as its own setting says.
+    Motion,
+    /// As a pad game seen in VR, on the controllers held as a pad or on a real pad: the gestures
+    /// read as off whatever their own settings say ([`Config::played`]).
+    Gamepad,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Config {
     pub enabled: bool,
@@ -105,6 +115,10 @@ pub(crate) struct Config {
     /// depth of its own, fading from half of it (0: off). What lies on the glass (rain, dirt) has
     /// no depth: it is moved with the scenery behind it, torn where that changes. render.rs.
     pub stereo_car_far: f32,
+    /// (0.5.116) Depth stereo: near things up to twice this many points of the depth across (a
+    /// wire, a drop on the glass, the dots of a dithered edge) have no depth of their own: they
+    /// move with what is behind them and are not torn (0: off, up to 8). render.rs, `ps_thin`.
+    pub stereo_thin: u32,
     /// (0.5.18) Depth stereo: the nearest depth of the 2 x 2 around each point (steadier edges
     /// with the game's jittered depth). render.rs.
     pub stereo_depth_nearest: bool,
@@ -152,6 +166,8 @@ pub(crate) struct Config {
     pub frame_controller: bool,
     /// Where the controllers' left stick walks to on foot (`move_dir` / `direccion_paso`).
     pub move_dir: MoveDir,
+    /// How the game is played. [`get`] gives the settings as they count in this mode.
+    pub control_mode: ControlMode,
     /// A picture for each eye, made from the game's picture and its depth (needs DLSS as the
     /// upscaler: the depth is taken where DLSS is given it).
     pub stereo: bool,
@@ -292,6 +308,7 @@ impl Config {
         queue_high: false,
         ready_pictures: false,
         stereo_car_far: 0.0,
+        stereo_thin: 0,
         stereo_depth_nearest: true,
         fine_filter: true,
         sharpen: 0.3,
@@ -309,6 +326,7 @@ impl Config {
         grip_wheel: true,
         frame_controller: true,
         move_dir: MoveDir::Hand,
+        control_mode: ControlMode::Motion,
         stereo: false,
         stereo_strength: 1.0,
         stereo_near: 0.12,
@@ -355,6 +373,32 @@ impl Config {
     };
 }
 
+impl Config {
+    /// Gamepad mode is on.
+    pub(crate) fn gamepad(&self) -> bool {
+        self.control_mode == ControlMode::Gamepad
+    }
+
+    /// The settings as they count now. In Gamepad mode what a hand does in place of a pad's control
+    /// is off and the controllers are a pad as it is, whatever the lines of those settings say:
+    /// no steering by hand, the grips are LB and RB, B is B, the triggers and the left stick drive
+    /// as on a pad, and the left stick walks from the view. The settings themselves are not
+    /// changed: back in Motion each is as the player left it.
+    pub(crate) fn played(mut self) -> Config {
+        if self.gamepad() {
+            self.wheel_hand = false;
+            self.wheel_two_hands = false;
+            self.grip_wheel = false;
+            self.stick_drive = false;
+            self.b_bullet_time = false;
+            self.right_grip = true;
+            self.left_grip = true;
+            self.move_dir = MoveDir::Head;
+        }
+        self
+    }
+}
+
 static CONFIG: RwLock<Config> = RwLock::new(Config::DEFAULT);
 /// `delay_frames`, for the present hook (read without a lock).
 static DELAY: AtomicU32 = AtomicU32::new(Config::DEFAULT.delay_frames);
@@ -364,8 +408,13 @@ static RUNTIME_JSON: RwLock<String> = RwLock::new(String::new());
 
 pub(crate) const MAX_DELAY: u32 = 8;
 
+/// The settings as they count now ([`Config::played`]: Gamepad mode is over the gestures' own).
 pub(crate) fn get() -> Config {
-    CONFIG.read().map(|c| *c).unwrap_or(Config::DEFAULT)
+    CONFIG
+        .read()
+        .map(|c| *c)
+        .unwrap_or(Config::DEFAULT)
+        .played()
 }
 
 /// The OpenXR runtime manifest the settings name ("": the system's active runtime).
@@ -510,6 +559,11 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stereo_car_far" | "estereo_coche_lejos" => parse_f32(v, 0.0, 100.0)
                 .map(|x| c.stereo_car_far = x)
                 .is_some(),
+            "stereo_thin" | "estereo_fino" => v
+                .parse::<u32>()
+                .ok()
+                .map(|x| c.stereo_thin = x.min(crate::render::THIN_MOST))
+                .is_some(),
             "ready_pictures" | "imagenes_listas" => {
                 parse_bool(v).map(|x| c.ready_pictures = x).is_some()
             }
@@ -588,6 +642,17 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stick_drive" | "conducir_palanca" => {
                 parse_bool(v).map(|x| c.stick_drive = x).is_some()
             }
+            "control_mode" | "modo_control" => match v.to_ascii_lowercase().as_str() {
+                "motion" | "movimiento" | "hands" | "manos" => {
+                    c.control_mode = ControlMode::Motion;
+                    true
+                }
+                "gamepad" | "pad" | "mando" => {
+                    c.control_mode = ControlMode::Gamepad;
+                    true
+                }
+                _ => false,
+            },
             "move_dir" | "direccion_paso" => match v.to_ascii_lowercase().as_str() {
                 "hand" | "mando" | "mano" => {
                     c.move_dir = MoveDir::Hand;
@@ -821,7 +886,16 @@ pub(crate) fn load(first: bool) {
         c.ready_pictures,
         c.stereo_car_far
     );
+    crate::log!("settings (0.5.116): stereo_thin={}", c.stereo_thin);
     crate::log!("settings: frame_controller={}", c.frame_controller);
+    crate::log!(
+        "settings: control_mode={}",
+        match c.control_mode {
+            ControlMode::Motion => "motion (the hands play: every gesture as its own setting says)",
+            ControlMode::Gamepad =>
+                "gamepad (the pad as in the flat game, the controllers' or a real one: wheel_hand, wheel_two_hands, grip_wheel, stick_drive and b_bullet_time read as off, the grips are LB and RB, B is B, move_dir is head)",
+        }
+    );
     crate::log!(
         "settings: ui_dash={} ui_dash_right={} ui_dash_up={} ui_dash_ahead={} ui_dash_width={}",
         c.ui_dash,
@@ -886,6 +960,11 @@ mod tests {
         let c = parse("").0;
         assert!(c.dlss_center == 0.0 && !c.dlss_timing && !c.dlss_center_show);
         assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);
+        let thin = |v: &str| parse(&format!("stereo_thin = {v}\n")).0.stereo_thin;
+        assert_eq!(
+            [thin("2"), thin("99"), thin("x"), parse("").0.stereo_thin],
+            [2, 8, 0, 0]
+        );
         assert!(!parse("hdr_off = false\n").0.hdr_off && parse("").0.hdr_off);
         assert_eq!(parse("").0.move_dir, MoveDir::Hand);
         assert_eq!(
@@ -894,6 +973,42 @@ mod tests {
         );
         assert_eq!(parse("move_dir = mando").0.move_dir, MoveDir::Hand);
         assert_eq!(parse("move_dir = sideways").2.len(), 1);
+    }
+
+    #[test]
+    fn gamepad_mode_is_over_the_gestures_and_changes_none() {
+        // Nothing said: Motion, and every setting as its own line says.
+        let (c, _, bad) = parse("wheel_hand = true\nright_grip = false\nmove_dir = hand\n");
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(c.control_mode, ControlMode::Motion);
+        let p = c.played();
+        assert!(p.wheel_hand && p.wheel_two_hands && p.grip_wheel && p.stick_drive);
+        assert!(p.b_bullet_time && !p.right_grip && p.left_grip);
+        assert_eq!(p.move_dir, MoveDir::Hand);
+        // Gamepad: the gestures read as off and the pad is a pad, whatever their lines say.
+        let text = "control_mode = \"Gamepad\"\nwheel_hand = true\nwheel_two_hands = true\ngrip_wheel = true\nright_grip = false\nleft_grip = false\nmove_dir = hand\n";
+        let (c, _, bad) = parse(text);
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(c.gamepad());
+        let p = c.played();
+        assert!(!p.wheel_hand && !p.wheel_two_hands && !p.grip_wheel && !p.stick_drive);
+        assert!(!p.b_bullet_time && p.right_grip && p.left_grip);
+        assert_eq!(p.move_dir, MoveDir::Head);
+        // What is not a gesture stays the player's.
+        assert!(p.phone_stick && p.controllers && p.dead_zone == c.dead_zone);
+        // The lines themselves are kept: back in Motion each is as it was.
+        assert!(c.wheel_hand && c.grip_wheel && !c.right_grip && !c.left_grip);
+        let back = Config {
+            control_mode: ControlMode::Motion,
+            ..c
+        }
+        .played();
+        assert!(back.wheel_hand && back.wheel_two_hands && back.grip_wheel && back.stick_drive);
+        assert!(!back.right_grip && !back.left_grip && back.move_dir == MoveDir::Hand);
+        // The words, and one that is none.
+        assert!(parse("modo_control = mando").0.gamepad());
+        assert!(!parse("control_mode = motion").0.gamepad());
+        assert_eq!(parse("control_mode = keyboard").2.len(), 1);
     }
 
     #[test]

@@ -1772,6 +1772,13 @@ impl<'a> Session<'a> {
             );
         }
         if any || self.hands_published {
+            // Gamepad mode: a real pad's right stick turns the view as the controllers' does, and
+            // the mod (which keeps the game's own turns of its camera off the view, and turns in
+            // steps) must know of either.
+            let real_stick = crate::config::get()
+                .gamepad()
+                .then(pad::real_right_stick)
+                .flatten();
             let stick = touch
                 .map(|t| {
                     if self.mapper.stick_taken() {
@@ -1780,6 +1787,7 @@ impl<'a> Session<'a> {
                         t.right_stick
                     }
                 })
+                .map(|s| crate::padmap::either_stick(s, real_stick))
                 .filter(|s| s.iter().all(|v| v.is_finite()));
             let left_stick = touch
                 .map(|t| t.left_stick)
@@ -2148,6 +2156,7 @@ impl<'a> Session<'a> {
                     0.0
                 },
             ),
+            thin: cfg.stereo_thin,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
                 && cfg.stereo_alternate

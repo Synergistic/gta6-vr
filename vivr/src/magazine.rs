@@ -232,7 +232,8 @@ pub fn set_sounds(on: bool) {
     SOUNDS.store(on, Ordering::Relaxed);
 }
 pub fn only_hand() -> bool {
-    ONLY_HAND.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs: the game reloads as it does.)
+    crate::control::gesture(ONLY_HAND.load(Ordering::Relaxed))
 }
 pub fn set_only_hand(on: bool) {
     ONLY_HAND.store(on, Ordering::Relaxed);
@@ -1078,7 +1079,7 @@ pub fn posed(now: u64, left: Option<Left>, gun: Option<(Q, Vec3)>) {
     let drops = {
         let since = EMPTY_US.load(Ordering::Relaxed);
         let mine = (DROPS.load(Ordering::Relaxed) || ejected())
-            && ONLY_HAND.load(Ordering::Relaxed)
+            && only_hand()
             && crate::reload::is_on()
             && crate::action::on_foot();
         show && mine
@@ -1522,7 +1523,7 @@ unsafe extern "system" fn skin2_detour(out: usize, s: usize, map: usize, n: u32,
 }
 unsafe extern "system" fn reload_detour(task: usize, slot: i32) -> u8 {
     IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
-    let mine = ONLY_HAND.load(Ordering::Relaxed)
+    let mine = only_hand()
         && plausible(task)
         && crate::pose::is_player(rd::<usize>(task + TASK_PED))
         && crate::reload::is_on()

@@ -394,6 +394,15 @@ static DASH: &[Item] = &[
 
 /// What the controllers do on foot (in a vehicle: [`VEHICLES`]; with the hands: [`GAME`]).
 static CONTROLS: &[Item] = &[
+    Item {
+        label: "Controls",
+        key: "control_mode",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("Motion", 0.0, "motion"), ("Gamepad", 1.0, "gamepad")]),
+        def: 0.0,
+        desc: "Motion: your hands play (holsters, reloading, throwing, steering by hand). Gamepad: the game's own buttons, on these controllers or a real pad; every hand gesture off.",
+    },
     num("Vibration", "vibration", H, (0.0, 1.0, 0.1, 1), "", 1.0, "Strength of the controllers' vibration (0 = none)."),
     flag("Vibration by gun", "gun_rumble", M, true,
         "Every kind of gun shakes the controllers its own way, and only the hands that hold it."),
@@ -1409,6 +1418,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
     let c = shared.borrow().config;
     let b = |x: bool| if x { 1.0 } else { 0.0 };
     Some(match key {
+        "control_mode" => b(crate::control::gamepad()),
         "snap_turn" => c.snap_turn,
         "sharp" => b(c.sharp),
         "body_shown" => f32::from(c.body_shown),
@@ -1496,6 +1506,27 @@ fn adjust_weapon(g: &Game<'_>, change: Option<(usize, f32)>) {
     );
 }
 
+/// The host's settings with the mod's control mode in them; `None`: they say so already (no line
+/// is Motion, as in the host).
+fn with_mode(text: &str, mode: crate::control::Mode) -> Option<String> {
+    let said = find_value(text, &["control_mode"])
+        .and_then(crate::control::parse)
+        .unwrap_or(crate::control::Mode::Motion);
+    (said != mode).then(|| with_value(text, &["control_mode"], crate::control::word(mode)))
+}
+
+/// Whether the host's file was checked against the mod's control mode (once per copy of the mod).
+static MODE_TOLD: AtomicBool = AtomicBool::new(false);
+
+/// The `control_mode` row's value as a mode.
+fn mode_of(v: f32) -> crate::control::Mode {
+    if v > 0.5 {
+        crate::control::Mode::Gamepad
+    } else {
+        crate::control::Mode::Motion
+    }
+}
+
 /// Applies a mod setting now (in both copies of the settings: the timer's and the per-call
 /// update's) and saves it with VIper's settings.
 fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
@@ -1526,6 +1557,11 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
     };
     if item.key == "menu_size" {
         MENU_SIZE.store(v.to_bits(), Ordering::Relaxed);
+    } else if item.key == "control_mode" {
+        let mode = mode_of(v);
+        if crate::control::set(mode) {
+            viper::log!("vr controls: {}", crate::control::line(mode));
+        }
     } else if item.key == "aim_dot" {
         if crate::DOT_ON.load(Ordering::Relaxed) != on {
             let _ = crate::dot_switch(g);
@@ -1703,6 +1739,10 @@ impl Menu {
     }
 
     fn value(&self, item: &Item) -> Option<f32> {
+        // Gamepad mode (control.rs): a gesture reads as off, whatever its own setting says.
+        if crate::control::locks(item.key) {
+            return Some(0.0);
+        }
         match item.src {
             Src::Mod => mod_value(&self.shared, item.key),
             Src::Host => {
@@ -1717,26 +1757,40 @@ impl Menu {
     }
 
     fn set(&mut self, g: &Game<'_>, item: &Item, v: f32) {
+        // Gamepad mode (control.rs): a gesture stays off and its own setting as the player left it.
+        if crate::control::locks(item.key) {
+            let _ = g.notify("VR: off while Controls is Gamepad");
+            return;
+        }
         match item.src {
-            Src::Mod => set_mod_value(g, &self.shared, item, v),
-            Src::Host => {
-                let Some(path) = self.host_path.clone() else {
-                    return;
-                };
-                // The file as it is now (another hand may have changed it).
-                if let Some(t) = read_text(&path) {
-                    self.host_text = t;
-                }
-                let word = file_word(item, v);
-                let text = with_value(&self.host_text, &keys_of(item), &word);
-                if write_text(&path, &text).is_some() {
-                    self.host_text = text;
-                    viper::log!("vr menu: host {} = {word}", item.key);
-                } else {
-                    viper::log!("vr menu: host {} = {word} NOT written to {path}", item.key);
-                    let _ = g.notify("VR: the headset setting could not be saved");
+            Src::Mod => {
+                set_mod_value(g, &self.shared, item, v);
+                // The host has the same setting in its own file: both change together.
+                if item.key == "control_mode" {
+                    self.set_host(g, item, v);
                 }
             }
+            Src::Host => self.set_host(g, item, v),
+        }
+    }
+
+    /// Writes a row's value into the host's settings file (the host reads it again at once).
+    fn set_host(&mut self, g: &Game<'_>, item: &Item, v: f32) {
+        let Some(path) = self.host_path.clone() else {
+            return;
+        };
+        // The file as it is now (another hand may have changed it).
+        if let Some(t) = read_text(&path) {
+            self.host_text = t;
+        }
+        let word = file_word(item, v);
+        let text = with_value(&self.host_text, &keys_of(item), &word);
+        if write_text(&path, &text).is_some() {
+            self.host_text = text;
+            viper::log!("vr menu: host {} = {word}", item.key);
+        } else {
+            viper::log!("vr menu: host {} = {word} NOT written to {path}", item.key);
+            let _ = g.notify("VR: the headset setting could not be saved");
         }
     }
 
@@ -2034,7 +2088,33 @@ impl Menu {
         }
     }
 
+    /// Once, at the first tick: the mod's `control_mode` is the one that counts, so a host file
+    /// that says otherwise (set by hand in one file only) is brought in line. The host reads it
+    /// again at once.
+    fn tell_host_mode(&mut self) {
+        let mode = crate::control::mode();
+        let Some(path) = host_toml() else { return };
+        // No file yet is an empty one; a file that does not read is left alone.
+        let text = match read_text(&path) {
+            Some(text) => text,
+            None if attributes(&path) == NO_ATTRIBUTES => String::new(),
+            None => return,
+        };
+        let Some(new) = with_mode(&text, mode) else {
+            return;
+        };
+        let word = crate::control::word(mode);
+        if write_text(&path, &new).is_some() {
+            viper::log!("vr controls: the host's file said otherwise: control_mode = {word} written to {path}");
+        } else {
+            viper::log!("vr controls: control_mode = {word} NOT written to {path}: the host may play the other way");
+        }
+    }
+
     fn tick(&mut self, g: &Game<'_>, toggle_key: bool) {
+        if !MODE_TOLD.swap(true, Ordering::Relaxed) {
+            self.tell_host_mode();
+        }
         let navs = INPUT
             .with(|i| core::mem::take(&mut i.queue))
             .unwrap_or_default();
@@ -2316,11 +2396,19 @@ mod tests {
         let mode = &ADVANCED[0];
         assert_eq!(parse_word(mode, "pantalla"), Some(1.0));
         assert_eq!(parse_word(mode, "VR"), Some(2.0));
-        let vib = &CONTROLS[0];
+        let vib = &CONTROLS[1];
         assert_eq!(parse_word(vib, "off"), Some(0.0));
         assert_eq!(parse_word(vib, "0,5"), Some(0.5));
         assert_eq!(parse_word(&ADVANCED[1], "sí"), Some(1.0));
-        assert_eq!(file_word(&CONTROLS[2], 30.0), "30");
+        assert_eq!(file_word(&CONTROLS[3], 30.0), "30");
+        // The control mode's words are the ones both files take.
+        let mode = &CONTROLS[0];
+        assert_eq!(file_word(mode, 1.0), "gamepad");
+        assert_eq!(file_word(mode, 0.0), "motion");
+        assert_eq!(parse_word(mode, "Gamepad"), Some(1.0));
+        for (_, v, word) in [("", 0.0, "motion"), ("", 1.0, "gamepad")] {
+            assert_eq!(crate::control::parse(word), Some(mode_of(v)));
+        }
     }
 
     #[test]
@@ -2398,8 +2486,50 @@ mod tests {
         assert_eq!(SMOOTH[3].key, "fov_margin");
         assert_eq!(ADVANCED[0].key, "mode");
         assert_eq!(ADVANCED[1].key, "ui_panel");
-        assert_eq!(CONTROLS[0].key, "vibration");
-        assert_eq!(CONTROLS[2].key, "snap_turn");
+        assert_eq!(CONTROLS[0].key, "control_mode");
+        assert_eq!(CONTROLS[1].key, "vibration");
+        assert_eq!(CONTROLS[3].key, "snap_turn");
+    }
+
+    #[test]
+    fn the_hosts_file_follows_the_mods_control_mode() {
+        use crate::control::Mode;
+        // Nothing said is Motion: nothing to write.
+        assert_eq!(with_mode("mode = auto\n", Mode::Motion), None);
+        assert_eq!(
+            with_mode("control_mode = \"Gamepad\"\n", Mode::Gamepad),
+            None
+        );
+        // Otherwise the line is added or changed in place, and nothing else.
+        assert_eq!(
+            with_mode("mode = auto\n", Mode::Gamepad).as_deref(),
+            Some("mode = auto\ncontrol_mode = gamepad  # VR menu\n")
+        );
+        assert_eq!(
+            with_mode("control_mode = gamepad\nwheel_hand = true\n", Mode::Motion).as_deref(),
+            Some("control_mode = motion\nwheel_hand = true\n")
+        );
+    }
+
+    #[test]
+    fn gamepad_mode_holds_only_rows_that_are_on_or_off() {
+        // A gesture held off by the mode is shown as "Off": its row must be one that can say so.
+        let mut held = 0;
+        for p in 0..14 {
+            for it in page_items(p) {
+                if crate::control::is_gesture(it.key) {
+                    assert_eq!(it.kind, Kind::Bool, "{}", it.key);
+                    held += 1;
+                }
+            }
+        }
+        // The rows the player knows as gestures are all among them.
+        assert!(held >= 15, "{held}");
+        for key in ["hand_throw", "reload_only_hand", "wheel_hand", "two_hand"] {
+            assert!(crate::control::is_gesture(key), "{key}");
+        }
+        // The mode's own row is never held, or there would be no way back.
+        assert!(!crate::control::is_gesture(CONTROLS[0].key));
     }
 
     #[test]

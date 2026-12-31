@@ -19,7 +19,8 @@ pub fn set_on(on: bool) {
 }
 
 pub fn on() -> bool {
-    ON.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs.)
+    crate::control::gesture(ON.load(Ordering::Relaxed))
 }
 
 /// The weapon in the hand (home thread, ten times a second; 0: none). Asks the game for its group

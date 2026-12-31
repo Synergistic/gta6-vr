@@ -167,10 +167,30 @@ ready_pictures = false
 # scenery outside is one flat backdrop and the cabin keeps its depth. Changes while playing.
 stereo_car_far = 0
 
+# (Test) With 3D depth: near things thinner than about twice this many points of the game's depth
+# (which has half the picture's pixels across, or fewer) get no depth of their own: they are shown
+# at the depth of what is behind them (0 = off, up to 8). A telephone wire against the sky, a
+# raindrop on the windscreen or the dots at the edge of hair have a few broken depth points each;
+# with their own depth each eye shows them in pieces, with small flickers of the wrong colour beside
+# them. Try 2 on foot; 6 clears most drops on a windscreen, but thin near things (a gun's sight, a
+# finger seen from its side) then lose their depth too. Changes while playing. Builds only so far.
+stereo_thin = 0
+
 # Only to force an OpenXR runtime other than the one active in Windows:
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"
 
 # --- Quest controllers as the game's pad --------------------------------------------------
+# How you play (VR menu: Controllers > Controls). The mod has the same line in vivr.toml and writes
+# its own here when the game starts: set it there, or in the menu.
+# "motion"  = with your hands, as ever: every setting below counts as it is.
+# "gamepad" = as a pad game seen in VR. The controllers are a pad as it is, and a real Xbox pad
+#             (USB or Bluetooth, anything Windows gives to XInput) plays too, both at once: the
+#             buttons of either, the deeper trigger, the stick pushed further. Whatever their own
+#             lines say, wheel_hand, wheel_two_hands, grip_wheel, stick_drive and b_bullet_time
+#             read as off, the grips are LB and RB (right_grip, left_grip), B is B and the left
+#             stick walks from where you look (move_dir). Back in "motion" each line counts again.
+control_mode = "motion"
+
 # true = the headset's controllers act as an Xbox pad (pad 1). A plugged-in Xbox pad works at
 # the same time. Read when the game starts.
 #

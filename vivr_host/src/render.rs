@@ -388,6 +388,32 @@ float hist_shift_at(float u, float v) {
     return min(flattened(saturate(d)) * k, max_shift);
 }
 
+// (0.5.116) `stereo_thin`: the depth without what is near and thin. A wire against the sky, a drop
+// on a windscreen, the dots of a dithered edge have depth points of their own, a few across and
+// with holes; each is moved as a near thing and leaves a gap behind it, so each eye sees it in
+// pieces that change from frame to frame. Four passes over the depth (t0: the pass before, t1 the
+// game's): the farthest of `steps` points to each side, across and then down (what is narrower is
+// gone), then the nearest the same way (what is left has its size again), and never nearer than
+// the game's. `view`: 0 the farthest, 1 the nearest, 2 the nearest and the game's; `src_linear`:
+// down. What is thin then moves with what is behind it.
+float4 ps_thin(V i) : SV_Target {
+    int2 last = int2(depth_used) - 1;
+    int2 p = min(int2(i.pos.xy), last);
+    int2 dir = src_linear != 0 ? int2(0, 1) : int2(1, 0);
+    bool least = (view == 0) == (inverted != 0);
+    float d = src.Load(int3(p, 0)).r;
+    [loop] for (int n = 1; n <= (int)steps; n++) {
+        float a = src.Load(int3(clamp(p - dir * n, int2(0, 0), last), 0)).r;
+        float b = src.Load(int3(clamp(p + dir * n, int2(0, 0), last), 0)).r;
+        d = least ? min(d, min(a, b)) : max(d, max(a, b));
+    }
+    if (view == 2) {
+        float own = dep.Load(int3(p, 0));
+        d = inverted != 0 ? min(d, own) : max(d, own);
+    }
+    return float4(d, 0.0, 0.0, 1.0);
+}
+
 // One eye's picture made from the game's (drawn from between the eyes) and its depth. For each
 // point of the eye's picture, a ray is walked from near to far along the row: at move `s` it is
 // over the game's picture at u + eye * s, and it has reached what is seen there once that thing's
@@ -580,6 +606,9 @@ pub(crate) struct Stereo {
     /// (0.5.116) `stereo_car_far`: the depths (1 at the near plane) from which and at which what
     /// is seen loses its move sideways ((0, 0): off).
     pub flat: (f32, f32),
+    /// (0.5.116) `stereo_thin`: near things up to twice this many depth points across take the
+    /// depth of what is behind them (0: off).
+    pub thin: u32,
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
     /// metres (0: off).
     pub afw_baseline: f32,
@@ -597,6 +626,7 @@ pub(crate) struct Renderer {
     ps_stereo: Vec<u8>,
     ps_ui: Vec<u8>,
     ps_remember: Vec<u8>,
+    ps_thin: Vec<u8>,
     srv_heap: ID3D12DescriptorHeap,
     srv_size: usize,
     allocators: Vec<ID3D12CommandAllocator>,
@@ -621,6 +651,10 @@ pub(crate) struct Renderer {
     /// (0.5.95) The markers seen around while they are open.
     memory: Option<Memory>,
     memory_failed: bool,
+    /// (0.5.116) `stereo_thin`: two pictures of the depth's size the passes go between (the
+    /// second holds the result), and that size.
+    thin: Option<(Targets, (u32, u32))>,
+    thin_failed: bool,
     /// (0.5.19) PureDark AFW, and the read fence's value after the last list it was recorded in
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
@@ -646,8 +680,15 @@ const MEMORY_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
 const MEMORY_REACH: f32 = 4.0;
 
 /// Descriptors per allocator: the picture, its depth, the other eye's last picture and its depth;
-/// then the interface (four times: the table is four wide).
-const VIEWS: usize = 12;
+/// then the interface (four times: the table is four wide), PureDark's eye, and three tables of
+/// `stereo_thin`'s passes.
+const VIEWS: usize = 24;
+/// (0.5.116) Where the tables of `stereo_thin` start: the game's depth; its first picture and the
+/// game's depth; its second picture and the game's depth.
+const THIN_TABLE: usize = 12;
+const THIN_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32_FLOAT;
+/// The most `stereo_thin` can be (points to each side, in each pass).
+pub(crate) const THIN_MOST: u32 = 8;
 /// (0.5.20) Where the PureDark eye's own table starts (after the interface's).
 const WARP_TABLE: usize = 8;
 /// The table's width.
@@ -994,6 +1035,7 @@ impl Renderer {
         let ps_stereo = compile(&source, s!("ps_stereo"), s!("ps_5_0"))?;
         let ps_ui = compile(&source, s!("ps_ui"), s!("ps_5_0"))?;
         let ps_remember = compile(&source, s!("ps_remember"), s!("ps_5_0"))?;
+        let ps_thin = compile(&source, s!("ps_thin"), s!("ps_5_0"))?;
         let srv_heap: ID3D12DescriptorHeap = device
             .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -1032,6 +1074,7 @@ impl Renderer {
             ps_stereo,
             ps_ui,
             ps_remember,
+            ps_thin,
             srv_heap,
             srv_size,
             allocators,
@@ -1048,6 +1091,8 @@ impl Renderer {
             ui_room: 0,
             memory: None,
             memory_failed: false,
+            thin: None,
+            thin_failed: false,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
             own: Default::default(),
@@ -1651,6 +1696,137 @@ impl Renderer {
         Ok(())
     }
 
+    /// (0.5.116) The two pictures `stereo_thin` works in, of the depth's size.
+    unsafe fn make_thin(&self, size: (u32, u32)) -> Result<Targets, String> {
+        let mut made = Vec::new();
+        for _ in 0..2 {
+            let mut tex: Option<ID3D12Resource> = None;
+            self.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_DEFAULT,
+                        ..Default::default()
+                    },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                        Alignment: 0,
+                        Width: u64::from(size.0),
+                        Height: size.1,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        Format: THIN_FORMAT,
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                    },
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    Some(&D3D12_CLEAR_VALUE {
+                        Format: THIN_FORMAT,
+                        Anonymous: D3D12_CLEAR_VALUE_0 { Color: [0.0; 4] },
+                    }),
+                    &mut tex,
+                )
+                .map_err(|e| format!("CreateCommittedResource: {e}"))?;
+            made.push(tex.ok_or("CreateCommittedResource gave nothing")?);
+        }
+        let raw = [made[0].as_raw(), made[1].as_raw()];
+        self.make_targets(&raw, THIN_FORMAT, size.0, size.1, &self.ps_thin)
+    }
+
+    /// (0.5.116) `stereo_thin`, in the open list after `begin`: the frame's depth without what is
+    /// near and narrower than twice `reach` of its points (`ps_thin`), which the eyes then read as
+    /// their depth (t1). Returns whether they do; without it they read the game's, as before.
+    unsafe fn thin_depth(&mut self, frame: &Frame, reach: u32, inverted: bool) -> bool {
+        let Some(depth) = frame.depth.as_ref().filter(|_| reach > 0) else {
+            return false;
+        };
+        let size = depth.size;
+        if size.0 == 0 || size.1 == 0 || self.thin_failed {
+            return false;
+        }
+        if self.thin.as_ref().is_none_or(|(_, s)| *s != size) {
+            // Another size (seldom): the card finishes with the old pictures first.
+            if self.thin.is_some() && !self.wait_idle(500) {
+                return false;
+            }
+            self.thin = None;
+            match self.make_thin(size) {
+                Ok(t) => {
+                    log!(
+                        "headset: stereo_thin: depth of {}x{} without thin near things",
+                        size.0,
+                        size.1
+                    );
+                    self.thin = Some((t, size));
+                }
+                Err(e) => {
+                    self.thin_failed = true;
+                    log!("headset: stereo_thin is not used: {e}");
+                    return false;
+                }
+            }
+        }
+        let Some((t, _)) = self.thin.as_ref() else {
+            return false;
+        };
+        let a = self.next_allocator;
+        let cpu = |k: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr
+                + (a * VIEWS + k) * self.srv_size,
+        };
+        let gpu = |k: usize| D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: self.srv_heap.GetGPUDescriptorHandleForHeapStart().ptr
+                + ((a * VIEWS + k) * self.srv_size) as u64,
+        };
+        let view = srv_desc(THIN_FORMAT);
+        // Three tables: what a pass reads (t0, and t2 and t3 to have them filled) and the game's
+        // depth (t1).
+        let firsts = [&depth.tex, &t.images[0], &t.images[1]];
+        for (n, first) in firsts.into_iter().enumerate() {
+            for k in 0..TABLE {
+                let tex = if k == 1 { &depth.tex } else { first };
+                self.device.CreateShaderResourceView(
+                    tex,
+                    Some(&view),
+                    cpu(THIN_TABLE + n * TABLE + k),
+                );
+            }
+        }
+        let mut constants = [0u32; CONSTANTS];
+        constants[3] = reach.min(THIN_MOST);
+        constants[8] = (depth.used.0 as f32).to_bits();
+        constants[9] = (depth.used.1 as f32).to_bits();
+        constants[10] = (if inverted { 1.0f32 } else { 0.0 }).to_bits();
+        let at = [0, 0, depth.used.0 as i32, depth.used.1 as i32];
+        let (read, write) = (
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        self.list.SetPipelineState(&t.pso);
+        // (what it reads, what it writes, down, which of the three it does)
+        let passes = [(0, 0, 0, 0), (1, 1, 1, 0), (2, 0, 0, 1), (1, 1, 1, 2)];
+        for (from, to, down, what) in passes {
+            constants[0] = down;
+            constants[2] = what;
+            let tex = &t.images[to];
+            self.list
+                .ResourceBarrier(&[crate::capture::transition(tex, read, write)]);
+            self.list
+                .SetGraphicsRootDescriptorTable(0, gpu(THIN_TABLE + from * TABLE));
+            self.fill_part(t, to, &constants, at);
+            self.list
+                .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
+        }
+        // The eyes' depth is the result.
+        self.device
+            .CreateShaderResourceView(&t.images[1], Some(&view), cpu(1));
+        true
+    }
+
     unsafe fn record_stereo(
         &mut self,
         indices: [usize; 2],
@@ -1666,6 +1842,9 @@ impl Renderer {
         }
         self.begin(&eyes[0].pso, frame, other)?;
         let warped = self.warp(frame, other, stereo);
+        if !stereo.pure && stereo.k > 0.0 && stereo.max_shift > 0.0 {
+            self.thin_depth(frame, stereo.thin, stereo.inverted);
+        }
         let Some(eyes) = self.eyes.as_ref() else {
             return Err(windows::core::Error::empty());
         };
@@ -1868,6 +2047,7 @@ impl Drop for Renderer {
                 std::mem::forget(t);
             }
             std::mem::forget(self.memory.take());
+            std::mem::forget(self.thin.take());
             std::mem::forget(std::mem::take(&mut self.own));
             std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
         }
@@ -2593,6 +2773,11 @@ pub(crate) mod tests {
                     .and_then(|v| v.parse().ok())
                     .unwrap_or(0.0),
             ),
+            // VR_THIN: `stereo_thin`.
+            thin: std::env::var("VR_THIN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
             afw_baseline: 0.0,
             blurred: false,
         };
@@ -2740,17 +2925,17 @@ pub(crate) mod tests {
                     shift: [0.0; 2],
                 }
             });
-            let mut value = 0u64;
-            let mut shot = |renderer: &mut Renderer,
-                            frame: &Frame,
-                            other: Option<&Frame>,
-                            how: &Stereo,
-                            name: &str| {
+            let value = std::cell::Cell::new(0u64);
+            let shot = |renderer: &mut Renderer,
+                        frame: &Frame,
+                        other: Option<&Frame>,
+                        how: &Stereo,
+                        name: &str| {
                 assert!(renderer.ready());
-                value += 1;
+                value.set(value.get() + 1);
                 let started = std::time::Instant::now();
                 renderer
-                    .draw_stereo([0, 0], frame, other, how, None, &copy_fence, value)
+                    .draw_stereo([0, 0], frame, other, how, None, &copy_fence, value.get())
                     .unwrap();
                 assert!(renderer.wait_idle(20_000));
                 println!(
@@ -2769,6 +2954,27 @@ pub(crate) mod tests {
             shot(&mut renderer, &frame, None, &stereo, "estereo");
             // Timed again now that the pipelines are warm.
             shot(&mut renderer, &frame, None, &stereo, "estereo");
+            // And many times, for the least: the card may be busy with something else.
+            let mut least = f64::MAX;
+            for _ in 0..30 {
+                value.set(value.get() + 1);
+                assert!(renderer.ready());
+                let started = std::time::Instant::now();
+                renderer
+                    .draw_stereo(
+                        [0, 0],
+                        &frame,
+                        None,
+                        &stereo,
+                        None,
+                        &copy_fence,
+                        value.get(),
+                    )
+                    .unwrap();
+                assert!(renderer.wait_idle(20_000));
+                least = least.min(started.elapsed().as_secs_f64() * 1000.0);
+            }
+            println!("estereo: both eyes drawn in {least:.2} ms at the least, of 30 times");
             shot(
                 &mut renderer,
                 &frame,
@@ -2801,7 +3007,7 @@ pub(crate) mod tests {
             shot(&mut renderer, &frame, None, &stereo, "sin_profundidad");
             assert!(renderer.ready());
             renderer
-                .draw(0, &frame, None, &copy_fence, value + 1)
+                .draw(0, &frame, None, &copy_fence, value.get() + 1)
                 .unwrap();
             assert!(renderer.wait_idle(20_000));
             write_bmp(
