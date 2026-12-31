@@ -39,6 +39,7 @@ fn the_reach_holds_the_largest_move_of_either_eye() {
 /// the same with `stereo_quick` as without.
 #[test]
 fn quick_eyes_are_the_same_eyes() {
+    let _one = super::tests::one_software_card();
     // SAFETY: Direct3D 12 calls on objects made here.
     unsafe {
         LoadLibraryW(w!("d3d12.dll")).unwrap();

@@ -2544,6 +2544,17 @@ pub(crate) mod tests {
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::System::LibraryLoader::LoadLibraryW;
 
+    /// Held by a test for as long as it has the software card (WARP): one at a time. Windows' own
+    /// `d3d10warp.dll` (10.0.19041) reads outside its memory now and then, in the threads where it
+    /// makes machine code of the shaders, when several devices of one program draw at once. (Seen
+    /// with the same test on 6 threads: always within a minute; on one thread: never. The game's
+    /// card has a driver of its own and nothing of this.)
+    pub(crate) fn one_software_card() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // (A test that failed says so itself.)
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) unsafe fn run(
         device: &ID3D12Device,
         queue: &ID3D12CommandQueue,
@@ -2853,6 +2864,7 @@ pub(crate) mod tests {
     /// the interface (`*.rgba`, 1920 x 1080) to draw too, into `*.parts`.
     #[test]
     fn the_markers_are_drawn_in_parts() {
+        let _one = one_software_card();
         const W: usize = 1920;
         const H: usize = 1080;
         let card = crate::math::card_part(crate::math::UI_SHAPE);

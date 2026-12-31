@@ -59,6 +59,33 @@ class Packet(unittest.TestCase):
             seen.append(s.seq)
         self.assertEqual(seen, [2000, 2001, 2002, 9000])
 
+    def test_a_clock_that_was_ahead_is_set_right(self):
+        minute = 60_000_000
+        for ahead in (1, 4, 6, 30, 60 * 24 * 365):
+            with self.subTest(minutes=ahead), mock.patch.object(hp, "say") as said:
+                s = hp.Sender("127.0.0.1", 9, KEY)
+                s.sock.close()
+                s.sock = mock.Mock()
+                last, taken = 0, []
+                right = 1_700_000_000_000_000
+                # Three packets with the clock ahead, then it is set right; the PC's always was.
+                for n in range(8):
+                    right += 8_000
+                    clock = right + (ahead * minute if n < 3 else 0)
+                    with mock.patch.object(hp.time, "time_ns", return_value=clock * 1000):
+                        s.send(hp.REST)
+                    # As the PC decides (netpad.rs `Gate::take`).
+                    good = abs(s.seq - right) <= 5 * minute and s.seq > last
+                    last = s.seq if good else last
+                    taken.append(good)
+                self.assertEqual(taken, [ahead < 5] * 3 + [True] * 5)
+                self.assertEqual(said.call_count, int(ahead > 5))
+                # The rumble that answers the new numbers is taken.
+                body = hp.RUMBLE_BODY.pack(b"GVNR", 1, bytes(3), s.seq, 1, 5, 6)
+                tag = hp.hmac.new(KEY, body, hp.hashlib.sha256).digest()
+                s.sock.recv.side_effect = [body + tag, BlockingIOError()]
+                self.assertEqual(s.rumble(), (5, 6))
+
 
 RUMBLE_VECTOR = (
     "47564e520100000000401e18240a0600070000000080ffff"

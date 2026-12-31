@@ -142,7 +142,7 @@ switched off.
 | `net pad: the headset's pad is connected` | it works |
 | `net pad: the game's rumble goes to the headset's pad` | the game has asked for rumble, and it was sent |
 | `... refused: made with another key` | the keys are not the same |
-| `... refused: the headset's clock and this PC's ...` | set the right time on both |
+| `... refused: the headset's clock and this PC's ...` | set the right time on both; the headset's program goes on by itself |
 | `net pad: net_pad is on but net_pad_key is empty` | as it says: it does not listen without a key |
 
 **Without the headset**, from the PC itself with the game running (it needs Python 3 on the PC).

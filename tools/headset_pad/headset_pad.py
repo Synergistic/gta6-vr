@@ -32,6 +32,9 @@ except ImportError:  # Windows: only --fake and --new-key work there.
 
 DEFAULT_PORT = 28771
 KEY_LEAST = 16
+# The PC refuses a counter more than 5 minutes off its clock (netpad.rs `CLOCK_US`), and has taken
+# none of those. Ten seconds more: the two clocks are never quite the same.
+TOO_FAR_US = (5 * 60 + 10) * 1_000_000
 
 # --- The packet ------------------------------------------------------------------------------------
 
@@ -75,7 +78,11 @@ def decode_rumble(key, packet):
 
 class Sender:
     """Sends states to the PC, each with a counter that only goes up, also after a restart, and
-    takes the rumble that comes back."""
+    takes the rumble that comes back.
+
+    The counter is the clock. One that is set back is waited for (the counter goes up by one), as the
+    PC knows the newer numbers already and would refuse the clock's. But a clock that was so far ahead
+    that the PC took none of them starts a new run when it is set right."""
 
     def __init__(self, address, port, key):
         self.to = (address, port)
@@ -94,7 +101,13 @@ class Sender:
             pass
 
     def send(self, state):
-        self.seq = max(self.seq + 1, time.time_ns() // 1000)
+        now = time.time_ns() // 1000
+        if self.seq - now > TOO_FAR_US:
+            say("this headset's clock was set back more than 5 minutes: counting from the new time")
+            self.seq = 0
+            self.first = None
+            self.heard = (0, 0)
+        self.seq = max(self.seq + 1, now)
         if self.first is None:
             self.first = self.seq
         try:

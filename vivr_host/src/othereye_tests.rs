@@ -21,6 +21,7 @@ fn the_constants_are_laid_out_as_in_the_shader() {
 #[cfg(windows)]
 #[test]
 fn the_made_eye_sees_what_it_should() {
+    let _one = crate::render::tests::one_software_card();
     use crate::cam::Cam;
     use crate::depth::Depth;
     use crate::eyedlss::tests::{axes, camera, half, seen, SHAPE};
