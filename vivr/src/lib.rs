@@ -741,6 +741,18 @@ impl HandsLink {
         self.rd32(32 + 40 * k.min(1) + 36)
     }
 
+    /// Both sticks are pressed now, on the controllers or (a host that tells it, VRH1 flags bit
+    /// 28) on a real pad: the game's own slow motion in a vehicle (slowmo.rs). As the block has
+    /// it, fresh or not: a press that stays there only keeps the view in VR.
+    fn sticks_both(&self) -> bool {
+        if self.base == 0 || self.rd32(0) != HANDS_MAGIC {
+            return false;
+        }
+        let flags = self.rd32(12);
+        let stick = |k: usize| self.rd32(32 + 40 * k + 36) & fingers::BTN_STICK != 0;
+        flags & (1 << 28) != 0 || (flags & HANDS_BUTTONS != 0 && stick(0) && stick(1))
+    }
+
     /// The left grip is the game's LB now (host 0.5.40): the weapon wheel, once held.
     fn wheel(&self) -> bool {
         self.base != 0 && self.rd32(0) == HANDS_MAGIC && self.rd32(12) & HANDS_WHEEL != 0
@@ -2258,6 +2270,10 @@ struct State {
     cine: bool,
     /// (`crash_cinematic = false`) The game is asked for its normal speed meanwhile.
     cancel: slowmo::Cancel,
+    /// What the timer saw of the vehicle and the sticks lately, and what the slow clock that is
+    /// on now was judged to be when it began (`None`: the clock is not slow).
+    evidence: slowmo::Evidence,
+    slow_kind: Option<slowmo::Kind>,
     /// The ped drawn invisible (`hide_body`), to show again: kept by handle, so a ped the game
     /// switched away from (another character) still gets its alpha back.
     hidden: Option<ScriptHandle>,
@@ -7291,6 +7307,8 @@ fn register(m: &mut Mod) {
         clock: slowmo::Clock::NEW,
         cine: false,
         cancel: slowmo::Cancel::NEW,
+        evidence: slowmo::Evidence::NEW,
+        slow_kind: None,
         hidden: None,
         undress: undress::Undress::default(),
         seen_on_screen: false,
@@ -8371,6 +8389,8 @@ fn toggle(g: &Game<'_>, shared: &Shared) -> Result<()> {
         st.other_view = OtherView::default();
         st.clock = slowmo::Clock::NEW;
         st.cancel = slowmo::Cancel::NEW;
+        st.evidence = slowmo::Evidence::NEW;
+        st.slow_kind = None;
         st.cine = false;
         st.turning = false;
         st.turn_us = 0;
@@ -8725,6 +8745,8 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
         st.other_view = OtherView::default();
         st.clock = slowmo::Clock::NEW;
         st.cancel = slowmo::Cancel::NEW;
+        st.evidence = slowmo::Evidence::NEW;
+        st.slow_kind = None;
         st.cine = false;
         st.attached = None;
         (st.cam.take(), st.tick.take())
@@ -8965,20 +8987,45 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // `crash_cinematic` on: the view is given up while it lasts, as for the menu below. Off:
     // first person stays and the game is asked for its normal speed meanwhile.
     let cine = {
-        let seated = g.player().is_ok_and(|me| {
-            me.vehicle().ok().flatten().is_some() && !me.death_state().is_ok_and(|d| d.is_dead())
+        // (The vehicle's velocity and the sticks, for what a slow clock is: a crash's or the
+        // player's own slow motion, which is left alone.)
+        let (seated, velocity) = g.player().map_or((false, None), |me| {
+            let veh = me.vehicle().ok().flatten();
+            (
+                veh.is_some() && !me.death_state().is_ok_and(|d| d.is_dead()),
+                veh.and_then(|v| v.velocity().ok()).map(|v| [v.x, v.y, v.z]),
+            )
         });
+        let sticks = FRAME.with(|f| f.hands.sticks_both()).unwrap_or(false);
         let show = shared.borrow().config.crash_show;
-        let (news, slow, (ask, say)) = {
+        let (news, crash, kind, (ask, say)) = {
             let mut st = shared.borrow_mut();
+            st.evidence
+                .sample(now_us, velocity.filter(|_| seated), sticks);
             let counts = seated && !menu && !held && (!st.wheel || st.cine);
             let news = st.clock.step(now_us, game_timer(), counts);
-            let slow = st.clock.slow();
-            (news, slow, st.cancel.step(now_us, slow, counts && !show))
+            // Judged once, when the clock goes slow, and kept until it runs as usual again.
+            match news {
+                Some(slowmo::News::Began { .. }) => {
+                    st.slow_kind = Some(st.evidence.judge(now_us));
+                }
+                Some(slowmo::News::Over { .. }) => st.slow_kind = None,
+                None => {}
+            }
+            if !st.clock.slow() {
+                st.slow_kind = None;
+            }
+            let kind = st.slow_kind;
+            let crash = kind.is_some_and(|k| k.is_crash());
+            let ask = st.cancel.step(now_us, crash, counts && !show);
+            (news, crash, kind, ask)
         };
-        match news {
-            Some(slowmo::News::Began { rate, usual }) => viper::log!(
-                "vr slowmo: in a vehicle the game's clock runs at {rate:.2} of the real one (usually {usual:.2}): {} (script cameras kept on or taken back {} times so far)",
+        match (news, kind) {
+            (
+                Some(slowmo::News::Began { rate, usual }),
+                Some(slowmo::Kind::Crash { before, after, ms }),
+            ) => viper::log!(
+                "vr slowmo: in a vehicle the game's clock runs at {rate:.2} of the real one (usually {usual:.2}): judged a crash (the vehicle went from {before:.1} to {after:.1} m/s at once {ms} ms before, and the sticks were not pressed): {} (script cameras kept on or taken back {} times so far)",
                 if show {
                     "the game's own shot is shown, flat, until it is over (crash_cinematic = true)"
                 } else {
@@ -8986,10 +9033,24 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
                 },
                 screen::kept()
             ),
-            Some(slowmo::News::Over { ms }) => viper::log!(
-                "vr slowmo: the game's clock runs as usual again, {ms} ms after it was seen slow"
+            (
+                Some(slowmo::News::Began { rate, usual }),
+                Some(slowmo::Kind::Players { sticks_ms, speed }),
+            ) => viper::log!(
+                "vr slowmo: in a vehicle the game's clock runs at {rate:.2} of the real one (usually {usual:.2}): judged the player's own slow motion ({}; the vehicle at {speed:.1} m/s): the VR view stays and the game's speed is left alone until the clock runs as usual again",
+                match sticks_ms {
+                    Some(ms) => alloc::format!("both sticks pressed {ms} ms before"),
+                    None => String::from(
+                        "no sudden change of the vehicle's velocity in the 2 s before, sticks not seen pressed"
+                    ),
+                }
             ),
-            None => {}
+            _ => {}
+        }
+        if let Some(slowmo::News::Over { ms }) = news {
+            viper::log!(
+                "vr slowmo: the game's clock runs as usual again, {ms} ms after it was seen slow"
+            );
         }
         // Normal speed, by VIper's own call for it (the script time scale back to 1.0; nothing
         // is held by it). Only while the clock was just seen slow: never else.
@@ -9011,7 +9072,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             ),
             None => {}
         }
-        show && slow
+        show && crash
     };
     let (long, was, cam, blocked) = {
         let mut st = shared.borrow_mut();

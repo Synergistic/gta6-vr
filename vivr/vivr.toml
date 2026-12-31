@@ -49,12 +49,14 @@ veh_camera = "first"
 third_veh_distance = 5.0
 third_veh_height = 1.2
 # The game's slow-motion shot after a hard crash in a vehicle (VR menu: Camera > Crash cinematic).
-# The mod knows it by the game's clock: seated in a vehicle, with no menu and no weapon wheel
-# open, the clock running at about half its usual rate or less for half a second.
+# The mod knows it by the game's clock (seated in a vehicle, with no menu and no weapon wheel
+# open, the clock running at about half its usual rate or less for half a second) right after
+# the vehicle's velocity changed by 3 m/s or more at once. Your own slow motion (both sticks
+# pressed) is not that: the view stays in VR and nothing is done, also if you crash during it.
 # true  = the shot is shown: the VR view is given up as for the game's menu, the game's own
 #         camera is on the flat screen in front of you, and first person returns when the clock
 #         runs as usual again (15 s at most; at once if you leave the vehicle, die or open a
-#         menu). Any other slow motion while seated is shown the same way.
+#         menu).
 # false = first person stays, and the mod asks the game for its normal speed while the clock is
 #         slow and for 3 s after (it can only ask for normal speed, never more). If the crash's
 #         slow motion is not the game's script time scale this does nothing: the log says which

@@ -23,6 +23,15 @@
 //!   warp of the game's than the script's, this does nothing: the log says which, a second
 //!   after it first asked.
 //!
+//! A slow clock alone is not a crash: the player's own slow motion (both sticks pressed) slows it
+//! the same (seen 31-12-2026: every one of eight "shots" in a minute was that, at 0.40 of the
+//! usual rate). [`Evidence`] keeps what the timer saw just before: the vehicle's velocity changing
+//! by metres a second at once (a crash; braking does not), and both sticks pressed. Only a slow
+//! clock right after such a jolt, with no press of the sticks before it, is the crash's
+//! ([`Kind::Crash`]); anything else is the player's, and nothing is done about it: the VR view
+//! stays and the game's speed is left alone, until the clock runs as usual again, also if the
+//! player crashes meanwhile.
+//!
 //! The log says when the clock was seen slow, whatever the settings.
 //!
 //! No game calls here: lib.rs gives the numbers (tested below).
@@ -192,6 +201,92 @@ impl Clock {
     }
 }
 
+/// The vehicle's velocity changing by this much (m/s) from one timer run to the next, no further
+/// apart than `JOLT_GAP_US`, is a crash: the hardest braking is a tenth of it in that time.
+const JOLT_MS: f32 = 3.0;
+const JOLT_GAP_US: u64 = 150_000;
+/// A slow clock seen no later than this (us) after the jolt is the crash's (it is seen half a
+/// second or so after it begins).
+const JOLT_FOR_US: u64 = 2_000_000;
+/// Both sticks pressed no longer than this (us) before the slow clock was seen: the player's
+/// own slow motion (1.5 s, and the time it takes to see the clock).
+const STICKS_FOR_US: u64 = 2_500_000;
+
+/// What a slow clock was judged to be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// A crash: the vehicle's speed (m/s) before and after the jolt, and how long ago (ms).
+    Crash { before: f32, after: f32, ms: u64 },
+    /// The player's own slow motion, or nothing known to be a crash: both sticks were pressed
+    /// this long ago (ms), if they were; the vehicle's speed now (m/s).
+    Players { sticks_ms: Option<u64>, speed: f32 },
+}
+
+impl Kind {
+    pub fn is_crash(&self) -> bool {
+        matches!(self, Kind::Crash { .. })
+    }
+}
+
+/// What the timer saw of the vehicle and the sticks lately.
+#[derive(Clone, Copy, Debug)]
+pub struct Evidence {
+    last: Option<(u64, [f32; 3])>,
+    jolt_us: u64,
+    jolt: (f32, f32),
+    sticks_us: u64,
+}
+
+impl Evidence {
+    pub const NEW: Evidence = Evidence {
+        last: None,
+        jolt_us: 0,
+        jolt: (0.0, 0.0),
+        sticks_us: 0,
+    };
+
+    /// One run of the timer: the vehicle's velocity (m/s, world; `None`: not seated, or not
+    /// read) and whether both sticks are pressed now.
+    pub fn sample(&mut self, now_us: u64, velocity: Option<[f32; 3]>, sticks: bool) {
+        if sticks {
+            self.sticks_us = now_us.max(1);
+        }
+        let v = velocity.filter(|v| v.iter().all(|x| x.is_finite()));
+        if let (Some((at, was)), Some(v)) = (self.last, v) {
+            let len = |v: [f32; 3]| libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            let by = len([v[0] - was[0], v[1] - was[1], v[2] - was[2]]);
+            if now_us.saturating_sub(at) <= JOLT_GAP_US && by >= JOLT_MS {
+                // (The speed before is that of the first jolt of a crash, not of its second.)
+                if self.jolt_us == 0 || now_us.saturating_sub(self.jolt_us) > JOLT_FOR_US {
+                    self.jolt.0 = len(was);
+                }
+                self.jolt.1 = len(v);
+                self.jolt_us = now_us.max(1);
+            }
+        }
+        self.last = v.map(|v| (now_us, v));
+    }
+
+    /// The clock was just seen slow: what it is. In doubt, the player's.
+    pub fn judge(&self, now_us: u64) -> Kind {
+        let ago = |at: u64| (at != 0).then(|| now_us.saturating_sub(at));
+        let sticks = ago(self.sticks_us).filter(|us| *us <= STICKS_FOR_US);
+        match ago(self.jolt_us).filter(|us| *us <= JOLT_FOR_US) {
+            Some(us) if sticks.is_none() => Kind::Crash {
+                before: self.jolt.0,
+                after: self.jolt.1,
+                ms: us / 1000,
+            },
+            _ => Kind::Players {
+                sticks_ms: sticks.map(|us| us / 1000),
+                speed: self.last.map_or(0.0, |(_, v)| {
+                    libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+                }),
+            },
+        }
+    }
+}
+
 /// Normal speed is asked for this long (us) after the clock was last seen slow: a game that
 /// asks for its slow motion again every frame is seen slow only once it has it.
 const HOLD_US: u64 = 3_000_000;
@@ -319,6 +414,110 @@ mod tests {
         assert!(!c.slow());
         // And the next one is seen as well.
         assert_eq!(run(&mut c, &mut t, 1000, 38, 0.3).len(), 1);
+    }
+
+    /// Drives for `ms` at 25 runs a second, the speed going from `from` to `to` m/s evenly (the
+    /// game's clock at `scale`, which slows what the vehicle does in real time).
+    fn drive(e: &mut Evidence, now: &mut u64, ms: u64, from: f32, to: f32, sticks: bool) {
+        let n = ms / 40;
+        for i in 1..=n {
+            *now += 40_000;
+            let v = from + (to - from) * i as f32 / n as f32;
+            e.sample(*now, Some([0.0, v, 0.0]), sticks);
+        }
+    }
+
+    #[test]
+    fn a_crash_while_driving_is_a_crash() {
+        let (mut e, mut now) = (Evidence::NEW, 1_000_000);
+        drive(&mut e, &mut now, 5000, 30.0, 30.0, false);
+        // Into a wall: 30 to 4 m/s in two runs, then the clock is seen slow 0.6 s later.
+        drive(&mut e, &mut now, 80, 30.0, 4.0, false);
+        drive(&mut e, &mut now, 600, 4.0, 2.0, false);
+        let k = e.judge(now);
+        assert!(
+            matches!(k, Kind::Crash { before, after, ms }
+                if (before - 30.0).abs() < 0.1 && after < 5.0 && (500..800).contains(&ms)),
+            "{k:?}"
+        );
+        assert!(k.is_crash());
+        // Hit from the side at a standstill: a change of velocity, not of speed along the road.
+        let (mut e, mut now) = (Evidence::NEW, 1_000_000);
+        drive(&mut e, &mut now, 1000, 0.0, 0.0, false);
+        now += 40_000;
+        e.sample(now, Some([6.0, 0.0, 1.0]), false);
+        assert!(e.judge(now + 500_000).is_crash());
+        // Long after a crash, a slow clock is not that crash's.
+        assert!(!e.judge(now + 5_000_000).is_crash());
+    }
+
+    #[test]
+    fn the_players_own_slow_motion_is_not_a_crash() {
+        // Driving steadily, both sticks pressed, the clock seen slow 0.6 s later.
+        let (mut e, mut now) = (Evidence::NEW, 1_000_000);
+        drive(&mut e, &mut now, 5000, 30.0, 30.0, false);
+        drive(&mut e, &mut now, 120, 30.0, 30.0, true);
+        drive(&mut e, &mut now, 600, 30.0, 30.0, false);
+        let k = e.judge(now);
+        assert!(
+            matches!(k, Kind::Players { sticks_ms: Some(ms), speed }
+                if (550..700).contains(&ms) && (speed - 30.0).abs() < 0.1),
+            "{k:?}"
+        );
+        // The same with the sticks not seen (a pad the mod is not told of): steady driving is
+        // no crash. In doubt, the VR view stays.
+        let (mut e, mut now) = (Evidence::NEW, 1_000_000);
+        drive(&mut e, &mut now, 6000, 30.0, 30.0, false);
+        assert_eq!(
+            e.judge(now),
+            Kind::Players {
+                sticks_ms: None,
+                speed: 30.0
+            }
+        );
+        // Under the hardest braking (12 m/s2), sticks seen or not.
+        for sticks in [false, true] {
+            let (mut e, mut now) = (Evidence::NEW, 1_000_000);
+            drive(&mut e, &mut now, 2000, 40.0, 40.0, false);
+            drive(&mut e, &mut now, 200, 40.0, 37.6, sticks);
+            drive(&mut e, &mut now, 2000, 37.6, 13.6, false);
+            assert!(!e.judge(now).is_crash());
+        }
+        // A hitch in the timer while braking (0.4 s between two runs) is not a jolt.
+        let (mut e, mut now) = (Evidence::NEW, 1_000_000);
+        drive(&mut e, &mut now, 1000, 40.0, 40.0, false);
+        now += 400_000;
+        e.sample(now, Some([0.0, 35.0, 0.0]), false);
+        assert!(!e.judge(now + 100_000).is_crash());
+        // Not seated for a run (the velocity not read): nothing is compared across the gap.
+        e.sample(now + 40_000, None, false);
+        e.sample(now + 80_000, Some([0.0, 0.0, 0.0]), false);
+        assert!(!e.judge(now + 100_000).is_crash());
+    }
+
+    #[test]
+    fn a_crash_during_the_players_slow_motion_stays_the_players() {
+        // The sticks, then a crash a second later, the clock seen slow in between or after:
+        // judged the player's whenever it is asked within the sticks' time.
+        let (mut e, mut now) = (Evidence::NEW, 1_000_000);
+        drive(&mut e, &mut now, 3000, 30.0, 30.0, false);
+        drive(&mut e, &mut now, 120, 30.0, 30.0, true);
+        drive(&mut e, &mut now, 600, 30.0, 30.0, false);
+        assert!(!e.judge(now).is_crash());
+        drive(&mut e, &mut now, 400, 30.0, 30.0, false);
+        drive(&mut e, &mut now, 80, 30.0, 3.0, false);
+        let k = e.judge(now);
+        assert!(
+            matches!(
+                k,
+                Kind::Players {
+                    sticks_ms: Some(_),
+                    ..
+                }
+            ),
+            "{k:?}"
+        );
+        // (And lib.rs judges once, when the clock goes slow, and keeps that until it is over.)
     }
 
     #[test]
