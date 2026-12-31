@@ -75,6 +75,7 @@ mod arsenal;
 mod barrels;
 mod blade;
 mod body;
+mod bodysize;
 mod cadence;
 mod camfind;
 mod car;
@@ -4233,6 +4234,8 @@ impl Frame {
         if let Some(line) = unsafe { pose::prepare(t.ped) } {
             self.arm_note = Some(line);
         }
+        // SAFETY: as above.
+        unsafe { bodysize::see(t.ped, now_us) };
         let hands = self.hands.read(now_us / 1000);
         self.climb_hands = [0, 1].map(|k| {
             let h = hands.as_ref()?;
@@ -4388,10 +4391,12 @@ impl Frame {
                 };
                 let [r, f, u] = axes;
                 let in_world = |v: Vec3| r * v.x + f * v.y + u * v.z;
+                // Told among the skeleton's bones: where they are drawn (bodysize.rs).
+                let drawn = bodysize::factor();
                 if t.on_foot && reload::is_on() && t.armed && magazine::wanted(now_us) {
                     marks[2] = twohand::reload_goal(now_us).map(|(at, gun, there)| {
                         place(
-                            in_world(at - eyes),
+                            in_world(at * drawn - eyes),
                             if gun { 0.032 } else { 0.045 },
                             u32::from(there),
                         )
@@ -4401,7 +4406,7 @@ impl Frame {
                 if let Some((at, there)) = twohand::act_goal(now_us).filter(|_| {
                     t.on_foot && t.armed && !magazine::empty() && !twohand::magazine(now_us).0
                 }) {
-                    marks[2] = Some(place(in_world(at - eyes), 0.032, u32::from(there)));
+                    marks[2] = Some(place(in_world(at * drawn - eyes), 0.032, u32::from(there)));
                 }
                 // SAFETY: as above.
                 let camera = unsafe { viper_rt::engine::position(t.ped) } + in_world(eyes);
@@ -6625,6 +6630,7 @@ fn register(m: &mut Mod) {
     scene::set_on(bool_setting(m, "scenes_3d", true));
     scene::set_tilt(bool_setting(m, "scenes_tilt", false));
     lamps::set_on(bool_setting(m, "steady_lamps", false));
+    bodysize::set_on(bool_setting(m, "drawn_size", false));
     scene::set_trace(bool_setting(m, "scene_trace", false));
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
@@ -8058,6 +8064,7 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
             }
             if was_on {
                 lamps::tell();
+                bodysize::tell();
                 viper::log!("vr strafe: {}", strafe::describe());
             }
             if let Some(lost) = lost {

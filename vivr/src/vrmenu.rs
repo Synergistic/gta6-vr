@@ -207,6 +207,8 @@ static MAIN: &[Item] = &[
 static TESTING: &[Item] = &[
     flag("Steady lamps", "steady_lamps", M, false,
         "Lamps at the edge of the view no longer go off and on by themselves. May cost some smoothness."),
+    flag("Hands at real size", "drawn_size", M, false,
+        "The game draws the character a little larger than its skeleton. This brings the hands back onto your controllers (about 2 cm)."),
 ];
 
 static PICTURE: &[Item] = &[
@@ -1262,6 +1264,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "wheel_3d" => b(crate::wheel::on()),
         "scenes_3d" => b(crate::scene::on()),
         "steady_lamps" => b(crate::lamps::on()),
+        "drawn_size" => b(crate::bodysize::on()),
         "look_back" => b(crate::lookback::on()),
         "virtual_stock" => crate::stock::level() as f32,
         "body_food" => b(crate::food::on()),
@@ -1381,6 +1384,10 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         if !on {
             crate::lamps::tell();
         }
+    } else if item.key == "drawn_size" {
+        // (What was seen until now goes to the log with the setting it was seen with.)
+        crate::bodysize::tell();
+        crate::bodysize::set_on(on);
     } else if item.key == "look_back" {
         crate::lookback::set_on(on);
     } else if item.key == "virtual_stock" {
