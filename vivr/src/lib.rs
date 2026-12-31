@@ -1795,6 +1795,9 @@ struct Config {
     /// (`veh_lean_hide`, car.rs) In a vehicle, first person: while the character leans into the
     /// picture (an idle move of the game's), its trunk is not drawn; the arms and legs stay.
     veh_lean_hide: bool,
+    /// (`veh_entry_hide`, car.rs `EntryHide`) Getting into a vehicle, and seated with the engine
+    /// off: while the character's head is away from the view's eye its trunk is not drawn.
+    veh_entry_hide: bool,
     /// (`pad_look`, padwalk.rs) Gamepad mode on foot: while the left stick is held the path keeps
     /// the heading it had when the stick left rest (the head looks around freely, the right
     /// stick turns it), and standing still the body turns to the view quickly.
@@ -1987,6 +1990,7 @@ impl Config {
         third_veh_height: third::VEH_HEIGHT.2,
         crash_show: true,
         veh_lean_hide: false,
+        veh_entry_hide: true,
         pad_look: false,
         body_with_view: None,
         veh_calm_entry: true,
@@ -2181,6 +2185,7 @@ impl Config {
                 .and_then(slowmo::parse)
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
+            veh_entry_hide: bool_setting(m, "veh_entry_hide", true),
             pad_look: bool_setting(m, "pad_look", false),
             body_with_view: match m
                 .setting("body_with_view")
@@ -2923,6 +2928,8 @@ struct Frame {
     third_glide: third::Glide,
     /// (`veh_lean_hide`) The character leaned into the picture at the last call (car.rs).
     leans: car::Lean,
+    /// (`veh_entry_hide`) The character's trunk was in the view's way at the last call (car.rs).
+    entry_hides: car::EntryHide,
     /// (`pad_look`) The heading the left stick walks from in Gamepad mode, a line for the log
     /// when one ends, and what was last said of the host turning the stick.
     walk: padwalk::Travel,
@@ -3206,6 +3213,7 @@ impl Frame {
             third_us: 0,
             third_glide: third::Glide::NEW,
             leans: car::Lean::NEW,
+            entry_hides: car::EntryHide::NEW,
             third_seated: false,
             walk: padwalk::Travel::NEW,
             walked: padwalk::Walked::NEW,
@@ -5251,6 +5259,29 @@ impl Frame {
                 now_us,
             );
             car::set_leaning(leans, now_us);
+            // (`veh_entry_hide`) Getting in, the view is on its way to the seat while the
+            // character still sits down or bends to the wires, and it would be seen from behind
+            // or from inside: its trunk is not drawn until its head is at the view's eye again.
+            // Seated with the engine off as well (a hotwire longer than the getting in).
+            let in_way = cfg.veh_entry_hide
+                && (entering || !t.on_foot)
+                && !following
+                && !self.third
+                && !self.ducking
+                && self.ride != ride::Ride::Bike;
+            let eye_from = if entering {
+                let (f, u) = cfg.eye_offset_for(false);
+                self.entry_eye.map(|e| e - Vec3::new(0.0, f, u))
+            } else {
+                anchor
+            };
+            let hides = self.entry_hides.step(
+                head.zip(eye_from).filter(|_| in_way).map(|(h, a)| h - a),
+                entering,
+                car::engine_on(),
+                now_us,
+            );
+            car::set_entry_hide(hides, now_us);
             if done && !t.on_foot {
                 let v = |p: Option<Vec3>| {
                     p.map_or(String::from("-"), |p| {
@@ -5788,10 +5819,12 @@ impl Frame {
     fn car_line(&mut self) -> String {
         let l = self.car_lean;
         alloc::format!(
-            "{}; ducked {} times; trunk not drawn for a lean {} times; cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
+            "{}; ducked {} times; trunk not drawn for a lean {} times, for getting in {} times ({}); cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
             self.car.describe(),
             self.duck.times,
             car::lean_times(),
+            car::entry_hide_times(),
+            pose::away_note(),
             if self.veh_frame.is_some() {
                 "on"
             } else {
@@ -5959,6 +5992,8 @@ impl Frame {
         self.ducking = false;
         self.leans = car::Lean::NEW;
         car::set_leaning(false, now_us);
+        self.entry_hides = car::EntryHide::NEW;
+        car::set_entry_hide(false, now_us);
         self.follow_us = now_us;
         pose::set_crouched(false);
         let off = Vec3::new(0.0, 0.0, t.base.z);
@@ -7503,7 +7538,7 @@ fn register(m: &mut Mod) {
         config.alternate_eyes
     );
     viper::log!(
-        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} pad_look={} veh_calm_entry={} body_with_view={}",
+        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} veh_entry_hide={} pad_look={} veh_calm_entry={} body_with_view={}",
         third::word(config.third),
         config.third_distance,
         config.third_height,
@@ -7513,6 +7548,7 @@ fn register(m: &mut Mod) {
         config.third_veh_height,
         slowmo::word(config.crash_show),
         config.veh_lean_hide,
+        config.veh_entry_hide,
         config.pad_look,
         config.veh_calm_entry,
         match config.body_with_view {
@@ -9971,10 +10007,11 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // every run while the view is the headset's.
     // (`veh_lean_hide`) Seated, while the character leans into the picture (car.rs): only its
     // arms and legs, if more than that is shown.
-    let leaning = cfg.veh_lean_hide
-        && in_vehicle
+    // (`veh_entry_hide`) The same while it gets in and the view is not at its head yet.
+    let leaning = in_vehicle
         && cfg.body_shown >= pose::SHOW_TORSO
-        && car::leaning(viper_rt::sys::now_us());
+        && ((cfg.veh_lean_hide && car::leaning(viper_rt::sys::now_us()))
+            || (cfg.veh_entry_hide && car::entry_hides(viper_rt::sys::now_us())));
     pose::set_body_shown(
         if lost_screen || third {
             pose::SHOW_FULL

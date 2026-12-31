@@ -184,6 +184,7 @@ Some of them:
 | `crash_cinematic` (on) | `vivr.toml` | The game's slow-motion shot after a hard crash, on the flat screen. `false`: you stay in first person. |
 | `veh_calm_entry` (on) | `vivr.toml` | Getting in, the view goes to the seat in one calm movement instead of following the character's head. |
 | `veh_lean_hide` (off) | `vivr.toml` | In a vehicle, hides the torso while the character leans into your view by itself. |
+| `veh_entry_hide` (on) | `vivr.toml` | Getting in, hides the torso until your view and the character's head are together again. |
 | `net_pad` (off) | `vivr_host.toml` | Takes the gamepad paired to the headset. It needs `net_pad_key`, which is set by hand; `net_pad_port` and `net_pad_rumble` go with it. |
 | `fps_lock` (off) | `vivr_host.toml` | Holds the game to a whole part of the headset's refresh. |
 | `ready_pictures` (off, test) | `vivr_host.toml` | A new picture of the game goes to the headset once the card has finished it; until then the one before stays up and still follows your head. |
@@ -215,7 +216,7 @@ Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
 - **Builds only, not yet seen in a headset:** steering with a grip on the wheel in the Steam Frame
   layout, `body_shown` as `"arms"` or `"torso"`, `ui_dash`, `stereo_car_far`; the game's own rumble
   on the gamepad paired to the headset; Gamepad mode's fast turn and free look (`pad_look`); `body_with_view` in Motion mode;
-  `veh_calm_entry`; `veh_lean_hide`; the sharper view while turning (`square_turn_need`);
+  `veh_calm_entry`; `veh_entry_hide`; `veh_lean_hide`; the sharper view while turning (`square_turn_need`);
   `stereo_quick`, only measured on recorded pictures; and `stereo_thin`, `stereo_fill_wide` and
   `stereo_knee`, which are tests and off.
 

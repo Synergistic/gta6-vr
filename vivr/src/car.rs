@@ -54,9 +54,127 @@ const LEAN_OFF_M: f32 = 0.035;
 const LEAN_AFTER_US: u64 = 150_000;
 const LEAN_HOLD_US: u64 = 400_000;
 
-/// Until when (us) the character's trunk is not drawn (0: it is), and how many times it went.
-static LEAN_UNTIL: AtomicU64 = AtomicU64::new(0);
-static LEAN_TIMES: AtomicU32 = AtomicU32::new(0);
+/// The hook's word to the timer that the character's trunk is not to be drawn: until when (us; 0:
+/// it is drawn), and how many times it went. A word not said again runs out by itself.
+struct Told {
+    until: AtomicU64,
+    times: AtomicU32,
+}
+
+impl Told {
+    const fn new() -> Told {
+        Told {
+            until: AtomicU64::new(0),
+            times: AtomicU32::new(0),
+        }
+    }
+
+    fn tell(&self, on: bool, now_us: u64) {
+        if on {
+            if self.until.swap(now_us + LEAN_HOLD_US, Ordering::Relaxed) == 0 {
+                self.times.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if now_us >= self.until.load(Ordering::Relaxed) {
+            self.until.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn holds(&self, now_us: u64) -> bool {
+        let until = self.until.load(Ordering::Relaxed);
+        until != 0 && now_us < until + LEAN_HOLD_US
+    }
+}
+
+/// (`veh_lean_hide`) For a lean, and (`veh_entry_hide`) for getting in.
+static LEAN: Told = Told::new();
+static ENTRY_HIDE: Told = Told::new();
+
+/// (`veh_entry_hide`) Getting in, the view goes to the seat by itself (`Entry`) while the
+/// character still climbs in, sits down or bends to the wires: the view is then behind, above or
+/// inside its back and neck. The trunk is not drawn from the call the head bone is more than
+/// `HIDE_ON_M` from where the view's eye point is taken from, until it is within `HIDE_OFF_M`
+/// again (and, by `Told`, a moment longer: no blinking).
+const HIDE_ON_M: f32 = 0.08;
+const HIDE_OFF_M: f32 = 0.04;
+/// After the getting in is over the trunk stays away this long at most with the engine off (a
+/// hotwire that outlasts `Entry`), or with it running (a seat learnt a little off the head): then
+/// it is drawn, and not put away again before the head has been back at the eye.
+const HIDE_OFF_ENGINE_US: u64 = 10_000_000;
+const HIDE_ENGINE_US: u64 = 3_000_000;
+
+/// Whether the character's trunk is in the view's way while getting in, or seated with the
+/// engine off.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryHide {
+    on: bool,
+    /// Since when (us) it is on outside a getting in (0: it is not).
+    since: u64,
+    /// It ran out of time: not again until the head has been back.
+    spent: bool,
+}
+
+impl EntryHide {
+    pub const NEW: EntryHide = EntryHide {
+        on: false,
+        since: 0,
+        spent: false,
+    };
+
+    /// One call at `now_us`: the head bone is at `off` (m, the character's axes) from where the
+    /// view's eye point is taken from (`None`: not seated in first person, on a bike, ducked, or
+    /// not read); `entering`: the view is on its way to the seat; `engine`: it runs. Whether the
+    /// trunk is not to be drawn.
+    pub fn step(&mut self, off: Option<Vec3>, entering: bool, engine: bool, now_us: u64) -> bool {
+        let Some(far) = off.map(|o| o.length()).filter(|f| f.is_finite()) else {
+            *self = EntryHide::NEW;
+            return false;
+        };
+        if far <= HIDE_OFF_M {
+            *self = EntryHide::NEW;
+            return false;
+        }
+        if entering {
+            // (As long as `Entry` lasts, which has its own longest time.)
+            self.since = 0;
+            self.spent = false;
+            self.on |= far > HIDE_ON_M;
+            return self.on;
+        }
+        if self.on {
+            if self.since == 0 {
+                self.since = now_us.max(1);
+            }
+            let most = if engine {
+                HIDE_ENGINE_US
+            } else {
+                HIDE_OFF_ENGINE_US
+            };
+            if now_us.saturating_sub(self.since) >= most {
+                self.on = false;
+                self.spent = true;
+            }
+        } else if !engine && !self.spent && far > HIDE_ON_M {
+            self.on = true;
+            self.since = now_us.max(1);
+        }
+        self.on
+    }
+}
+
+/// Every call in a vehicle in first person: the trunk is in the view's way or not.
+pub fn set_entry_hide(on: bool, now_us: u64) {
+    ENTRY_HIDE.tell(on, now_us);
+}
+
+/// For the timer: the trunk is not to be drawn now. (Not told for a while: drawn again.)
+pub fn entry_hides(now_us: u64) -> bool {
+    ENTRY_HIDE.holds(now_us)
+}
+
+/// For the report.
+pub fn entry_hide_times() -> u32 {
+    ENTRY_HIDE.times.load(Ordering::Relaxed)
+}
 
 /// Whether the character leans into the picture.
 #[derive(Clone, Copy, Debug)]
@@ -94,19 +212,12 @@ impl Lean {
 
 /// Every call, seated in first person: the character leans into the picture or not.
 pub fn set_leaning(on: bool, now_us: u64) {
-    if on {
-        if LEAN_UNTIL.swap(now_us + LEAN_HOLD_US, Ordering::Relaxed) == 0 {
-            LEAN_TIMES.fetch_add(1, Ordering::Relaxed);
-        }
-    } else if now_us >= LEAN_UNTIL.load(Ordering::Relaxed) {
-        LEAN_UNTIL.store(0, Ordering::Relaxed);
-    }
+    LEAN.tell(on, now_us);
 }
 
 /// For the timer: the trunk is not to be drawn now. (Not told for a while: drawn again.)
 pub fn leaning(now_us: u64) -> bool {
-    let until = LEAN_UNTIL.load(Ordering::Relaxed);
-    until != 0 && now_us < until + LEAN_HOLD_US
+    LEAN.holds(now_us)
 }
 
 /// When (us) the timer last saw the engine of the player's vehicle go from off to on (0: taken).
@@ -549,7 +660,7 @@ pub fn engine_on() -> bool {
 
 /// For the report.
 pub fn lean_times() -> u32 {
-    LEAN_TIMES.load(Ordering::Relaxed)
+    LEAN.times.load(Ordering::Relaxed)
 }
 /// Seated this long (us) with no seat change pending before the headset's place is taken as
 /// the seat's zero.
@@ -1256,6 +1367,103 @@ mod tests {
         set_leaning(true, 5_000_000);
         assert_eq!(lean_times(), 2);
         assert!(!leaning(5_000_000 + 2 * LEAN_HOLD_US));
+    }
+
+    /// The trunk's word over calls 30 ms apart from `t0`: (`off`, `entering`, `engine`) each.
+    fn hides(h: &mut EntryHide, t0: u64, calls: &[(Option<Vec3>, bool, bool)]) -> Vec<bool> {
+        calls
+            .iter()
+            .enumerate()
+            .map(|(k, c)| h.step(c.0, c.1, c.2, t0 + k as u64 * 30_000))
+            .collect()
+    }
+
+    #[test]
+    fn getting_in_the_trunk_goes_at_once_and_comes_back_with_the_head() {
+        let mut h = EntryHide::NEW;
+        let at = |x: f32, y: f32, z: f32| Some(Vec3::new(x, y, z));
+        // The head at the eye: drawn. Ahead, below, beside or above by more than the margin: not,
+        // from that very call (no 0.6 s as for the dip).
+        assert!(!h.step(at(0.0, 0.03, 0.0), true, false, 1_000_000));
+        assert!(h.step(at(0.0, 0.10, 0.0), true, false, 1_030_000));
+        for off in [
+            at(0.0, 0.0, -0.10),
+            at(0.3, 0.0, 0.0),
+            at(0.0, 0.0, 0.2),
+            at(0.0, -0.3, -0.3),
+        ] {
+            let mut h = EntryHide::NEW;
+            assert!(h.step(off, true, true, 1_000_000));
+        }
+        // Between the two margins it stays as it is, and it is drawn again only with the head
+        // back at the eye.
+        assert!(h.step(at(0.0, 0.06, 0.0), true, false, 1_060_000));
+        assert!(!h.step(at(0.0, 0.03, 0.0), true, false, 1_090_000));
+        assert!(!h.step(at(0.0, 0.06, 0.0), true, false, 1_120_000));
+        // Not read (third person, a scene, out again): drawn.
+        assert!(h.step(at(0.0, 0.3, 0.0), true, false, 1_150_000));
+        assert!(!h.step(None, true, false, 1_180_000));
+        assert!(!h.step(at(f32::NAN, 0.0, 0.0), true, false, 1_210_000));
+    }
+
+    #[test]
+    fn a_head_that_shakes_about_the_margin_does_not_make_the_trunk_blink() {
+        // 6 s of a head 6.5 cm +- 2 cm from the eye (across the margin to go, never back to the one
+        // to come back): it goes once and stays away.
+        let mut h = EntryHide::NEW;
+        let calls: Vec<_> = (0..200)
+            .map(|k| {
+                let far = 0.065 + 0.02 * libm::sinf(k as f32 * 1.3);
+                (Some(Vec3::new(0.0, far, 0.0)), true, false)
+            })
+            .collect();
+        let said = hides(&mut h, 1_000_000, &calls);
+        assert!(said.windows(2).filter(|w| w[0] != w[1]).count() <= 1);
+        assert!(said[199]);
+        // And a head back for one call only is bridged by the word's own hold (`Told`).
+        let t = Told::new();
+        t.tell(true, 1_000_000);
+        t.tell(false, 1_030_000);
+        assert!(t.holds(1_030_000));
+        t.tell(true, 1_060_000);
+        assert!(t.holds(1_060_000));
+        assert_eq!(t.times.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_trunk_always_comes_back_after_getting_in() {
+        let away = Some(Vec3::new(0.0, 0.15, -0.12));
+        // The getting in over with the head still away and the engine running (a seat learnt a
+        // little off): 3 s more at most, and then not again while the head stays there.
+        let mut h = EntryHide::NEW;
+        assert!(h.step(away, true, true, 1_000_000));
+        let said = hides(&mut h, 1_030_000, &[(away, false, true); 400]);
+        assert!(said[0] && said[95]);
+        assert!(said[101..].iter().all(|s| !s));
+        // The same with the engine off (a hotwire that outlasts the entry): 10 s more at most.
+        let mut h = EntryHide::NEW;
+        assert!(h.step(away, true, false, 1_000_000));
+        let said = hides(&mut h, 1_030_000, &[(away, false, false); 600]);
+        assert!(said[330] && said[340..].iter().all(|s| !s));
+        // Back at the eye once, it may go again: bent to the wires with the engine off, but not
+        // for a lean with it running (that is `veh_lean_hide`'s).
+        let near = Some(Vec3::new(0.0, 0.01, 0.0));
+        assert!(!h.step(near, false, false, 30_000_000));
+        assert!(h.step(away, false, false, 30_030_000));
+        assert!(!h.step(near, false, true, 30_060_000));
+        assert!(!h.step(away, false, true, 30_090_000));
+        // A new getting in after one that ran out hides again.
+        let mut h = EntryHide::NEW;
+        h.step(away, true, true, 1_000_000);
+        hides(&mut h, 1_030_000, &[(away, false, true); 200]);
+        assert!(!h.step(away, false, true, 8_000_000));
+        assert!(h.step(away, true, true, 8_030_000));
+        // The word to the timer runs out by itself when the hook says no more (a scene, VR off,
+        // out of the vehicle, dead): two holds after the last one.
+        let t = Told::new();
+        t.tell(true, 1_000_000);
+        assert!(t.holds(1_000_000 + LEAN_HOLD_US));
+        assert!(!t.holds(1_000_000 + 2 * LEAN_HOLD_US));
     }
 
     #[test]

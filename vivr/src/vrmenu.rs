@@ -497,6 +497,8 @@ static VEHICLES: &[Item] = &[
         "On a motorbike or a bicycle, lean your body ahead or back to move the rider's weight."),
     flag("Hide torso on lean", "veh_lean_hide", M, false,
         "In a vehicle, when the character leans ahead by itself and its neck comes into your view: its torso is not drawn meanwhile (arms and legs stay). The view does not move."),
+    flag("Hide torso on entry", "veh_entry_hide", M, true,
+        "Getting into a vehicle, until your view and the character's head are together again (also bent to the wires): its torso is not drawn, so you do not see its back or neck. Arms and legs stay."),
     flag("Turn with the chute", "chute_turns", M, true,
         "Under the parachute the view turns with the body. Off: it stays, and you turn your head."),
 ];
@@ -1558,6 +1560,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "third_height" => c.third_height,
         "third_side" => c.third_side,
         "veh_lean_hide" => b(c.veh_lean_hide),
+        "veh_entry_hide" => b(c.veh_entry_hide),
         "pad_look" => b(c.pad_look),
         "body_with_view" => match c.body_with_view {
             None => 0.0,
@@ -1690,6 +1693,7 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "third_height" => c.third_height = v,
         "third_side" => c.third_side = v,
         "veh_lean_hide" => c.veh_lean_hide = on,
+        "veh_entry_hide" => c.veh_entry_hide = on,
         "pad_look" => c.pad_look = on,
         "body_with_view" => {
             c.body_with_view = if v > 1.5 {
