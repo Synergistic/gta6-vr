@@ -125,6 +125,7 @@ mod strafe;
 mod synced;
 mod throw;
 mod twohand;
+mod undress;
 mod viewport;
 mod vrmenu;
 mod wall;
@@ -2142,6 +2143,8 @@ struct State {
     /// The ped drawn invisible (`hide_body`), to show again: kept by handle, so a ped the game
     /// switched away from (another character) still gets its alpha back.
     hidden: Option<ScriptHandle>,
+    /// (`hands_only`) The clothes taken off while only the hands are drawn (undress.rs).
+    undress: undress::Undress,
     /// The game has reported our camera on screen since we last put it there, in a report taken at
     /// least [`SCREEN_GRACE_MS`] after (`IS_CAM_RENDERING` lags a frame or two behind
     /// `render_cameras`, so a sooner report may still describe the frames before). Then "not
@@ -6695,6 +6698,7 @@ fn register(m: &mut Mod) {
         tick: None,
         attached: None,
         hidden: None,
+        undress: undress::Undress::default(),
         seen_on_screen: false,
         ever_seen: false,
         rendered_at: 0,
@@ -8042,6 +8046,11 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
     // From here on no hook call starts turning the camera.
     LIVE.store(false, Ordering::Release);
     pose::set_hands_only(false, 0);
+    {
+        let mut u = core::mem::take(&mut shared.borrow_mut().undress);
+        u.end(g);
+        shared.borrow_mut().undress = u;
+    }
     screen::keep(false);
     // A queued retry (`pending_off`) still owes the session's last report.
     let was_on = {
@@ -8716,6 +8725,17 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // (`hands_only`) Only the hands are drawn: the pose's own doing (pose.rs), asked for anew
     // every run while the view is the headset's. Invisible, the hands would be too.
     pose::set_hands_only(cfg.hands_only && !lost_screen, viper_rt::sys::now_us());
+    // The clothes are not drawn from the bones: they come off meanwhile (undress.rs), and go back
+    // on for a scene.
+    {
+        let mut u = core::mem::take(&mut shared.borrow_mut().undress);
+        u.tick(
+            g,
+            cfg.hands_only && !g.cutscene_active(),
+            viper_rt::sys::now_us(),
+        );
+        shared.borrow_mut().undress = u;
+    }
     {
         // Once each time it comes on, when the first bones have gone: what it does, for the log.
         static SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

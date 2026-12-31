@@ -14,7 +14,8 @@ veh_forward = 0.08
 # Hide the character's whole body while VR is on.
 hide_body = false
 # Hide the body but not the hands: only your two hands (and what they hold) are drawn. It goes
-# before hide_body. Some clothes are not drawn from the bones this moves and may still show.
+# before hide_body. The clothes come off meanwhile (the game does not draw them from the bones
+# this moves) and go back on when it is turned off, VR goes off or a scene starts.
 hands_only = false
 # Turn the camera on every game call (true) or only from the timer.
 every_call = true

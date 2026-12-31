@@ -344,7 +344,7 @@ static GAME: &[Item] = &[
         "Removes motion blur, depth of field, vignette and aberration while VR is on."),
     flag("Hide the body", "hide_body", M, false, "Hides the character's whole body while VR is on."),
     flag("Hands only", "hands_only", M, false,
-        "Hides the body but not the hands: you see only your two hands. Some clothes may still show."),
+        "Hides the body but not the hands: you see only your two hands. The clothes come off meanwhile."),
     flag("Turn the body", "turn_body", M, true, "Standing still, the body turns to where you look past the angle below."),
     num("Turn angle", "turn_angle", M, (10.0, 150.0, 5.0, 0), "°", 45.0,
         "How far you must look to a side, standing still, for the body to turn."),
