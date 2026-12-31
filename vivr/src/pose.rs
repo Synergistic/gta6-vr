@@ -2044,6 +2044,7 @@ unsafe extern "system" fn detour(skel: usize, a: usize, b: usize, c: usize) {
         body_pose(skel);
         pose_arms(skel, a, b);
         head_pose(skel);
+        hands_only_pose(skel);
         crate::handback::posing(false);
         crate::handback::steal();
     } else if mine != 0 && skel != 0 {
@@ -2069,8 +2070,17 @@ unsafe extern "system" fn detour(skel: usize, a: usize, b: usize, c: usize) {
                     }
                     if same_body {
                         O_BODY[i].fetch_add(1, Ordering::Relaxed);
+                        // (`hands_only`: what this call finds of its pose, not an older call's.)
+                        let away = hands_only_now(viper_rt::sys::now_us());
+                        if away {
+                            O_MATCH[i].store(0, Ordering::Relaxed);
+                        }
                         pose_twin(skel, i);
                         crate::body::pose_twin_body(skel, viper_rt::sys::now_us());
+                        if away {
+                            let m = O_MATCH[i].load(Ordering::Relaxed);
+                            hands_only_twin(skel, m & 0xFFFF, m >> 16);
+                        }
                     }
                 }
                 None => {
@@ -4786,6 +4796,218 @@ unsafe fn body_pose(skel: usize) {
     crate::body::pose_body(skel, buf, n, viper_rt::sys::now_us());
 }
 
+// --- Hands only (`hands_only`) ------------------------------------------------------------------------
+
+/// The body is not to be drawn, only the hands: asked for by the timer while the VR view is on
+/// (lib.rs), with the clock then. Not asked again for [`AWAY_ASKED_US`], it is over.
+static AWAY_ASKED: AtomicU64 = AtomicU64::new(0);
+const AWAY_ASKED_US: u64 = 1_000_000;
+/// When the player's body was last put away, and the two wrists it went to (left, right; the
+/// skeleton's axes, as bits): the player's own skeletons drawn apart go to the same places.
+static AWAY_US: AtomicU64 = AtomicU64::new(0);
+static AWAY_AT: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
+/// For the log: calls that put the body away, the bones of the last one, and the same of the
+/// skeletons drawn apart.
+static AWAY_CALLS: AtomicU32 = AtomicU32::new(0);
+static AWAY_BONES: AtomicU32 = AtomicU32::new(0);
+static AWAY_TWINS: AtomicU32 = AtomicU32::new(0);
+/// What a bone put away is shrunk to. Not nothing at all: what is drawn with it keeps a size.
+const AWAY_SCALE: f32 = 0.001;
+/// The player's body put away this long ago at most, a skeleton drawn apart goes with it.
+const AWAY_FRESH_US: u64 = 100_000;
+const AWAY_WORDS: usize = MAX_BONES as usize / 64;
+type BoneSet = [u64; AWAY_WORDS];
+
+fn bone_in(set: &BoneSet, b: usize) -> bool {
+    b < MAX_BONES as usize && set[b / 64] & (1 << (b % 64)) != 0
+}
+
+fn bone_add(set: &mut BoneSet, b: usize) {
+    if b < MAX_BONES as usize {
+        set[b / 64] |= 1 << (b % 64);
+    }
+}
+
+/// (`hands_only`) The timer's word, every run while the VR view is on: the body is to be put away
+/// (`now`: the clock, us) or not.
+pub fn set_hands_only(on: bool, now: u64) {
+    AWAY_ASKED.store(if on { now.max(1) } else { 0 }, Ordering::Relaxed);
+}
+
+fn hands_only_now(now: u64) -> bool {
+    let asked = AWAY_ASKED.load(Ordering::Relaxed);
+    asked != 0 && now.saturating_sub(asked) < AWAY_ASKED_US
+}
+
+/// For the log: how many calls have put the body away.
+pub fn hands_only_calls() -> u32 {
+    AWAY_CALLS.load(Ordering::Relaxed)
+}
+
+/// For the log.
+pub fn hands_only_note() -> String {
+    format!(
+        "hands only: the body put away {} times ({} bones the last time), skeletons drawn apart {} times",
+        AWAY_CALLS.load(Ordering::Relaxed),
+        AWAY_BONES.load(Ordering::Relaxed),
+        AWAY_TWINS.load(Ordering::Relaxed)
+    )
+}
+
+/// The bones that stay as they are with only the hands drawn (each hand, all below it and the
+/// weapon's bone in it), and the left arm's, which go to the left wrist. `None`: an arm is not
+/// known whole.
+fn hand_sets(rig: &Rig, grip: Option<&Grip>) -> Option<(BoneSet, BoneSet)> {
+    let (mut keep, mut left) = ([0u64; AWAY_WORDS], [0u64; AWAY_WORDS]);
+    for arm in &rig.arms {
+        if arm.ok == 0 {
+            return None;
+        }
+        bone_add(&mut keep, usize::from(arm.hand));
+        for b in &arm.below_hand[..usize::from(arm.n_hand).min(MAX_DESC)] {
+            bone_add(&mut keep, usize::from(*b));
+        }
+    }
+    if let Some(g) = grip.filter(|g| g.skel == rig.skel) {
+        for k in 0..2 {
+            if g.ok[k] != 0 {
+                bone_add(&mut keep, usize::from(g.bone[k]));
+            }
+        }
+    }
+    let a = &rig.arms[0];
+    bone_add(&mut left, usize::from(a.upper));
+    for b in &a.below_upper[..usize::from(a.n_upper).min(MAX_DESC)] {
+        bone_add(&mut left, usize::from(*b));
+    }
+    Some((keep, left))
+}
+
+/// Puts every entry of `0..n` that `keep` does not hold at a wrist (`left` says which hold the left
+/// one's), shrunk to nearly nothing: only the objects, which are what is drawn. The locals stay the
+/// game's (head.rs and the rest read the body from them). Written whole each time, whatever was
+/// there: twice is the same as once. Returns how many entries it put away.
+///
+/// # Safety
+/// `buf` is a skeleton's buffer of `n` bones (locals, the root, objects), as the pose function
+/// leaves it.
+unsafe fn put_away(buf: usize, n: usize, keep: &BoneSet, left: &BoneSet, wrists: [Vec3; 2]) -> u32 {
+    let mut put = 0;
+    for i in 0..n.min(MAX_BONES as usize) {
+        if bone_in(keep, i) {
+            continue;
+        }
+        let at = buf + (n + 1 + i) * nm::TRANSFORM_V_SIZE;
+        wr_t(at, wrists[usize::from(!bone_in(left, i))]);
+        for k in 0..3 {
+            core::ptr::write_volatile((at + 32 + 4 * k) as *mut f32, AWAY_SCALE);
+        }
+        put += 1;
+    }
+    put
+}
+
+/// (`hands_only`) After the arms and the head: the player's body put away, all but the hands, and
+/// the hands kept anew for handback.rs (the forearm it goes by has moved).
+unsafe fn hands_only_pose(skel: usize) {
+    let now = viper_rt::sys::now_us();
+    if !hands_only_now(now) {
+        return;
+    }
+    let Some(rig) = RIG.read().filter(|r| r.skel == skel) else {
+        return;
+    };
+    let n = rd::<u32>(skel + nm::SKEL_ACTIVE_BONES);
+    let buf: usize = rd(skel + nm::SKEL_BUFFER);
+    if n == 0 || n > MAX_BONES || n != rig.bones || !plausible(buf) {
+        return;
+    }
+    let grip = GRIP.read();
+    let Some((keep, left)) = hand_sets(&rig, grip.as_ref()) else {
+        return;
+    };
+    let object = |i: u16| buf + (n as usize + 1 + usize::from(i)) * nm::TRANSFORM_V_SIZE;
+    let (l, r) = (&rig.arms[0], &rig.arms[1]);
+    if u32::from(l.hand) >= n || u32::from(r.hand) >= n {
+        return;
+    }
+    let wrists = [rd_x(object(l.hand)).t, rd_x(object(r.hand)).t];
+    let whole = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+    if !whole(wrists[0]) || !whole(wrists[1]) {
+        return;
+    }
+    let put = put_away(buf, n as usize, &keep, &left, wrists);
+    for (k, w) in wrists.iter().enumerate() {
+        for (j, v) in [w.x, w.y, w.z].into_iter().enumerate() {
+            AWAY_AT[3 * k + j].store(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+    AWAY_US.store(now.max(1), Ordering::Relaxed);
+    AWAY_BONES.store(put, Ordering::Relaxed);
+    AWAY_CALLS.fetch_add(1, Ordering::Relaxed);
+    // The hands kept in this pose, by a forearm that is where it was put.
+    crate::handback::keep_again(skel, buf, n as usize);
+}
+
+/// (`hands_only`) One of the player's own skeletons drawn apart (the clothes), just posed: it goes
+/// where the body went, all of it but what it has of the hands. `same` of its `there` bones were
+/// where the player's were (`twin_arms`): nine in ten, or it is another's.
+unsafe fn hands_only_twin(skel: usize, there: u32, same: u32) {
+    let now = viper_rt::sys::now_us();
+    let away = AWAY_US.load(Ordering::Relaxed);
+    if !hands_only_now(now) || away == 0 || now.saturating_sub(away) > AWAY_FRESH_US {
+        return;
+    }
+    if there < 8 || same * 10 < there * 9 {
+        return;
+    }
+    let mine = SKEL.load(Ordering::Acquire);
+    let Some(rig) = RIG.read().filter(|r| r.skel == mine && mine != 0) else {
+        return;
+    };
+    let (n, total, primary) = (
+        rd::<u32>(skel + nm::SKEL_ACTIVE_BONES) as usize,
+        rd::<u32>(skel + nm::SKEL_TOTAL_BONES) as usize,
+        rd::<u32>(skel + nm::SKEL_PRIMARY_BONES) as usize,
+    );
+    let buf: usize = rd(skel + nm::SKEL_BUFFER);
+    if n == 0
+        || n > MAX_BONES as usize
+        || total > MAX_BONES as usize
+        || primary > total
+        || !plausible(buf)
+    {
+        return;
+    }
+    let grip = GRIP.read();
+    let Some((keep, left)) = hand_sets(&rig, grip.as_ref()) else {
+        return;
+    };
+    // Its entries of those bones (the 16-bit list after the objects; -1: not here).
+    let slots = buf + (2 * n + 1) * nm::TRANSFORM_V_SIZE;
+    let (mut keep_here, mut left_here) = ([0u64; AWAY_WORDS], [0u64; AWAY_WORDS]);
+    for b in 0..primary.min(MAX_BONES as usize) {
+        let s = rd::<i16>(slots + 2 * b);
+        if s < 0 || s as usize >= n {
+            continue;
+        }
+        if bone_in(&keep, b) {
+            bone_add(&mut keep_here, s as usize);
+        }
+        if bone_in(&left, b) {
+            bone_add(&mut left_here, s as usize);
+        }
+    }
+    let f = |k: usize| f32::from_bits(AWAY_AT[k].load(Ordering::Relaxed));
+    let wrists = [Vec3::new(f(0), f(1), f(2)), Vec3::new(f(3), f(4), f(5))];
+    let whole = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+    if !whole(wrists[0]) || !whole(wrists[1]) {
+        return;
+    }
+    put_away(buf, n, &keep_here, &left_here, wrists);
+    AWAY_TWINS.fetch_add(1, Ordering::Relaxed);
+}
+
 /// After the arms (0.9.58, lead.rs): the character measured, and its head turned with the view
 /// and hidden.
 unsafe fn head_pose(skel: usize) {
@@ -7016,7 +7238,10 @@ pub unsafe fn prepare(ped: usize) -> Option<String> {
         ));
     }
     LIGHT.store(0, Ordering::Relaxed);
-    let wrote = WROTE_US.load(Ordering::Relaxed);
+    // (`hands_only`: nor while the body was put away, which this reads the bones of.)
+    let wrote = WROTE_US
+        .load(Ordering::Relaxed)
+        .max(AWAY_US.load(Ordering::Relaxed));
     if wrote != 0 && viper_rt::sys::now_us().saturating_sub(wrote) < 200_000 {
         return None;
     }
@@ -11313,4 +11538,100 @@ pub fn matrix_on_ped(m: &[[f32; 4]; 4]) -> Option<([f32; 4], Vec3)> {
         quat_of(&[on(er[0]), on(er[1]), on(er[2])]),
         to_body(&rows, place, ep),
     ))
+}
+
+#[cfg(test)]
+mod hands_only_tests {
+    use super::*;
+
+    /// Two arms of a ten-bone body: 0 root, 1 spine, 2-4 the left arm, 5 a finger of its hand,
+    /// 6-8 the right arm, 9 the weapon's bone.
+    fn rig() -> Rig {
+        let arm = |upper: u16, finger: Option<u16>| {
+            let mut a = Arm::NONE;
+            a.ok = 1;
+            (a.upper, a.fore, a.hand) = (upper, upper + 1, upper + 2);
+            let mut all = alloc::vec![upper, upper + 1, upper + 2];
+            all.extend(finger);
+            a.n_upper = all.len() as u16;
+            a.below_upper[..all.len()].copy_from_slice(&all);
+            a.n_fore = all.len() as u16 - 1;
+            a.below_fore[..all.len() - 1].copy_from_slice(&all[1..]);
+            a.n_hand = all.len() as u16 - 2;
+            a.below_hand[..all.len() - 2].copy_from_slice(&all[2..]);
+            a
+        };
+        Rig {
+            skel: 7,
+            head: 1,
+            arms: [arm(2, Some(5)), arm(6, None)],
+            bones: 10,
+        }
+    }
+
+    #[test]
+    fn only_the_hands_and_what_hangs_from_them_stay() {
+        let mut grip = Grip::NONE;
+        (grip.skel, grip.ok, grip.bone) = (7, [0, 1], [0, 9]);
+        let (keep, left) = hand_sets(&rig(), Some(&grip)).unwrap();
+        let kept: alloc::vec::Vec<usize> = (0..10).filter(|b| bone_in(&keep, *b)).collect();
+        assert_eq!(kept, [4, 5, 8, 9]);
+        let lefts: alloc::vec::Vec<usize> = (0..10).filter(|b| bone_in(&left, *b)).collect();
+        assert_eq!(lefts, [2, 3, 4, 5]);
+        // Another skeleton's weapon bone is not this one's.
+        grip.skel = 8;
+        let (keep, _) = hand_sets(&rig(), Some(&grip)).unwrap();
+        assert!(!bone_in(&keep, 9));
+        // An arm not known: nothing is put away.
+        let mut r = rig();
+        r.arms[1].ok = 0;
+        assert!(hand_sets(&r, None).is_none());
+    }
+
+    #[test]
+    fn the_body_goes_to_the_wrists_and_the_hands_and_the_locals_stay() {
+        const N: usize = 10;
+        const SIZE: usize = nm::TRANSFORM_V_SIZE;
+        // Locals, the root, objects: every value its own, to see what is written.
+        let mut buf = alloc::vec![0f32; (2 * N + 1) * SIZE / 4];
+        for (i, v) in buf.iter_mut().enumerate() {
+            *v = 1.0 + i as f32;
+        }
+        let before = buf.clone();
+        let (keep, left) = hand_sets(&rig(), None).unwrap();
+        let wrists = [Vec3::new(-0.3, 0.4, 1.1), Vec3::new(0.3, 0.5, 1.2)];
+        // SAFETY: the buffer is a skeleton's of N bones, as put_away reads it.
+        let put = unsafe { put_away(buf.as_mut_ptr() as usize, N, &keep, &left, wrists) };
+        assert_eq!(put, 7);
+        let entry = |v: &[f32], i: usize| v[(N + 1 + i) * SIZE / 4..][..SIZE / 4].to_vec();
+        // The locals and the root: as they were.
+        assert_eq!(buf[..(N + 1) * SIZE / 4], before[..(N + 1) * SIZE / 4]);
+        for i in 0..N {
+            let (now, was) = (entry(&buf, i), entry(&before, i));
+            if [4, 5, 8].contains(&i) {
+                assert_eq!(now, was, "bone {i} is of a hand");
+                continue;
+            }
+            // Its turn stays, its place is the wrist of its side, and it is nearly nothing.
+            assert_eq!(now[..4], was[..4]);
+            let w = wrists[usize::from(![2, 3].contains(&i))];
+            assert_eq!(now[4..7], [w.x, w.y, w.z], "bone {i}");
+            assert_eq!(now[8..11], [AWAY_SCALE; 3]);
+            assert_eq!((now[7], now[11]), (was[7], was[11]));
+        }
+        // Again over what it wrote: the same.
+        let once = buf.clone();
+        // SAFETY: as above.
+        unsafe { put_away(buf.as_mut_ptr() as usize, N, &keep, &left, wrists) };
+        assert_eq!(buf, once);
+    }
+
+    #[test]
+    fn it_is_over_when_no_longer_asked_for() {
+        set_hands_only(true, 5_000_000);
+        assert!(hands_only_now(5_000_000 + AWAY_ASKED_US - 1));
+        assert!(!hands_only_now(5_000_000 + AWAY_ASKED_US));
+        set_hands_only(false, 6_000_000);
+        assert!(!hands_only_now(6_000_000));
+    }
 }

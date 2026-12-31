@@ -343,6 +343,8 @@ static GAME: &[Item] = &[
     flag("Sharp picture", "sharp", M, true,
         "Removes motion blur, depth of field, vignette and aberration while VR is on."),
     flag("Hide the body", "hide_body", M, false, "Hides the character's whole body while VR is on."),
+    flag("Hands only", "hands_only", M, false,
+        "Hides the body but not the hands: you see only your two hands. Some clothes may still show."),
     flag("Turn the body", "turn_body", M, true, "Standing still, the body turns to where you look past the angle below."),
     num("Turn angle", "turn_angle", M, (10.0, 150.0, 5.0, 0), "°", 45.0,
         "How far you must look to a side, standing still, for the body to turn."),
@@ -355,8 +357,6 @@ static GAME: &[Item] = &[
         "Under the parachute the view turns with the body. Off: it stays, and you turn your head."),
     flag("Doors by hand", "hand_doors", M, true,
         "Close a grip on a door and move it with your hand, or push it open."),
-    flag("Guide lights", "guides", M, true,
-        "Low on rounds, a ring shows where to take the magazine and where it goes in; also on doors and things in reach."),
 ];
 
 static BODY: &[Item] = &[
@@ -431,6 +431,8 @@ static RELOADING: &[Item] = &[
         "Shotguns and revolvers take one round at a time from your belt. Off: all of them at once."),
     flag("Open the barrels", "break_open", M, true,
         "Double-barrel shotguns: close your left grip on the barrels and pull down to open, load, and lift them to shut. X does it too."),
+    flag("Guide lights", "guides", M, true,
+        "Low on rounds, a ring shows where to take the magazine and where it goes in; also on doors and things in reach."),
 ];
 
 static HOLDING: &[Item] = &[
@@ -1272,6 +1274,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "snap_turn" => c.snap_turn,
         "sharp" => b(c.sharp),
         "hide_body" => b(c.hide_body),
+        "hands_only" => b(c.hands_only),
         "turn_body" => b(c.turn_body),
         "turn_angle" => c.turn_angle,
         "strafe" => b(c.strafe),
@@ -1365,6 +1368,7 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "snap_turn" => c.snap_turn = v,
         "sharp" => c.sharp = on,
         "hide_body" => c.hide_body = on,
+        "hands_only" => c.hands_only = on,
         "turn_body" => c.turn_body = on,
         "turn_angle" => c.turn_angle = v,
         "strafe" => c.strafe = on,

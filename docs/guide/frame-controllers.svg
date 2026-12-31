@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 540" width="1160" height="540" role="img" aria-labelledby="t d" font-family="Segoe UI, Helvetica, Arial, sans-serif">
-  <title id="t">Steam Frame controllers as a plain gamepad</title>
-  <desc id="d">A schematic of the two Steam Frame controllers and the Xbox pad control each one is with gamepad_plain: triggers are LT and RT, bumpers LB and RB, the sticks and their presses the sticks and L3 and R3, the direction pad, A B X Y, View and Menu themselves, and the grips are not used.</desc>
+  <title id="t">Steam Frame controllers in GTA VI VR</title>
+  <desc id="d">A schematic of the two Steam Frame controllers and the Xbox pad control each one is: triggers are LT and RT, bumpers LB and RB, the sticks and their presses the sticks and L3 and R3, the direction pad, A B X Y, View and Menu themselves. The grips are your hands: holsters, taking things, the steering wheel.</desc>
   <rect width="1160" height="540" rx="18" fill="#0f1720"/>
-  <text x="580" y="52" text-anchor="middle" font-size="24" font-weight="600" fill="#e6edf3">Steam Frame controllers as a plain gamepad</text>
-  <text x="580" y="80" text-anchor="middle" font-size="15" fill="#9fb0c0">frame_controller = true and gamepad_plain = true in vivr_host.toml · schematic, not to scale</text>
+  <text x="580" y="52" text-anchor="middle" font-size="24" font-weight="600" fill="#e6edf3">Steam Frame controllers</text>
+  <text x="580" y="80" text-anchor="middle" font-size="15" fill="#9fb0c0">Every button is the Xbox pad's of the same name; the grips are your hands · schematic, not to scale</text>
 
   <g stroke="#5b6b7c" stroke-width="2">
     <!-- left controller -->
@@ -60,7 +60,7 @@
     <text x="295" y="240"><tspan fill="#9fb0c0">Left stick · press: </tspan><tspan font-weight="600">L3</tspan></text>
     <text x="295" y="305"><tspan fill="#9fb0c0">also moves the VR menu · </tspan><tspan font-weight="600">D-pad</tspan></text>
     <text x="295" y="350"><tspan fill="#9fb0c0">View · </tspan><tspan font-weight="600">Back</tspan></text>
-    <text x="295" y="410"><tspan fill="#9fb0c0">Left grip · </tspan><tspan font-weight="600">not used</tspan></text>
+    <text x="295" y="410"><tspan fill="#9fb0c0">Left grip · </tspan><tspan font-weight="600">your hand</tspan></text>
   </g>
   <g font-size="15" fill="#e6edf3">
     <text x="865" y="151"><tspan font-weight="600">RT</tspan><tspan fill="#9fb0c0"> · Right trigger</tspan></text>
@@ -68,7 +68,7 @@
     <text x="865" y="240"><tspan font-weight="600">R3</tspan><tspan fill="#9fb0c0"> · Right stick, pressed</tspan></text>
     <text x="865" y="305"><tspan font-weight="600">A B X Y</tspan><tspan fill="#9fb0c0"> · the same</tspan></text>
     <text x="865" y="357"><tspan font-weight="600">Start</tspan><tspan fill="#9fb0c0"> · Menu</tspan></text>
-    <text x="865" y="410"><tspan font-weight="600">not used</tspan><tspan fill="#9fb0c0"> · Right grip</tspan></text>
+    <text x="865" y="410"><tspan font-weight="600">your hand</tspan><tspan fill="#9fb0c0"> · Right grip</tspan></text>
   </g>
-  <text x="580" y="526" text-anchor="middle" font-size="14" fill="#9fb0c0">Both sticks pressed in for half a second: the VR menu. A chooses, B goes back.</text>
+  <text x="580" y="526" text-anchor="middle" font-size="14" fill="#9fb0c0">Grips: draw at the holsters, take things, hold the steering wheel. Both sticks pressed for half a second: the VR menu.</text>
 </svg>

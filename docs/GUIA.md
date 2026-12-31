@@ -59,41 +59,39 @@ En las escenas estás dentro, en 3D: las ves desde donde se graban, miras alrede
 - **Rueda de armas:** mantén cerrado el agarre izquierdo y señala lo que quieras con el stick derecho. En el cinturón el agarre coge un cargador, y en el lado izquierdo del pecho saca comida si subes la mano hacia la boca nada más cerrarlo. El agarre derecho cambia entre armas y artículos. Al abrir la mano izquierda te lo quedas. La rueda se abre sobre la vista en 3D, en el panel del juego; si prefieres verla en pantalla plana, apaga **Weapon wheel in 3D** en menú VR > **Controllers**.
 - **Agarrar a alguien:** sin arma y con la persona delante. Suelta los dos botones para dejarla ir.
 
-## Mandos de Steam Frame (experimental)
+## Mandos de Steam Frame
 
-*Jugado en unas Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, juego 1.0.2.1).*
+*Jugado en unas Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, juego 1.0.2.1) como un mando
+botón por botón. Girar el volante con un agarre en esta disposición: solo compilado.*
+
+<img src="guide/frame-controllers.svg" alt="Los mandos de Steam Frame: cada botón es el del mando de Xbox con su mismo nombre, y los agarres son tus manos" width="760">
 
 Las Steam Frame se conectan por SteamVR (Steam Link en las gafas), con SteamVR como runtime de
-OpenXR activo. Sin tocar nada, SteamVR entrega sus mandos al mod como si fueran los Touch de Quest,
-y vale la tabla de arriba, con los botones de más de las Frame haciendo de botones Touch.
+OpenXR activo. Sus mandos tienen todos los botones de un mando, así que con ellos la tabla de arriba
+no se usa: cada control es el del mando con su mismo nombre, y los agarres son solo tus manos.
 
-Con `frame_controller = true` en `vivr_host.toml` el mod pide además a SteamVR la disposición propia
-de los mandos de las Frame. Todo lo de la tabla de arriba sigue igual, y además:
-
-| Mando de las Frame | En el juego |
-|--------------------|-------------|
-| Cruceta (mano izquierda) | Cruceta, sin pulsar la palanca derecha (arriba: móvil; abajo: radar, mantenida: marcadores) |
-| Botones superiores | LB / RB, siempre del juego: el izquierdo mantenido = rueda de armas, el derecho = cubrirse |
+| Mando de Steam Frame | En el juego |
+|----------------------|-------------|
+| Palancas, y pulsarlas | Palanca izquierda / derecha, L3 / R3 |
+| Gatillos | LT / RT (apuntar / disparar; en un vehículo frenar / acelerar) |
+| Botones superiores | LB / RB (el izquierdo mantenido = rueda de armas, el derecho = cubrirse) |
+| A, B, X, Y (todos en la mano derecha) | A, B, X, Y del mando |
+| Cruceta (mano izquierda) | Cruceta (arriba: teléfono; abajo: radar, mantenida: marcadores). También mueve el menú de RV |
 | Botón Vista (mano izquierda) | Vista / Atrás (mapa) |
 | Botón Menú (mano derecha) | Start (menú de pausa) |
-| A, B, X, Y (todos en la mano derecha) | A, B, X, Y del mando |
+| Las dos palancas pulsadas medio segundo | El menú de RV del mod |
+| Agarres | Tus manos, como en el resto de esta guía: sacar y guardar en las fundas, coger cosas, cargadores del cinturón, puertas, escaleras, el volante |
 
-Los agarres siguen siendo de tus manos (fundas, coger cosas, el volante). `vivr_host.log` dice
-`headset: the Steam Frame controllers' own layout is in use` cuando está en uso.
+En un vehículo el mando conduce tal cual (gatillo derecho acelera, izquierdo frena, la palanca
+izquierda gira), y un agarre cerrado sobre el volante lo gira con la mano (`wheel_hand`); manda el
+que más empuje de los dos. Lo que la tabla de arriba da a un agarre como botón (la rueda de armas en
+el agarre izquierdo, el cambio con la palanca derecha, la palanca izquierda como pedales) no se hace
+en esta disposición.
 
-### Como un mando normal
-
-*Jugado en unas Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, juego 1.0.2.1).*
-
-<img src="guide/frame-controllers.svg" alt="Los mandos de Steam Frame como un mando normal" width="760">
-
-Con `gamepad_plain = true` además (`vivr_host.toml`), los mandos son un mando de Xbox botón por
-botón y la disposición de arriba no se aplica: las palancas y sus pulsaciones son las palancas y
-L3 / R3, los gatillos LT / RT, los botones superiores LB / RB, A B X Y y la cruceta ellos mismos,
-Vista y Menú los del mando. Los agarres no hacen nada para el juego. Las dos palancas pulsadas medio
-segundo siguen abriendo el menú de RV. Para hacer lo demás también con botones, pon
-`reload_only_hand = false`, `holster = false`, `fists = false` y `hand_throw = false` en
-`vivr.toml`, y `wheel_hand = false` en `vivr_host.toml`.
+`vivr_host.log` dice `headset: the Steam Frame controllers' own layout is in use` y
+`pad: the Steam Frame layout: ...` cuando está en uso. Con `frame_controller = false` en
+`vivr_host.toml` no se pide a SteamVR: los mandos de las Frame llegan entonces al mod como si fueran
+los Touch de Quest, con la tabla de arriba.
 
 ## Armas
 
@@ -111,7 +109,7 @@ segundo siguen abriendo el menú de RV. Para hacer lo demás también con botone
 
 Baja la mano izquierda al cinturón y **cierra el agarre** para coger un cargador. Mantenlo cerrado y llévalo al arma. Si abres la mano por el camino, lo sueltas.
 
-Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (menú VR > **Game** > **Guide lights**). A pie el juego ya no recarga por ti. Si lo prefieres como antes, apaga menú VR > **Weapons** > **Reloading** > **Reload only by hand**. En un vehículo recarga el juego.
+Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (menú VR > **Weapons** > **Reloading** > **Guide lights**). A pie el juego ya no recarga por ti. Si lo prefieres como antes, apaga menú VR > **Weapons** > **Reloading** > **Reload only by hand**. En un vehículo recarga el juego.
 
 **Cada arma a su manera** (todo se puede apagar en menú VR > **Weapons** > **Reloading**):
 
@@ -217,10 +215,10 @@ Se abre apretando los **dos sticks** o con **Ctrl + Alt + M**. El stick izquierd
 | Picture | Campo de visión, tamaño de imagen, 3D y pantalla plana |
 | HUD | Panel del HUD, radar en la muñeca, ocultar la cruz de apuntar y brillo |
 | Controllers | Vibración, zona muerta, tipo de giro, mirar atrás, volante con la mano, rueda de armas en 3D, coger cosas y lanzar |
-| Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano y anillos de ayuda |
+| Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano, y solo las manos (**Hands only**: el cuerpo oculto pero no las manos) |
 | Body | Calibrar, altura, largo de brazos y jugar sentado |
 | Weapons | Culata virtual, mira telescópica y su aumento, punto de mira, retroceso, balas rectas, cuchillos y bates |
-| Weapons > Reloading | Todo lo de recargar: cargador, corredera, palanca, bomba, cartuchos de uno en uno y abrir los cañones |
+| Weapons > Reloading | Todo lo de recargar: cargador, corredera, palanca, bomba, cartuchos de uno en uno, abrir los cañones y los anillos de ayuda |
 | Weapons > Holding them | Dos manos, dedos según el arma y arma larga a la espalda |
 | Weapons > Weapon in hand | Cómo queda en tu mano el arma que llevas |
 

@@ -139,12 +139,6 @@ pub(crate) struct Config {
     /// Frame controllers' own bindings are suggested beside the Touch ones: a real direction
     /// pad, the bumpers as LB / RB, View as Back (xr_input.rs, padmap.rs). Read at the start.
     pub frame_controller: bool,
-    /// The controllers as a plain pad: every control is the pad's control of the same name, and
-    /// the layout's own ways (the shift on the right stick, the grips kept for the hands, B as
-    /// bullet time, the stick that drives, the phone on the stick) are left out (padmap.rs,
-    /// pad.rs). Meant for the Steam Frame controllers with `frame_controller`, which have every
-    /// button of a pad.
-    pub gamepad_plain: bool,
     /// Where the controllers' left stick walks to on foot (`move_dir` / `direccion_paso`).
     pub move_dir: MoveDir,
     /// A picture for each eye, made from the game's picture and its depth (needs DLSS as the
@@ -299,8 +293,7 @@ impl Config {
         wheel_hand: true,
         wheel_two_hands: true,
         grip_wheel: true,
-        frame_controller: false,
-        gamepad_plain: false,
+        frame_controller: true,
         move_dir: MoveDir::Hand,
         stereo: false,
         stereo_strength: 1.0,
@@ -569,9 +562,8 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "frame_controller" | "mando_frame" => {
                 parse_bool(v).map(|x| c.frame_controller = x).is_some()
             }
-            "gamepad_plain" | "mando_simple" => {
-                parse_bool(v).map(|x| c.gamepad_plain = x).is_some()
-            }
+            // (Once a setting of this fork; the Steam Frame layout is the only one now.)
+            "gamepad_plain" | "mando_simple" => parse_bool(v).is_some(),
             "stick_drive" | "conducir_palanca" => {
                 parse_bool(v).map(|x| c.stick_drive = x).is_some()
             }
@@ -802,11 +794,7 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
     crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
     crate::log!("settings (0.5.113): hdr_off={}", c.hdr_off);
-    crate::log!(
-        "settings: frame_controller={} gamepad_plain={}",
-        c.frame_controller,
-        c.gamepad_plain
-    );
+    crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!(
         "settings: ui_dash={} ui_dash_right={} ui_dash_up={} ui_dash_ahead={} ui_dash_width={}",
         c.ui_dash,

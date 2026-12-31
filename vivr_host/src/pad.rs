@@ -109,8 +109,10 @@ struct Shared {
     packet: u32,
     /// For the log: whether the game has asked yet.
     polled: bool,
-    /// (`gamepad_plain`) The controllers were last given to the game as a plain pad.
-    plain: bool,
+    /// The controllers' pad is the Steam Frame layout's (padmap.rs `map_frame`), and whether
+    /// that was said in the log.
+    frame: bool,
+    frame_said: bool,
     /// The mod's count of hook calls as last seen, and when it last moved.
     game_calls: u32,
     game_at: Option<Instant>,
@@ -320,7 +322,8 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     last: None,
     packet: 0,
     polled: false,
-    plain: false,
+    frame: false,
+    frame_said: false,
     game_calls: 0,
     game_at: None,
     own_packets: false,
@@ -352,10 +355,11 @@ fn shared() -> std::sync::MutexGuard<'static, Shared> {
 }
 
 /// The pad of the controllers now; `None`: they are not in use (slot 0 is the real pad's alone).
-pub(crate) fn set(pad: Option<Pad>) {
+pub(crate) fn set(pad: Option<Pad>, frame: bool) {
     let mut s = shared();
     s.active = pad.is_some();
     s.pad = pad.unwrap_or_default();
+    s.frame = frame && s.active;
 }
 
 /// The game's rumble on slot 0 now, 0 to 1: (left motor, right motor).
@@ -479,36 +483,36 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         // is left alone) walks where the left hand points, not where the head looks.
         let mut quest = s.pad;
         let menu_now = s.menu_open();
-        // (`gamepad_plain`) The controllers are a pad button for button (padmap.rs): none of what
-        // follows that makes a grip, a trigger, a stick or B something else is done. What the
-        // mod itself asks of the pad (its menu, the steps in the room, the snap turn) stays.
-        let plain = s.active && crate::config::get().gamepad_plain;
-        if plain != s.plain {
-            s.plain = plain;
-            if plain {
-                s.driving = false;
-                s.flying = false;
-                s.focused = false;
-                log!("pad: plain pad (gamepad_plain): sticks, triggers, bumpers, A B X Y, direction pad, View and Menu go to the game as they are; the grips, the phone's stick, B's bullet time and the stick that drives are left out");
+        // The Steam Frame layout (padmap.rs `map_frame`): the controllers are a pad button for
+        // button, so nothing below that makes a grip, a stick or B something else is done. The
+        // grips are the hands': what they hold (the steering wheel) is added further down.
+        let frame = s.active && s.frame;
+        if frame != s.frame_said {
+            s.frame_said = frame;
+            s.driving = false;
+            s.flying = false;
+            s.focused = false;
+            if frame {
+                log!("pad: the Steam Frame layout: sticks, triggers, bumpers, A B X Y, direction pad, View and Menu go to the game as they are; the grips are the hands' (holsters, things to take, the steering wheel)");
             } else {
-                log!("pad: the controllers' own layout again (gamepad_plain off)");
+                log!("pad: the Touch layout again");
             }
         }
         // Nor on a ladder, using something or under the parachute, whose stick is not the view's.
         let own_stick = paused || crate::fist::using() || s.told(crate::shm::GAME_CHUTE);
-        if let Some(d) = s.walk_turn(on_foot && !own_stick && !plain, menu_now) {
+        if let Some(d) = s.walk_turn(on_foot && !own_stick, menu_now) {
             (quest.lx, quest.ly) = crate::padmap::turn_stick(quest.lx, quest.ly, d);
         }
         // (0.5.44) A gun with no round in its chamber.
         // (0.5.111) Not a knife or a bat: where its swings do not count (climbing, using something, the
         // parachute) the trigger stays the game's; where they do, fist.rs keeps it below.
-        if on_foot && !paused && !plain && s.told(crate::shm::GAME_NO_FIRE) && !crate::fist::blade()
-        {
+        if on_foot && !paused && s.told(crate::shm::GAME_NO_FIRE) && !crate::fist::blade() {
             quest.rt = 0;
         }
         // (0.5.32) With the phone out the right stick is the direction pad, all the phone listens to.
+        // (Not on the Steam Frame, which has a direction pad.)
         let phone = s.active
-            && !plain
+            && !frame
             && !menu_now
             && !paused
             && crate::config::get().phone_stick
@@ -533,7 +537,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         // (0.5.36) B while the phone goes away would crouch the player (phoneb.rs).
         let b = quest.buttons & crate::padmap::B != 0;
         let calling = phone && on_foot;
-        s.b_eaten = b && s.active && !plain && !menu_now && (s.b_eaten || calling);
+        s.b_eaten = b && s.active && !frame && !menu_now && (s.b_eaten || calling);
         if calling {
             if s.phone_b
                 .step(b, !crate::fist::no_b(), std::time::Instant::now())
@@ -549,7 +553,47 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         let mut merged = if s.active { real.merged(quest) } else { real };
         // A grip pressed with the hand in one of the mod's holsters is not LB/RB for the game
         // (holster.rs); a real pad's own LB/RB are left alone.
-        if s.active && !plain {
+        if frame {
+            // The Steam Frame layout. Seated in a vehicle the steering wheel held by a grip
+            // (`wheel_hand`, wheel.rs) is the left stick's push to a side; the stick, the triggers
+            // and the buttons drive as on a pad.
+            let flying = !on_foot && !paused && s.told(crate::shm::GAME_FLYING);
+            s.flying = flying;
+            let chute = on_foot && !menu_now && !paused && s.told(crate::shm::GAME_CHUTE);
+            let driving = !on_foot && !menu_now && !paused && !flying && s.seated();
+            if driving {
+                if let Some((x, _)) = s.wheel.filter(|(_, at)| at.elapsed() < STRAFE_STALE) {
+                    merged.lx = crate::padmap::steer(merged.lx, x.push);
+                }
+                // On a bike the mod sends the body's lean, for a stick that is not pushed further.
+                if let Some([_, lean]) = step {
+                    if i32::from(lean).abs() > i32::from(merged.ly).abs() {
+                        merged.ly = lean;
+                    }
+                }
+            }
+            // Fists (the mod's `GAME_FISTS`, fist.rs), for who has them on: the triggers close the
+            // hands and a punch is X for the game.
+            if !driving && !menu_now && !paused && !chute && crate::fist::wanted() {
+                let (lt, rt) = crate::fist::game_triggers(s.pad.lt, s.pad.rt);
+                merged.lt = real.lt.max(lt);
+                merged.rt = real.rt.max(rt);
+                if crate::fist::punching() {
+                    merged.buttons |= crate::padmap::X;
+                }
+            }
+            if driving != s.driving {
+                s.driving = driving;
+                log!(
+                    "pad: {}",
+                    if driving {
+                        "in a vehicle: the pad drives as it is (triggers, left stick); a grip closed on the wheel steers it by hand"
+                    } else {
+                        "out of the vehicle"
+                    }
+                );
+            }
+        } else if s.active {
             let mut keep = crate::holster::keep_from_game(s.pad.buttons);
             // `right_grip = false`: the right grip is RB (take cover) for no one but the mod.
             // (0.5.33) But RB dives in the water and eats what is in the hand, and (0.5.34) while

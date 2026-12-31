@@ -11,19 +11,19 @@ Nothing here has been sent upstream yet.
 
 It starts from upstream's release **v0.9.209**; everything added since is this fork's.
 
-<img src="docs/guide/frame-controllers.svg" alt="The Steam Frame controllers as a plain gamepad: triggers LT and RT, bumpers LB and RB, sticks with L3 and R3, direction pad, A B X Y, View and Menu; the grips are not used" width="860">
+<img src="docs/guide/frame-controllers.svg" alt="The Steam Frame controllers: triggers LT and RT, bumpers LB and RB, sticks with L3 and R3, direction pad, A B X Y, View and Menu; the grips are your hands" width="860">
 
 ## What this fork adds
 
 | Setting | What it does | State |
 |---------|--------------|-------|
-| `frame_controller = true` (`vivr_host.toml`) | Asks SteamVR for the Steam Frame controllers' own layout (`XR_VALVE_frame_controller_interaction`), so the real direction pad, the bumpers and the View button reach the game. Never required: without the extension the mod carries on with upstream's Touch layout. | Played on a Steam Frame. |
-| `gamepad_plain = true` (`vivr_host.toml`) | The controllers are an Xbox pad, button for button, as in the picture. Upstream's own layout (grips as bumpers, a shift on the right stick, the left stick as pedals) is left out. | Played on a Steam Frame; the player found it much easier than the VR layout. |
+| The Steam Frame layout (`frame_controller`, on by default) | Asks SteamVR for the Steam Frame controllers' own layout (`XR_VALVE_frame_controller_interaction`) and gives them to the game as an Xbox pad, button for button, as in the picture. The grips are never a button: they are your hands, for upstream's holsters, taking and throwing things, doors, ladders and the steering wheel. Upstream's Touch layout (grips as bumpers, a shift on the right stick, the left stick as pedals) is only for other controllers and runtimes. | Played on a Steam Frame as a pad, button for button. Steering with a grip on the wheel in this layout: builds only. |
+| `hands_only = true` (`vivr.toml`, or VR menu > Game > Hands only) | Hides the body but not the hands: only your two hands and what they hold are drawn. | Builds only: not yet seen in a headset. Some clothes may still show. |
 | `ui_dash = true` (`vivr_host.toml`, or VR menu > HUD > Radar on the dash) | In a vehicle the radar leaves the floating HUD panel and sits on the dash like a GPS screen, fixed in the cabin. The same menu page moves and sizes it. | Builds only: not yet seen in a headset. |
 | The direction pad in the VR menu | With `frame_controller`, the direction pad moves the mod's VR menu, as the left stick does. | Builds only: not yet seen in a headset. |
 | English everywhere | The Spanish that was left on screen (HUD messages, "midiendo…" on calibration, the names SteamVR shows for the bindings) and in the host's log is English. | The HUD and log texts were seen; the calibration word is builds only. |
 
-All settings are off by default. "Played" means on one setup: Steam Frame over Steam Link on home
+The Steam Frame layout is on by default; the other settings are off. "Played" means on one setup: Steam Frame over Steam Link on home
 Wi-Fi, SteamVR 2.19.7, Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
 
 ## Install
@@ -38,17 +38,17 @@ dumps, keys or emulator binaries.**
 2. Build this fork's three DLLs (see [Building](#building)) and put `vivr.dll`, `vivr_host.dll` and
    `vivr_hud.dll` over the ones from upstream's zip. All three: they have to match each other.
    There are no releases here.
-3. In `vivr_host.toml`, beside the DLLs:
+3. The Steam Frame layout needs no setting. The rest is to taste, in `vivr_host.toml` beside the
+   DLLs:
 
    ```toml
-   frame_controller = true
-   gamepad_plain = true     # the controllers as a plain Xbox pad
-   wheel_hand = false       # with gamepad_plain: steer with the stick
    ui_dash = true           # the radar on the dash in vehicles
+   wheel_hand = true        # a grip closed on the steering wheel steers it (upstream's default)
    ```
 
-   and, to do everything by button as on a pad, in `vivr.toml`: `holster = false`,
-   `fists = false`, `hand_throw = false`, `reload_only_hand = false`.
+   and in `vivr.toml`: `hands_only = true` to see only your hands. To do by button what upstream
+   does by hand, turn those off one by one there: `holster = false` (draw with the weapon wheel),
+   `hand_throw = false`, `reload_only_hand = false` (the game's own reload on X), `fists = false`.
 4. In SteamVR's settings, make **SteamVR the OpenXR runtime**.
 5. Put the headset on, connect to the PC with Steam Link, and only then start the game.
 6. In game, press **both sticks in for half a second**: the VR menu. Choose "VR on", look straight
@@ -81,10 +81,12 @@ dumps, keys or emulator binaries.**
 Lines in `vivr_host.log` that show the fork's parts are on:
 
 ```
-settings: frame_controller=true gamepad_plain=true
+settings: frame_controller=true
 headset: XR_VALVE_frame_controller_interaction enabled (frame_controller)
 headset: the Steam Frame controllers' own layout is in use: direction pad, bumpers = LB / RB, View = Back, Menu = Start
-pad: plain pad (gamepad_plain): sticks, triggers, bumpers, A B X Y, direction pad, View and Menu go to the game as they are
+pad: the Steam Frame layout: sticks, triggers, bumpers, A B X Y, direction pad, View and Menu go to the game as they are; the grips are the hands' (holsters, things to take, the steering wheel)
+pad: in a vehicle: the pad drives as it is (triggers, left stick); a grip closed on the wheel steers it by hand
+pad: the wheel is held by the right hand
 hud: the radar is on the vehicle's dash (ui_dash)
 ```
 
@@ -100,7 +102,7 @@ cd vivr_host  && cargo build --release   & rem -> target\release\vivr_host.dll
 ```
 
 Tests and the project's rules are in [CLAUDE.md](CLAUDE.md). The play guide, with this fork's
-controller notes, is in [docs/GUIDE.md](docs/GUIDE.md#steam-frame-controllers-experimental).
+controller notes, is in [docs/GUIDE.md](docs/GUIDE.md#steam-frame-controllers).
 
 ## License
 

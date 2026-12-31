@@ -116,42 +116,38 @@ the grip takes a magazine, and at the left of your chest it takes out food if th
 opens over the 3D view, on the game's panel; if you would rather have it on a flat screen, turn off
 menu > Controllers > "Weapon wheel in 3D".
 
-### Steam Frame controllers (experimental)
+### Steam Frame controllers
 
-*Played on a Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, game build 1.0.2.1).*
+*Played on a Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, game build 1.0.2.1) as a pad
+button for button. Steering with a grip on the wheel in this layout: builds only.*
+
+<img src="guide/frame-controllers.svg" alt="The Steam Frame controllers: every button is the Xbox pad's of the same name, and the grips are your hands" width="760">
 
 The Steam Frame connects through SteamVR (Steam Link on the headset), with SteamVR as the active
-OpenXR runtime. Without any setting, SteamVR hands the Frame controllers to the mod as if they were
-Quest Touch ones, and the table above applies, with the Frame's extra buttons standing in for Touch
-buttons.
-
-With `frame_controller = true` in `vivr_host.toml` the mod also asks SteamVR for the Frame
-controllers' own layout. Everything in the table above stays, and on top of it:
+OpenXR runtime. Its controllers have every button of a pad, so the table above is not used with
+them: each control is the pad's control of the same name, and the grips are only ever your hands.
 
 | Frame controller | In the game |
 |------------------|-------------|
-| Direction pad (left hand) | D-pad, with no need to press the right stick in (up: phone; down: radar, held: markers) |
-| Bumpers | LB / RB, always the game's: left held = weapon wheel, right = take cover |
+| Sticks, and pressing them | Left / right stick, L3 / R3 |
+| Triggers | LT / RT (aim / shoot; in a vehicle brake / gas) |
+| Bumpers | LB / RB (left held = weapon wheel, right = take cover) |
+| A, B, X, Y (all on the right hand) | The pad's A, B, X, Y |
+| Direction pad (left hand) | D-pad (up: phone; down: radar, held: markers). It also moves the VR menu |
 | View button (left hand) | View / Back (map) |
 | Menu button (right hand) | Start (pause menu) |
-| A, B, X, Y (all on the right hand) | The pad's A, B, X, Y |
+| Both sticks pressed for half a second | The mod's VR menu |
+| Grips | Your hands, as in the rest of this guide: draw and put away at the holsters, take things, magazines from the belt, doors, ladders, the steering wheel |
 
-The grips stay your hands' (holsters, picking up, the steering wheel). `vivr_host.log` says
-`headset: the Steam Frame controllers' own layout is in use` once it is.
+In a vehicle the pad drives as it is (right trigger gas, left trigger brake, left stick steers), and
+a grip closed on the wheel steers it by hand (`wheel_hand`); whichever of the stick and the wheel is
+pushed further wins. What the table at the top gives to a grip as a button (the weapon wheel on the
+left grip, a shift on the right stick, the left stick as pedals) is not done in this layout.
 
-#### As a plain gamepad
-
-*Played on a Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, game build 1.0.2.1).*
-
-<img src="guide/frame-controllers.svg" alt="The Steam Frame controllers as a plain gamepad" width="760">
-
-With `gamepad_plain = true` as well (`vivr_host.toml`), the controllers are an Xbox pad button for
-button and the layout above is left out: sticks and their presses are the sticks and L3 / R3, the
-triggers LT / RT, the bumpers LB / RB, A B X Y and the direction pad themselves, View and Menu the
-pad's View and Menu. The grips do nothing for the game. Both sticks pressed for half a second still
-open the VR menu. To do the rest by button too, set `reload_only_hand = false`, `holster = false`,
-`fists = false` and `hand_throw = false` in `vivr.toml`, and `wheel_hand = false` in
-`vivr_host.toml`.
+`vivr_host.log` says `headset: the Steam Frame controllers' own layout is in use` and
+`pad: the Steam Frame layout: ...` once it is. `frame_controller = false` in `vivr_host.toml` never
+asks SteamVR for it: the Frame controllers then reach the mod as if they were Quest Touch ones, with
+the table at the top.
 
 ### Weapons
 
@@ -174,7 +170,7 @@ open the VR menu. To do the rest by button too, set `reload_only_hand = false`, 
 
 - **Reload by hand:** with the left hand, reach down to the belt and close the grip to take a magazine.
   Keep it closed and bring the magazine to the gun; open your hand on the way and you drop it. A ring shows where to go: amber means "over there", green means "you are there"
-  (menu > Game > "Guide lights"). On foot the game no longer reloads for you; to have that back, turn
+  (menu > Weapons > Reloading > "Guide lights"). On foot the game no longer reloads for you; to have that back, turn
   off Weapons > Reloading > "Reload only by hand". In a vehicle the game reloads as always.
 - **Each gun its own way** (menu > Weapons > Reloading, each can be turned off):
   - The empty magazine drops by itself. To drop one that is not empty, press **X** (left controller)
@@ -336,10 +332,10 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 | Picture | Field of view, image size, delay, prediction, 3D depth (stereo) and its strength, flat screen distance and width, scenes in 3D, menu size |
 | HUD | The HUD panel: distance, size, height, follow your gaze, radar on the wrist, hide the crosshair, brightness |
 | Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), look back, steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up, throw by hand |
-| Game | Sharp picture (no blur, grain, vignette), hide the body, body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand, guide lights |
+| Game | Sharp picture (no blur, grain, vignette), hide the body, hands only (the body hidden but not the hands), body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand |
 | Body | **Calibrate** (height and arms), height, arm length, camera leads the body, crouch and lean, body follows you, hide the head, play seated |
 | Weapons | Virtual stock, rifle scope and its zoom, aim dot, kick, straight bullets, knives and bats |
-| Weapons > Reloading | Magazine in the hand, empty one drops, reload sounds, reload only by hand, slide, bolt, pump, rounds one by one, open the barrels |
+| Weapons > Reloading | Magazine in the hand, empty one drops, reload sounds, reload only by hand, slide, bolt, pump, rounds one by one, open the barrels, guide lights |
 | Weapons > Holding them | Two-handed weapons, fingers on each gun, long gun on the back |
 | Weapons > Weapon in hand | The weapon you hold: where it sits in your hand and how it is turned |
 

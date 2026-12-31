@@ -13,6 +13,9 @@ foot_forward = 0.18
 veh_forward = 0.08
 # Hide the character's whole body while VR is on.
 hide_body = false
+# Hide the body but not the hands: only your two hands (and what they hold) are drawn. It goes
+# before hide_body. Some clothes are not drawn from the bones this moves and may still show.
+hands_only = false
 # Turn the camera on every game call (true) or only from the timer.
 every_call = true
 # A "vr diag" line in vivr.log every 30 s.

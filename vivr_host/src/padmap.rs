@@ -36,10 +36,10 @@
 //! | Start (Menu)        | the right hand's Menu button                             |
 //! | A B X Y             | all four on the right hand                               |
 //!
-//! `gamepad_plain` in the settings ([`Mapper::map_plain`]) leaves all of the above out: every
-//! control is the pad's control of the same name and nothing else (the right stick's press is R3,
-//! the bumpers LB / RB, the grips nothing on the Steam Frame and LB / RB on Touch, which has no
-//! bumpers).
+//! The Steam Frame controllers have every control of a pad, so theirs is another layout
+//! ([`Mapper::map_frame`]) with none of the above: every control is the pad's control of the same
+//! name (the right stick's press is R3, the bumpers LB / RB), and the grips are only ever the
+//! hands' (holsters, things to take, the steering wheel).
 
 pub const DPAD_UP: u16 = 0x0001;
 pub const DPAD_DOWN: u16 = 0x0002;
@@ -179,6 +179,16 @@ pub fn drive(merged: Pad, quest: Pad, real: Pad, wheel: Option<i16>) -> Pad {
         out.buttons |= A;
     }
     out
+}
+
+/// (Steam Frame layout) The left stick's sideways push with the steering wheel held by hand
+/// (wheel.rs): the wheel's turn, unless the stick itself is pushed further to that side or the other.
+pub fn steer(stick: i16, wheel: i16) -> i16 {
+    if i32::from(stick).abs() > i32::from(wheel).abs() {
+        stick
+    } else {
+        wheel
+    }
 }
 
 /// (0.5.63) The controllers' pad while the left grip is the steering wheel's (wheel.rs): that hand
@@ -450,22 +460,16 @@ impl Mapper {
         }
     }
 
-    /// (`gamepad_plain`) The pad with every control as its own name says, as on an Xbox pad in
-    /// the hands: no shift on the right stick (its press is R3 for as long as it is held), no
-    /// grips kept for the hands, no B for bullet time. LB / RB are the bumpers on the Steam Frame
-    /// (its grips are nothing here) and the grips on Touch, which has no bumpers.
-    pub fn map_plain(&mut self, t: &Touch, now_ms: u64, dead_zone: f32) -> Pad {
-        let (lb, rb) = if t.frame {
-            (t.bumpers[0], t.bumpers[1])
-        } else {
-            (
-                unit(t.left_grip) >= if self.lb { GRIP_OFF } else { GRIP_ON },
-                unit(t.right_grip) >= if self.rb { GRIP_OFF } else { GRIP_ON },
-            )
-        };
+    /// The Steam Frame controllers' layout (`Touch::frame`): the pad with every control as its
+    /// own name says, as on an Xbox pad in the hands. No shift on the right stick (its press is R3
+    /// for as long as it is held), B is B, LB / RB are the bumpers. The grips are not the game's
+    /// at all: they are the hands that close, for the mod (holsters, things to take) and for the
+    /// steering wheel (wheel.rs).
+    pub fn map_frame(&mut self, t: &Touch, now_ms: u64, dead_zone: f32) -> Pad {
+        let (lb, rb) = (t.bumpers[0], t.bumpers[1]);
         let real_dpad = t.dpad & (DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT);
         // Nothing of the other layout is left half done, and what the mod is told (the weapon
-        // wheel is open, down is held on the direction pad) is said by the plain buttons.
+        // wheel is open, down is held on the direction pad) is said by the buttons themselves.
         *self = Mapper {
             lb,
             rb,
@@ -1097,7 +1101,7 @@ mod tests {
     }
 
     #[test]
-    fn plain_is_the_pad_button_for_button_on_the_frame() {
+    fn the_frame_is_the_pad_button_for_button() {
         let mut m = Mapper::default();
         let t = Touch {
             frame: true,
@@ -1117,7 +1121,7 @@ mod tests {
             right_stick: [0.0, -1.0],
             ..Touch::default()
         };
-        let p = m.map_plain(&t, 0, DEAD);
+        let p = m.map_frame(&t, 0, DEAD);
         assert_eq!(
             p.buttons,
             A | B
@@ -1141,7 +1145,7 @@ mod tests {
         assert!(!m.stick_taken());
         // LB held is the weapon wheel for the mod; let go, it is not.
         assert!(m.wheel_held());
-        let p = m.map_plain(
+        let p = m.map_frame(
             &Touch {
                 frame: true,
                 ..Touch::default()
@@ -1154,19 +1158,27 @@ mod tests {
     }
 
     #[test]
-    fn plain_leaves_the_frames_grips_out_and_takes_touchs_as_the_bumpers() {
+    fn the_wheel_in_the_hand_steers_unless_the_stick_is_pushed_further() {
+        assert_eq!(steer(0, 20000), 20000);
+        assert_eq!(steer(3000, -20000), -20000);
+        assert_eq!(steer(-30000, 20000), -30000);
+        assert_eq!(steer(0, 0), 0);
+        assert_eq!(steer(i16::MIN, i16::MAX), i16::MIN);
+    }
+
+    #[test]
+    fn the_frames_grips_are_no_button_of_the_games() {
         let mut m = Mapper::default();
-        let squeezed = |frame: bool| Touch {
-            frame,
+        let squeezed = Touch {
+            frame: true,
             left_grip: 1.0,
             right_grip: 1.0,
             ..Touch::default()
         };
-        assert_eq!(m.map_plain(&squeezed(true), 0, DEAD).buttons, 0);
-        assert_eq!(
-            m.map_plain(&squeezed(false), 10, DEAD).buttons,
-            LEFT_SHOULDER | RIGHT_SHOULDER
-        );
+        assert_eq!(m.map_frame(&squeezed, 0, DEAD), Pad::default());
+        // They stay the hands' for the mod: none is taken for the game.
+        assert_eq!(m.grips_taken(), [false; 2]);
+        assert!(!m.wheel_held());
         // Down on the direction pad is told to the mod (the markers), with no R3 from the trigger.
         let t = Touch {
             frame: true,
@@ -1174,13 +1186,13 @@ mod tests {
             right_trigger: 1.0,
             ..Touch::default()
         };
-        let p = m.map_plain(&t, 20, DEAD);
+        let p = m.map_frame(&t, 20, DEAD);
         assert_eq!((p.buttons, p.rt), (DPAD_DOWN, 255));
         assert!(m.map_held());
     }
 
     #[test]
-    fn plain_after_the_other_layout_keeps_nothing_of_it() {
+    fn the_frame_after_the_other_layout_keeps_nothing_of_it() {
         let mut m = Mapper::default();
         // The right stick held in with a grip: LB taken for the game in the other layout.
         let t = Touch {
@@ -1190,7 +1202,7 @@ mod tests {
         };
         let _ = m.map(&t, 0, DEAD);
         assert_eq!(m.grips_taken(), [true, false]);
-        let p = m.map_plain(
+        let p = m.map_frame(
             &Touch {
                 frame: true,
                 ..Touch::default()

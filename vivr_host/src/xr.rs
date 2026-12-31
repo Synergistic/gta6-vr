@@ -1599,13 +1599,17 @@ impl<'a> Session<'a> {
                 ..t
             })
             .map(|t| {
-                if cfg.gamepad_plain {
-                    self.mapper.map_plain(&t, now_ms, cfg.dead_zone)
+                // The Steam Frame controllers have a layout of their own (padmap.rs).
+                if t.frame {
+                    (self.mapper.map_frame(&t, now_ms, cfg.dead_zone), true)
                 } else {
-                    self.mapper.map(&t, now_ms, cfg.dead_zone)
+                    (self.mapper.map(&t, now_ms, cfg.dead_zone), false)
                 }
             });
-        pad::set(Some(mapped.unwrap_or_default()));
+        pad::set(
+            Some(mapped.map(|m| m.0).unwrap_or_default()),
+            mapped.is_some_and(|m| m.1),
+        );
         let (mut low, mut high) = pad::rumble();
         if cfg.vibration_limit {
             let on_foot =
@@ -3452,7 +3456,7 @@ impl Drop for Session<'_> {
     fn drop(&mut self) {
         self.idle();
         if self.controllers_seen {
-            pad::set(None);
+            pad::set(None, false);
             log!("headset: the Quest controllers no longer act as the pad");
         }
         // SAFETY: handles of this session, destroyed once, children first.

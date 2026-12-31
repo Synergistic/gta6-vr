@@ -179,6 +179,30 @@ pub unsafe fn keep(
     });
 }
 
+/// The bones kept by [`keep`] in this same pose, read anew: something else of this mod has moved
+/// the forearm since (`hands_only`, pose.rs), and it is by the forearm that [`look`] knows the pose.
+/// A hand not kept stays not kept.
+///
+/// # Safety
+/// In the pose detour, after [`keep`], with the same skeleton and buffer.
+pub unsafe fn keep_again(skel: usize, buf: usize, bones: usize) {
+    HANDS.with(|h| {
+        if h.skel != skel || h.buf != buf || h.bones != bones {
+            return;
+        }
+        for kept in &mut h.hand {
+            for i in 0..kept.n.min(MOST) {
+                let b = usize::from(kept.bone[i]);
+                if b >= bones {
+                    continue;
+                }
+                kept.local[i] = rd(buf + b * SIZE);
+                kept.object[i] = rd(buf + (bones + 1 + b) * SIZE);
+            }
+        }
+    });
+}
+
 /// Something of the game has run since the pose (`at`: 1 another's pose, 2 a weapon's matrix).
 ///
 /// # Safety

@@ -1483,6 +1483,10 @@ struct Config {
     diag: bool,
     /// Draw the player's ped invisible while VR is on (the camera is inside the head).
     hide_body: bool,
+    /// (`hands_only`) Draw nothing of the player's body but the hands (pose.rs): every other bone
+    /// is put away at a wrist, shrunk to nearly nothing. It goes before `hide_body`, which hides
+    /// the hands too.
+    hands_only: bool,
     /// Hide the player's ped while fallen / ragdolling (`hide_on_fall`; on by default so the
     /// tumbling head, hair and torso do not clip into the camera when `hide_body = false`).
     hide_on_fall: bool,
@@ -1753,6 +1757,7 @@ impl Config {
         every_call: true,
         diag: true,
         hide_body: true,
+        hands_only: false,
         hide_on_fall: true,
         follow_head: true,
         eye_forward: DEFAULT_EYE_FORWARD,
@@ -1858,6 +1863,7 @@ impl Config {
             every_call: bool_setting(m, "every_call", true),
             diag: bool_setting(m, "diag", true),
             hide_body: bool_setting(m, "hide_body", true),
+            hands_only: bool_setting(m, "hands_only", false),
             hide_on_fall: bool_setting(m, "hide_on_fall", true),
             follow_head: bool_setting(m, "follow_head", true),
             eye_forward: f32_setting(m, "eye_forward", DEFAULT_EYE_FORWARD, -0.1, 0.3),
@@ -7778,7 +7784,7 @@ fn toggle(g: &Game<'_>, shared: &Shared) -> Result<()> {
     let s = shared.clone();
     let task = g.every(1, move |g| tick(g, &s));
     shared.borrow_mut().tick = Some(task);
-    if cfg.hide_body {
+    if cfg.hide_body && !cfg.hands_only {
         hide_player_now(g, shared);
     }
     viper::log!(
@@ -8035,6 +8041,7 @@ fn show_ped(g: &Game<'_>, h: ScriptHandle) {
 fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
     // From here on no hook call starts turning the camera.
     LIVE.store(false, Ordering::Release);
+    pose::set_hands_only(false, 0);
     screen::keep(false);
     // A queued retry (`pending_off`) still owes the session's last report.
     let was_on = {
@@ -8601,7 +8608,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     }
     if lost_screen {
         show_player(g, shared);
-    } else if cfg.hide_body {
+    } else if cfg.hide_body && !cfg.hands_only {
         hide_player_now(g, shared);
     }
 
@@ -8706,8 +8713,25 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // Nor the driver's body in the look back from between the seats: turned to it, the player would
     // see their own open neck from beside it.
     let from_beside = in_vehicle && lookback::beside(viper_rt::sys::now_us());
+    // (`hands_only`) Only the hands are drawn: the pose's own doing (pose.rs), asked for anew
+    // every run while the view is the headset's. Invisible, the hands would be too.
+    pose::set_hands_only(cfg.hands_only && !lost_screen, viper_rt::sys::now_us());
+    {
+        // Once each time it comes on, when the first bones have gone: what it does, for the log.
+        static SAID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        static FROM: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        let calls = pose::hands_only_calls();
+        if !cfg.hands_only {
+            if SAID.swap(false, Ordering::Relaxed) {
+                viper::log!("vr hands only: off ({})", pose::hands_only_note());
+            }
+            FROM.store(calls, Ordering::Relaxed);
+        } else if calls != FROM.load(Ordering::Relaxed) && !SAID.swap(true, Ordering::Relaxed) {
+            viper::log!("vr hands only: on ({})", pose::hands_only_note());
+        }
+    }
     if should_hide_body(
-        cfg.hide_body || from_beside,
+        (cfg.hide_body && !cfg.hands_only) || from_beside,
         cfg.hide_on_fall,
         lost_screen,
         fallen,
