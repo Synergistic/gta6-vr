@@ -50,6 +50,7 @@ mod patcher;
 mod phoneb;
 mod render;
 mod rumble;
+mod seat;
 mod shm;
 mod titleui;
 mod turnwide;

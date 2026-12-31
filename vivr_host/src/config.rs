@@ -226,6 +226,15 @@ pub(crate) struct Config {
     pub ui_height: f32,
     /// The radar and the ammunition on the back of the left wrist too, when it is looked at.
     pub ui_wrist: bool,
+    /// In a vehicle the radar leaves the panel and is shown on the dash: a quad fixed in the
+    /// cabin, `ui_dash_right`, `ui_dash_up` and `ui_dash_ahead` metres from where the head was
+    /// when the player sat down, `ui_dash_width` wide (xr.rs, seat.rs). Needs a mod that says
+    /// where the seat is.
+    pub ui_dash: bool,
+    pub ui_dash_right: f32,
+    pub ui_dash_up: f32,
+    pub ui_dash_ahead: f32,
+    pub ui_dash_width: f32,
     /// (0.5.86) The game's markers (down held on the direction pad) are shown over their places in
     /// the world, not on the panel.
     pub markers_in_world: bool,
@@ -324,6 +333,11 @@ impl Config {
         ui_width: 1.4,
         ui_height: -0.05,
         ui_wrist: true,
+        ui_dash: false,
+        ui_dash_right: 0.30,
+        ui_dash_up: -0.32,
+        ui_dash_ahead: 0.62,
+        ui_dash_width: 0.20,
         markers_in_world: true,
         ui_follow_deg: 20.0,
         ui_pixels: 1920,
@@ -627,6 +641,17 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "ui_distance" => parse_f32(v, 0.4, 5.0).map(|x| c.ui_distance = x).is_some(),
             "ui_width" => parse_f32(v, 0.2, 6.0).map(|x| c.ui_width = x).is_some(),
             "ui_wrist" => parse_bool(v).map(|x| c.ui_wrist = x).is_some(),
+            "ui_dash" => parse_bool(v).map(|x| c.ui_dash = x).is_some(),
+            "ui_dash_right" => parse_f32(v, -1.0, 1.0)
+                .map(|x| c.ui_dash_right = x)
+                .is_some(),
+            "ui_dash_up" => parse_f32(v, -1.0, 1.0).map(|x| c.ui_dash_up = x).is_some(),
+            "ui_dash_ahead" => parse_f32(v, 0.2, 2.0)
+                .map(|x| c.ui_dash_ahead = x)
+                .is_some(),
+            "ui_dash_width" => parse_f32(v, 0.05, 1.0)
+                .map(|x| c.ui_dash_width = x)
+                .is_some(),
             "markers_in_world" => parse_bool(v).map(|x| c.markers_in_world = x).is_some(),
             "ui_height" => parse_f32(v, -2.0, 2.0).map(|x| c.ui_height = x).is_some(),
             "ui_follow_deg" => parse_f32(v, 0.0, 90.0)
@@ -781,6 +806,14 @@ pub(crate) fn load(first: bool) {
         "settings: frame_controller={} gamepad_plain={}",
         c.frame_controller,
         c.gamepad_plain
+    );
+    crate::log!(
+        "settings: ui_dash={} ui_dash_right={} ui_dash_up={} ui_dash_ahead={} ui_dash_width={}",
+        c.ui_dash,
+        c.ui_dash_right,
+        c.ui_dash_up,
+        c.ui_dash_ahead,
+        c.ui_dash_width
     );
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
 }

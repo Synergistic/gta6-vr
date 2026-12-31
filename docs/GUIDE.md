@@ -290,6 +290,9 @@ The other buttons, in any vehicle on land or water:
   health back. Let go before that and it goes back. With the hand kept still, the grip opens the weapon wheel.
 - **Radar on the wrist** (menu > HUD > "Radar on wrist"): look at the back of your left wrist, like a watch,
   to see the radar and your ammunition.
+- **Radar on the dash** (menu > HUD > "Radar on the dash", off by default; this fork): in a vehicle the
+  radar leaves the panel and sits on the dash like a GPS screen, fixed in the cabin. The same page moves
+  it (right, height, ahead) and sizes it. *Builds only so far: not yet tried on a headset.*
 
 ### Your body in the room
 
@@ -320,7 +323,8 @@ The other Ctrl/Shift + numpad keys are developer tests: avoid them while playing
 ## The VR menu
 
 Open it with **both thumbsticks held in**, or **Ctrl+Alt+M**. Move with the left stick (up/down
-picks a row, left/right changes it), **A** chooses, **B** goes back. With the keyboard: arrows,
+picks a row, left/right changes it), or with the direction pad of the Steam Frame controllers
+(`frame_controller`; this fork), **A** chooses, **B** goes back. With the keyboard: arrows,
 Enter, Backspace. You don't walk while the menu is open. Changes apply at once and are saved.
 
 | Page | What you set there |

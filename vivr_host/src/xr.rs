@@ -714,6 +714,8 @@ struct Session<'a> {
     /// cannot be).
     scope_chain: Option<Option<xr::Swapchain>>,
     wrist_shown: bool,
+    /// (`ui_dash`) The radar is on the dash, for the log.
+    dash_shown: bool,
     /// Where the panel floats (follows the head lazily), and when it was last placed.
     ui_follow: math::LazyFollow,
     ui_placed_at: Option<Instant>,
@@ -945,6 +947,7 @@ impl<'a> Session<'a> {
             marks_failed: false,
             scope_chain: None,
             wrist_shown: false,
+            dash_shown: false,
             ui_follow: math::LazyFollow::default(),
             ui_placed_at: None,
             ipd: 0.0,
@@ -2733,6 +2736,7 @@ impl<'a> Session<'a> {
         let quad;
         let panel;
         let wrist: [xr::CompositionLayerQuad; 2];
+        let dash: [xr::CompositionLayerQuad; 3];
         let marked: [xr::CompositionLayerQuad; 5];
         // What the last picture was drawn into: the two eye swapchains, or the one for both.
         let eyes_ready = self
@@ -3076,7 +3080,77 @@ impl<'a> Session<'a> {
                             .map(|q| (q as *const xr::CompositionLayerQuad).cast()),
                     );
                 } else {
-                    layers.push((&panel as *const xr::CompositionLayerQuad).cast());
+                    // (`ui_dash`) In a vehicle the radar is on the dash: a part of the same
+                    // picture, fixed in the cabin, and the panel is what is above it and beside it.
+                    let on_dash = (cfg.ui_dash && pad::in_vehicle())
+                        .then(crate::seat::read)
+                        .flatten()
+                        .and_then(|s| {
+                            math::dash_pose(
+                                s.at,
+                                s.front,
+                                [cfg.ui_dash_right, cfg.ui_dash_up, cfg.ui_dash_ahead],
+                            )
+                        });
+                    if on_dash.is_some() != self.dash_shown {
+                        self.dash_shown = on_dash.is_some();
+                        crate::log!(
+                            "hud: the radar is {} (ui_dash)",
+                            if self.dash_shown {
+                                "on the vehicle's dash"
+                            } else {
+                                "on the panel again"
+                            }
+                        );
+                    }
+                    if let Some(at) = on_dash {
+                        let radar = math::part_in(WRIST_RADAR, aspect);
+                        let cut = |part: [f32; 4], pose: Pose, size: [f32; 2]| {
+                            let (from, px) = math::part_of(chain.width, chain.height, part);
+                            xr::CompositionLayerQuad {
+                                sub_image: xr::SwapchainSubImage {
+                                    swapchain: chain.handle,
+                                    image_rect: xr::Rect2Di {
+                                        offset: xr::Offset2Di {
+                                            x: from[0],
+                                            y: from[1],
+                                        },
+                                        extent: xr::Extent2Di {
+                                            width: px[0],
+                                            height: px[1],
+                                        },
+                                    },
+                                    image_array_index: 0,
+                                },
+                                pose: to_xr(pose),
+                                size: xr::Extent2Df {
+                                    width: size[0],
+                                    height: size[1],
+                                },
+                                ..panel
+                            }
+                        };
+                        let kept = |part: [f32; 4]| {
+                            let (p, size) =
+                                math::piece(pose, [cfg.ui_width, cfg.ui_width * aspect], part);
+                            cut(part, p, size)
+                        };
+                        // Its pixels are as wide as they are high only in a picture of its shape.
+                        let (_, px) = math::part_of(chain.width, chain.height, radar);
+                        let tall = aspect * chain.width as f32 / chain.height.max(1) as f32;
+                        let wide = cfg.ui_dash_width;
+                        dash = [
+                            kept([0.0, 0.0, 1.0, radar[1]]),
+                            kept([radar[2], radar[1], 1.0, 1.0]),
+                            cut(radar, at, [wide, wide * tall * px[1] as f32 / px[0] as f32]),
+                        ];
+                        layers.extend(
+                            dash.iter()
+                                .map(|q| (q as *const xr::CompositionLayerQuad).cast()),
+                        );
+                    } else {
+                        layers.push((&panel as *const xr::CompositionLayerQuad).cast());
+                    }
                 }
                 // The radar and the ammunition on the wrist (`ui_wrist`): parts of the same picture.
                 let face = self

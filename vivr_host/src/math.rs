@@ -327,6 +327,30 @@ pub(crate) fn panel_pose(eye: [f32; 3], dir: (f32, f32), distance: f32, up: f32)
     }
 }
 
+/// (`ui_dash`) A screen on the dash of a vehicle: `at` metres to the right of, above and ahead of
+/// `seat` (where the head was when the player sat down), `front` being the vehicle's front on the
+/// floor (x, z). It faces the seat. `None` with a front that says nothing, or right at the seat.
+pub(crate) fn dash_pose(seat: [f32; 3], front: [f32; 2], at: [f32; 3]) -> Option<Pose> {
+    let n = (front[0] * front[0] + front[1] * front[1]).sqrt();
+    if !n.is_finite() || n < 0.5 || seat.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let (fx, fz) = (front[0] / n, front[1] / n);
+    // The right of a front (x, z) on the floor, +Y up: (-z, x).
+    let d = [-fz * at[0] + fx * at[2], at[1], fx * at[0] + fz * at[2]];
+    let far = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if !far.is_finite() || far < 0.05 {
+        return None;
+    }
+    let heading = if d[0].abs() < 1e-6 && d[2].abs() < 1e-6 {
+        (-fx).atan2(-fz)
+    } else {
+        (-d[0]).atan2(-d[2])
+    };
+    let pitch = (d[1] / far).clamp(-1.0, 1.0).asin();
+    Some(panel_pose(seat, (heading, pitch), far, 0.0))
+}
+
 /// How near the head's look and the back of the wrist must point at each other (cosines): to
 /// show what is on it, and to keep it shown.
 const WRIST_FACING: [f32; 2] = [0.70, 0.55];
@@ -781,6 +805,31 @@ mod tests {
         let pose = panel_pose([0.0, 1.0, 0.0], (0.0, 0.0), 2.0, 0.0);
         assert!(close(pose.p, [0.0, 1.0, -2.0]));
         assert!((angle_diff(3.0, -3.0) - (6.0 - std::f32::consts::TAU)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_dash_is_where_it_is_said_and_faces_the_seat() {
+        let seat = [0.2, 1.1, -0.3];
+        // The vehicle's front along -Z: right is +X.
+        let p = dash_pose(seat, [0.0, -1.0], [0.3, -0.32, 0.62]).expect("a dash");
+        let want = [0.5, 0.78, -0.92];
+        for k in 0..3 {
+            assert!((p.p[k] - want[k]).abs() < 1e-4, "{:?}", p.p);
+        }
+        // Its face (+Z) looks back at the seat.
+        let face = rotate(p.q, [0.0, 0.0, 1.0]);
+        let back = [seat[0] - p.p[0], seat[1] - p.p[1], seat[2] - p.p[2]];
+        let far = (back[0] * back[0] + back[1] * back[1] + back[2] * back[2]).sqrt();
+        let dot = (face[0] * back[0] + face[1] * back[1] + face[2] * back[2]) / far;
+        assert!(dot > 0.999, "{dot}");
+        // The front along +X (the vehicle turned a quarter to the right): right is +Z.
+        let p = dash_pose(seat, [2.0, 0.0], [0.3, 0.0, 0.62]).expect("a dash");
+        assert!((p.p[0] - (seat[0] + 0.62)).abs() < 1e-4, "{:?}", p.p);
+        assert!((p.p[2] - (seat[2] + 0.3)).abs() < 1e-4, "{:?}", p.p);
+        // No front, or no place: nothing.
+        assert!(dash_pose(seat, [0.0, 0.0], [0.3, -0.32, 0.62]).is_none());
+        assert!(dash_pose(seat, [f32::NAN, 1.0], [0.3, -0.32, 0.62]).is_none());
+        assert!(dash_pose(seat, [0.0, -1.0], [0.0, 0.0, 0.0]).is_none());
     }
 
     #[test]

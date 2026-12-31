@@ -252,9 +252,56 @@ static HUD: &[Item] = &[
         "The panel follows you when you look more than this many degrees to a side (0 = always in front)."),
     flag("Radar on wrist", "ui_wrist", H, true,
         "Look at the back of your left wrist, like a watch, to see the radar and your ammo."),
+    page("Radar on the dash", 10, "In a vehicle: the radar on the dash, like a GPS screen. Where it sits and how big."),
     flag("Hide the crosshair", "ui_hide_reticle", H, true,
         "Hides the game's aiming cross in the middle of the panel: you aim with your hand."),
     num("Brightness", "ui_brightness", H, (0.2, 3.0, 0.05, 2), "", 1.0, "The brightness of the panel."),
+];
+
+static DASH: &[Item] = &[
+    flag(
+        "Radar on the dash",
+        "ui_dash",
+        H,
+        false,
+        "In a vehicle the radar leaves the panel and sits on the dash, like a GPS screen.",
+    ),
+    num(
+        "To the right",
+        "ui_dash_right",
+        H,
+        (-1.0, 1.0, 0.02, 2),
+        "m",
+        0.30,
+        "How far to the right of your seat the radar sits (negative = to the left).",
+    ),
+    num(
+        "Height",
+        "ui_dash_up",
+        H,
+        (-1.0, 1.0, 0.02, 2),
+        "m",
+        -0.32,
+        "How far above your eyes the radar sits (negative = below them).",
+    ),
+    num(
+        "Ahead",
+        "ui_dash_ahead",
+        H,
+        (0.2, 2.0, 0.02, 2),
+        "m",
+        0.62,
+        "How far in front of your seat the radar sits.",
+    ),
+    num(
+        "Size",
+        "ui_dash_width",
+        H,
+        (0.05, 1.0, 0.01, 2),
+        "m",
+        0.20,
+        "The width of the radar on the dash.",
+    ),
 ];
 
 static CONTROLS: &[Item] = &[
@@ -465,6 +512,7 @@ fn page_items(n: u8) -> &'static [Item] {
         7 => RELOADING,
         8 => ADJUST,
         9 => HOLDING,
+        10 => DASH,
         1 => PICTURE,
         2 => HUD,
         3 => CONTROLS,
@@ -484,6 +532,7 @@ fn page_title(n: u8) -> &'static str {
         7 => "Reloading",
         8 => "Weapon in hand",
         9 => "Holding them",
+        10 => "Radar on the dash",
         _ => "VR",
     }
 }
@@ -828,6 +877,12 @@ const HANDS_LEFT_STICK: u32 = 1 << 18;
 const BTN_FACE_LOW: u32 = 1; // A / X
 const BTN_FACE_HIGH: u32 = 1 << 1; // B / Y
 const BTN_STICK: u32 = 1 << 2;
+/// The left hand's word: the direction pad of a controller that has one (Steam Frame; a host
+/// that says it).
+const BTN_DPAD_UP: u32 = 1 << 4;
+const BTN_DPAD_DOWN: u32 = 1 << 5;
+const BTN_DPAD_LEFT: u32 = 1 << 6;
+const BTN_DPAD_RIGHT: u32 = 1 << 7;
 /// VRG1 offset 60: counts up on every hook call while the menu is open (the host rests the pad).
 const GAME_MENU_BEAT: usize = 60;
 const STICK_ON: f32 = 0.6;
@@ -952,10 +1007,10 @@ pub(crate) fn on_hook_call(now_us: u64) {
         if open {
             h.select = b[1] & BTN_FACE_LOW != 0;
             h.back = b[1] & BTN_FACE_HIGH != 0;
-            h.up = stick[1] > STICK_ON;
-            h.down = stick[1] < -STICK_ON;
-            h.left = stick[0] < -STICK_ON;
-            h.right = stick[0] > STICK_ON;
+            h.up = stick[1] > STICK_ON || b[0] & BTN_DPAD_UP != 0;
+            h.down = stick[1] < -STICK_ON || b[0] & BTN_DPAD_DOWN != 0;
+            h.left = stick[0] < -STICK_ON || b[0] & BTN_DPAD_LEFT != 0;
+            h.right = stick[0] > STICK_ON || b[0] & BTN_DPAD_RIGHT != 0;
         }
     }
     if open && viper_rt::win32::focused_window().is_some() {
@@ -1674,7 +1729,7 @@ impl Menu {
                     encode_row(&mut rows, if on { "1" } else { "0" }, it.label, "")
                 }
                 Kind::Act(Act::Calibrate) => {
-                    let detail = if self.calib_asked { "midiendo…" } else { "" };
+                    let detail = if self.calib_asked { "measuring…" } else { "" };
                     encode_row(&mut rows, "a", it.label, detail)
                 }
                 Kind::Act(_) => encode_row(&mut rows, "a", it.label, ""),
@@ -2125,7 +2180,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..10 {
+        for p in 0..11 {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {

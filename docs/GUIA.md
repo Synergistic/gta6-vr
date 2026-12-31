@@ -191,6 +191,8 @@ Para disparar con el paracaídas abierto, mantén el gatillo izquierdo y aprieta
 - **Comer, beber y bucear:** agarre derecho, solo cuando el juego lo permite.
 - **Comida del pecho:** se enciende y se apaga en menú VR > **Game** > **Food from chest**. Cierra el agarre izquierdo en el lado izquierdo del pecho y sube la mano a la boca sin parar: la comida sale en la mano, el mando vibra y al llegar a la boca recuperas vida. Si dejas la mano quieta con el agarre cerrado, se abre la rueda de armas. Si la sueltas antes, vuelve a la bolsa.
 - **Radar en la muñeca:** se enciende y se apaga en menú VR > **HUD** > **Radar on wrist**. Mira el dorso de tu muñeca izquierda, como un reloj, y verás el radar y la munición.
+- **Radar en el salpicadero** (menú VR > **HUD** > **Radar on the dash**, apagado de fábrica; de este fork): en un vehículo el radar sale del panel y se queda
+  en el salpicadero como un GPS, fijo en la cabina. En la misma página se mueve y se cambia de tamaño. *De momento solo compila: aún no se ha probado en unas gafas.*
 
 ## Tu cuerpo en la habitación
 

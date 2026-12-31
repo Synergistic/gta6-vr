@@ -251,6 +251,11 @@ pub(crate) fn driving() -> bool {
     shared().driving
 }
 
+/// The mod says the player sits in a vehicle (VR on, its menu closed).
+pub(crate) fn in_vehicle() -> bool {
+    shared().told(crate::shm::GAME_IN_VEHICLE)
+}
+
 /// (0.5.48) The left hand is on foot, away from the holsters and the gun, with nothing to take: its
 /// grip held on is the weapon wheel (`grip_wheel`).
 pub(crate) fn left_free() -> bool {

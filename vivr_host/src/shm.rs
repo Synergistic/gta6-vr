@@ -53,6 +53,9 @@ pub(crate) const BTN_FACE1: u32 = 1;
 pub(crate) const BTN_FACE2: u32 = 1 << 1;
 pub(crate) const BTN_STICK: u32 = 1 << 2;
 pub(crate) const BTN_MENU: u32 = 1 << 3;
+/// The left hand's word only: the direction pad of a controller that has one (Steam Frame), for
+/// the mod's menu. Up, down, left, right are bits 4 to 7, in the order of the pad's own bits.
+pub(crate) const BTN_DPAD_SHIFT: u32 = 4;
 pub(crate) const TOUCH_FACE1: u32 = 1 << 8;
 pub(crate) const TOUCH_FACE2: u32 = 1 << 9;
 pub(crate) const TOUCH_STICK: u32 = 1 << 10;
@@ -190,6 +193,15 @@ pub(crate) fn create() -> bool {
                 wr32(m, 4, 2); // 2: kind 2, a scope, is shown (0.5.47)
                 wr32(m, 0, crate::marks::MAGIC);
                 crate::marks::set_block(m);
+            }
+        }
+        // The vehicle's seat, from the mod (seat.rs): an extra too.
+        if !crate::seat::has_block() {
+            let s = map(w!("Local\\VivrSeat1"), crate::seat::SIZE);
+            if s != 0 {
+                wr32(s, 4, 1);
+                wr32(s, 0, crate::seat::MAGIC);
+                crate::seat::set_block(s);
             }
         }
         // The hands' block is an extra: the head works without it.

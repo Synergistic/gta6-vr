@@ -671,7 +671,8 @@ impl Input {
                 // are the touches (the left thumb rests on the direction pad).
                 buttons[0] = (buttons[0] & !(BTN_MENU | TOUCH_FACE1 | TOUCH_FACE2))
                     | bit(view, BTN_MENU)
-                    | bit(on_dpad || dpad != 0, TOUCH_FACE1);
+                    | bit(on_dpad || dpad != 0, TOUCH_FACE1)
+                    | (u32::from(dpad & 0xF) << crate::shm::BTN_DPAD_SHIFT);
                 buttons[1] |= bit(menu, BTN_MENU)
                     | bit(touch_xy[0], TOUCH_FACE1)
                     | bit(touch_xy[1], TOUCH_FACE2);

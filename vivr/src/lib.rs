@@ -115,6 +115,7 @@ mod scan;
 mod scene;
 mod scope;
 mod screen;
+mod seat;
 mod sharp;
 mod sidestep;
 mod snap;
@@ -933,6 +934,16 @@ impl GameLink {
             let vm = unsafe { map(hm, access, 0, 0, guide::SIZE) };
             if !vm.is_null() {
                 guide::set_block(vm as usize);
+            }
+        }
+        // The host's block for the vehicle's seat (a host with `ui_dash`; none with another).
+        let mut seat: alloc::vec::Vec<u16> = seat::NAME.encode_utf16().collect();
+        seat.push(0);
+        let hs = unsafe { open(access, 0, seat.as_ptr()) };
+        if !hs.is_null() {
+            let vs = unsafe { map(hs, access, 0, 0, seat::SIZE) };
+            if !vs.is_null() {
+                seat::set_block(vs as usize);
             }
         }
     }
@@ -4996,6 +5007,10 @@ impl Frame {
         } else if self.seat_ref.is_none() {
             self.seat_ref = placed.map(|p| p.pos);
         }
+        // For the host (the radar on the dash): the seat and the vehicle's front, as the headset
+        // has them.
+        let front = turn(self.center_yaw, Vec3::new(0.0, 1.0, 0.0));
+        seat::publish(self.seat_ref.map(|r| (r, [front.x, -front.y])));
         self.car_lean = Vec3::new(0.0, 0.0, 0.0);
         if let (true, Some(p), Some(r0), Some(b)) =
             (cfg.veh_lean, placed, self.seat_ref, self.veh_frame)
@@ -5192,6 +5207,7 @@ impl Frame {
                 self.car_tick(now_us, placed, t);
             } else {
                 viewport::set_offset(None);
+                seat::publish(None);
             }
             return;
         }
