@@ -75,8 +75,8 @@ dumps, keys or emulator binaries.**
   `vivr_host.log` never says `the Quest controllers are in use`, look at what else on the headset
   announces controllers.
 - **Picture size.** The game's output is one picture per eye-shaped view, so a 16:9 size wastes
-  rows: 2560x1440 looked soft. A 3:2 size such as 2400x1600 or 2880x1920 (upstream's "Smooth")
-  fits better. On this PC the game gave about 36 pictures a second in VR at 2560x1440 with DLSS at
+  rows: 2560x1440 looked soft. A 3:2 size such as 2160x1440 or 2880x1920 (upstream's "Smooth")
+  fits better; the emulator only takes sizes from its own list. On this PC the game gave about 36 pictures a second in VR at 2560x1440 with DLSS at
   0.58, and about 27 at 2880x1920 with DLSS at 0.5: playable, not smooth.
 
 Lines in `vivr_host.log` that show the fork's parts are on:
