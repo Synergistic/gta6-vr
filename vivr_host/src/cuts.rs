@@ -7,7 +7,7 @@
 //! show, the headset's position not known for a moment, the headset loop or the game stalling, a
 //! picture drawn far from where the head was, and a picture that came without its depth.
 //!
-//! The lines start with `corte HH:MM:SS.mmm:`.
+//! The lines start with `hitch HH:MM:SS.mmm:`.
 
 use std::time::{Duration, Instant};
 
@@ -154,7 +154,7 @@ pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 macro_rules! cut {
     ($cuts:expr, $($arg:tt)*) => {
         if $cuts.line() {
-            $crate::logger::write(format_args!("corte {}: {}", $crate::logger::clock(), format_args!($($arg)*)))
+            $crate::logger::write(format_args!("hitch {}: {}", $crate::logger::clock(), format_args!($($arg)*)))
         }
     };
 }

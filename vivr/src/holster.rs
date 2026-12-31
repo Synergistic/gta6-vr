@@ -80,11 +80,11 @@ impl Place {
     /// For the screen.
     pub fn nombre(self) -> &'static str {
         match self {
-            Place::RightHip => "cadera derecha",
-            Place::LeftHip => "cadera izquierda",
-            Place::RightShoulder => "hombro derecho",
-            Place::LeftShoulder => "hombro izquierdo",
-            Place::Chest => "pecho",
+            Place::RightHip => "right hip",
+            Place::LeftHip => "left hip",
+            Place::RightShoulder => "right shoulder",
+            Place::LeftShoulder => "left shoulder",
+            Place::Chest => "chest",
         }
     }
 

@@ -1082,7 +1082,7 @@ impl<'a> Session<'a> {
                 if changed.session.into_raw() == self.handle.into_raw() {
                     self.no_position_until = Some(Instant::now() + Duration::from_secs(1));
                     log!(
-                        "headset: espacio de referencia cambiado (recentrado): {:?}; the head's position is not given to the mod for 1 s",
+                        "headset: the reference space changed (recentred): {:?}; the head's position is not given to the mod for 1 s",
                         changed.reference_space_type
                     );
                 }
@@ -1106,14 +1106,14 @@ impl<'a> Session<'a> {
                 self.cuts.unfocused_at = Some(now);
                 cut!(
                     self.cuts,
-                    "el visor quita el foco a la sesion (estado {:?})",
+                    "the headset takes the focus from the session (state {:?})",
                     self.state
                 );
             } else if self.state == xr::SessionState::FOCUSED {
                 if let Some(t) = self.cuts.unfocused_at.take() {
                     cut!(
                         self.cuts,
-                        "el visor devuelve el foco tras {} ms",
+                        "the headset gives the focus back after {} ms",
                         now.duration_since(t).as_millis()
                     );
                 }
@@ -2198,7 +2198,7 @@ impl<'a> Session<'a> {
             if gap > cuts::PICTURE_GAP && around {
                 cut!(
                     self.cuts,
-                    "el juego tardo {} ms en dar otra imagen",
+                    "the game took {} ms to give another picture",
                     gap.as_millis()
                 );
             }
@@ -2242,7 +2242,7 @@ impl<'a> Session<'a> {
                     self.cuts.foreign_since = None;
                     cut!(
                         self.cuts,
-                        "imagenes con otro campo de vision ({:.0} en vez de {:.0}) durante {} ms: se toman como un cambio real y se muestran",
+                        "pictures with another field of view ({:.0} instead of {:.0}) for {} ms: taken as a real change and shown",
                         fov_deg,
                         last,
                         now.duration_since(t).as_millis()
@@ -2253,7 +2253,7 @@ impl<'a> Session<'a> {
                     self.cuts.foreign_hidden += self.cuts.foreign_n;
                     cut!(
                         self.cuts,
-                        "{} imagenes de OTRA camara del juego (campo de vision {:.0}, el de la VR {:.0}) NO se mostraron ({} ms; tercera persona tapada)",
+                        "{} pictures of ANOTHER camera of the game (field of view {:.0}, the VR one {:.0}) were NOT shown ({} ms; third person covered)",
                         self.cuts.foreign_n,
                         self.cuts.foreign_fov,
                         last,
@@ -2556,7 +2556,7 @@ impl<'a> Session<'a> {
             if deg > cuts::POSE_FAR_DEG || m > cuts::POSE_FAR_M {
                 cut!(
                     self.cuts,
-                    "imagen con la pose lejos de la cabeza ({deg:.0} grados, {m:.2} m; frame {})",
+                    "picture with its pose far from the head ({deg:.0} degrees, {m:.2} m; frame {})",
                     frame.pose_seq
                 );
             }
@@ -2629,7 +2629,7 @@ impl<'a> Session<'a> {
             if gap > cuts::WAIT_GAP {
                 cut!(
                     self.cuts,
-                    "el bucle del visor estuvo parado {} ms ({} esperando al visor, {} con la imagen del juego)",
+                    "the headset loop stood still for {} ms ({} waiting for the headset, {} on the game's picture)",
                     gap.as_millis(),
                     waited.as_millis(),
                     self.cuts.picture_took.as_millis()
@@ -2639,7 +2639,7 @@ impl<'a> Session<'a> {
         if let Some((n, d)) = self.cuts.no_render.step(!render, now) {
             cut!(
                 self.cuts,
-                "el visor no pidio imagen durante {n} fotogramas ({} ms)",
+                "the headset asked for no picture for {n} frames ({} ms)",
                 d.as_millis()
             );
         }
@@ -2660,10 +2660,10 @@ impl<'a> Session<'a> {
             if let Some((n, d)) = self.cuts.no_place.step(!given, now) {
                 cut!(
                     self.cuts,
-                    "el visor no dio su posicion durante {n} fotogramas ({} ms){}",
+                    "the headset gave no position for {n} frames ({} ms){}",
                     d.as_millis(),
                     if d < cuts::PLACE_HOLD {
-                        "; se mantuvo la ultima"
+                        "; the last one was kept"
                     } else {
                         ""
                     }
@@ -3151,7 +3151,7 @@ impl<'a> Session<'a> {
         {
             cut!(
                 self.cuts,
-                "{n} fotogramas del visor sin imagen del juego ({} ms)",
+                "{n} headset frames without a picture from the game ({} ms)",
                 d.as_millis()
             );
         }
@@ -3332,7 +3332,7 @@ impl<'a> Session<'a> {
                 ahead[0], ahead[1], ahead[2], ahead[3], ahead[4]
             );
             log!(
-                "stats: cortes: {} apuntados; imagenes de otra camara tapadas {}; imagenes sin profundidad saltadas {}",
+                "stats: hitches: {} noted; pictures of another camera covered {}; pictures without depth skipped {}",
                 self.cuts.total,
                 self.cuts.foreign_hidden,
                 self.cuts.no_depth_skipped

@@ -1,6 +1,6 @@
 [package]
 name = "vivr_hud"
-description = "VR para GTA VI: acerca el HUD del juego al centro de la vista, lo encoge y quita la cruceta."
+description = "VR for GTA VI: brings the game's HUD to the centre of the view, shrinks it and takes the reticle out."
 version = "0.2.4"
 edition = "2021"
 license = "GPL-3.0-or-later"

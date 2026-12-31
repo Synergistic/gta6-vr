@@ -118,7 +118,7 @@ impl Input {
             ty: xr::StructureType::ACTION_SET_CREATE_INFO,
             next: std::ptr::null(),
             action_set_name: fixed_name("gamepad"),
-            localized_action_set_name: fixed_name("Mando del juego"),
+            localized_action_set_name: fixed_name("Game pad"),
             priority: 0,
         };
         let mut set = xr::ActionSet::NULL;
@@ -167,12 +167,12 @@ impl Input {
         let input = Input {
             set,
             hands,
-            stick: action("stick", "Palanca", xr::ActionType::VECTOR2F_INPUT, true)?,
-            trigger: action("trigger", "Gatillo", xr::ActionType::FLOAT_INPUT, true)?,
-            grip: action("grip", "Agarre", xr::ActionType::FLOAT_INPUT, true)?,
+            stick: action("stick", "Stick", xr::ActionType::VECTOR2F_INPUT, true)?,
+            trigger: action("trigger", "Trigger", xr::ActionType::FLOAT_INPUT, true)?,
+            grip: action("grip", "Grip", xr::ActionType::FLOAT_INPUT, true)?,
             stick_click: action(
                 "stick_click",
-                "Pulsar palanca",
+                "Stick press",
                 xr::ActionType::BOOLEAN_INPUT,
                 true,
             )?,
@@ -183,39 +183,34 @@ impl Input {
             menu: action("menu", "Menu", xr::ActionType::BOOLEAN_INPUT, false)?,
             haptic: action(
                 "rumble",
-                "Vibracion",
+                "Vibration",
                 xr::ActionType::VIBRATION_OUTPUT,
                 true,
             )?,
-            pose: action(
-                "hand_pose",
-                "Posicion de la mano",
-                xr::ActionType::POSE_INPUT,
-                true,
-            )?,
+            pose: action("hand_pose", "Hand pose", xr::ActionType::POSE_INPUT, true)?,
             touches: Some(Touches {
                 trigger: action(
                     "touch_trigger",
-                    "Toca el gatillo",
+                    "Trigger touch",
                     xr::ActionType::BOOLEAN_INPUT,
                     true,
                 )?,
                 stick: action(
                     "touch_stick",
-                    "Toca la palanca",
+                    "Stick touch",
                     xr::ActionType::BOOLEAN_INPUT,
                     true,
                 )?,
                 rest: action(
                     "touch_rest",
-                    "Toca el reposapulgar",
+                    "Thumb rest touch",
                     xr::ActionType::BOOLEAN_INPUT,
                     true,
                 )?,
-                a: action("touch_a", "Toca A", xr::ActionType::BOOLEAN_INPUT, false)?,
-                b: action("touch_b", "Toca B", xr::ActionType::BOOLEAN_INPUT, false)?,
-                x: action("touch_x", "Toca X", xr::ActionType::BOOLEAN_INPUT, false)?,
-                y: action("touch_y", "Toca Y", xr::ActionType::BOOLEAN_INPUT, false)?,
+                a: action("touch_a", "A touch", xr::ActionType::BOOLEAN_INPUT, false)?,
+                b: action("touch_b", "B touch", xr::ActionType::BOOLEAN_INPUT, false)?,
+                x: action("touch_x", "X touch", xr::ActionType::BOOLEAN_INPUT, false)?,
+                y: action("touch_y", "Y touch", xr::ActionType::BOOLEAN_INPUT, false)?,
             }),
             frame: None,
         };
@@ -225,15 +220,15 @@ impl Input {
                 action(name, label, xr::ActionType::BOOLEAN_INPUT, both)
             };
             Some(Frame {
-                bumper: button("bumper", "Boton superior", true)?,
+                bumper: button("bumper", "Bumper", true)?,
                 dpad: [
-                    button("dpad_up", "Cruceta arriba", false)?,
-                    button("dpad_down", "Cruceta abajo", false)?,
-                    button("dpad_left", "Cruceta izquierda", false)?,
-                    button("dpad_right", "Cruceta derecha", false)?,
+                    button("dpad_up", "Direction pad up", false)?,
+                    button("dpad_down", "Direction pad down", false)?,
+                    button("dpad_left", "Direction pad left", false)?,
+                    button("dpad_right", "Direction pad right", false)?,
                 ],
-                view: button("view", "Vista", false)?,
-                touch_dpad: button("touch_dpad", "Toca la cruceta", false)?,
+                view: button("view", "View", false)?,
+                touch_dpad: button("touch_dpad", "Direction pad touch", false)?,
             })
         } else {
             None

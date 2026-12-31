@@ -1123,7 +1123,7 @@ mod live {
 
     pub fn register(m: &mut Mod) {
         m.author("Axel")
-            .description("VR: HUD al centro y mas pequeno, sin cruceta (Ctrl+Alt+Num1)");
+            .description("VR: HUD in the centre and smaller, with no reticle (Ctrl+Alt+Num1)");
         let st = State {
             on: yes(m.setting("enabled"), true),
             scale: num(m.setting("scale"), 0.30, SCALE_MIN, SCALE_MAX),
@@ -1188,9 +1188,9 @@ mod live {
             }
             viper::log!("vivr_hud: {}", if st.on { "on" } else { "off" });
             let _ = g.notify(if st.on {
-                "VR: HUD para gafas ON"
+                "VR: headset HUD ON"
             } else {
-                "VR: HUD del juego (OFF)"
+                "VR: the game's own HUD (OFF)"
             });
             Ok(())
         });
@@ -1232,9 +1232,9 @@ mod live {
                 if st.hide_reticle { "hidden" } else { "shown" }
             );
             let _ = g.notify(if st.hide_reticle {
-                "VR: cruceta oculta"
+                "VR: reticle hidden"
             } else {
-                "VR: cruceta visible"
+                "VR: reticle shown"
             });
             Ok(())
         });
@@ -1243,7 +1243,7 @@ mod live {
             let mut st = s.borrow_mut();
             st.offset_y = (st.offset_y - OFFSET_STEP).clamp(-0.5, 0.5);
             viper::log!("vivr_hud: offset_y {:.2}", st.offset_y);
-            let _ = g.notify(&format!("VR: HUD altura {:+.0}", -st.offset_y * 100.0));
+            let _ = g.notify(&format!("VR: HUD height {:+.0}", -st.offset_y * 100.0));
             Ok(())
         });
         let s = st.clone();
@@ -1254,7 +1254,7 @@ mod live {
                 let mut st = s.borrow_mut();
                 st.offset_x = (st.offset_x + OFFSET_STEP).clamp(-0.5, 0.5);
                 viper::log!("vivr_hud: offset_x {:.2}", st.offset_x);
-                let _ = g.notify(&format!("VR: HUD lado {:+.0}", st.offset_x * 100.0));
+                let _ = g.notify(&format!("VR: HUD side {:+.0}", st.offset_x * 100.0));
                 Ok(())
             },
         );
@@ -1266,7 +1266,7 @@ mod live {
                 let mut st = s.borrow_mut();
                 st.offset_x = (st.offset_x - OFFSET_STEP).clamp(-0.5, 0.5);
                 viper::log!("vivr_hud: offset_x {:.2}", st.offset_x);
-                let _ = g.notify(&format!("VR: HUD lado {:+.0}", st.offset_x * 100.0));
+                let _ = g.notify(&format!("VR: HUD side {:+.0}", st.offset_x * 100.0));
                 Ok(())
             },
         );
@@ -1278,7 +1278,7 @@ mod live {
                 let mut st = s.borrow_mut();
                 st.offset_y = (st.offset_y + OFFSET_STEP).clamp(-0.5, 0.5);
                 viper::log!("vivr_hud: offset_y {:.2}", st.offset_y);
-                let _ = g.notify(&format!("VR: HUD altura {:+.0}", -st.offset_y * 100.0));
+                let _ = g.notify(&format!("VR: HUD height {:+.0}", -st.offset_y * 100.0));
                 Ok(())
             },
         );
@@ -1305,11 +1305,11 @@ mod live {
                 };
                 viper::log!("vivr_hud: method {}", name);
                 let _ = g.notify(if z {
-                    "VR: HUD metodo profundidad"
+                    "VR: HUD method: depth"
                 } else if k {
-                    "VR: HUD metodo piezas"
+                    "VR: HUD method: parts"
                 } else {
-                    "VR: HUD metodo escala"
+                    "VR: HUD method: scale"
                 });
                 Ok(())
             },
@@ -1344,7 +1344,7 @@ mod live {
                     .map(|m| format!("{}({})", m.name, m.order))
                     .collect();
                 viper::log!("vivr_hud: probe, movies on screen: {:?}", names);
-                let _ = g.notify("VR: HUD, datos al log");
+                let _ = g.notify("VR: HUD, data written to the log");
                 Ok(())
             },
         );
