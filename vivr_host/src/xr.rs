@@ -2140,6 +2140,14 @@ impl<'a> Session<'a> {
             alternate: cfg.stereo_alternate,
             pure: cfg.stereo_alternate && cfg.stereo_alternate_pure,
             aim: self.aim_shift,
+            flat: math::flat_depths(
+                cfg.stereo_near,
+                if pad::in_vehicle() {
+                    cfg.stereo_car_far
+                } else {
+                    0.0
+                },
+            ),
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
                 && cfg.stereo_alternate

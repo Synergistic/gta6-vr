@@ -161,6 +161,12 @@ queue_high = false
 # loop: ..." (where each headset frame's time went). Builds only so far.
 ready_pictures = false
 
+# (Test) In a vehicle, with 3D depth: what is farther away than this many metres is shown without
+# depth of its own, fading out from half of it (0 = off; try 6). Rain and dirt on the glass have no
+# depth, so they are moved with the scenery behind them and torn where that changes; with this the
+# scenery outside is one flat backdrop and the cabin keeps its depth. Changes while playing.
+stereo_car_far = 0
+
 # Only to force an OpenXR runtime other than the one active in Windows:
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"
 

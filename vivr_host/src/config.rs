@@ -101,6 +101,10 @@ pub(crate) struct Config {
     /// then the one before it stays (xr.rs, `pick`). Off: it is handed over at once, and the
     /// headset waits for the card behind the game's own frame.
     pub ready_pictures: bool,
+    /// (0.5.116) Depth stereo in a vehicle: what is farther than this (metres) is shown without
+    /// depth of its own, fading from half of it (0: off). What lies on the glass (rain, dirt) has
+    /// no depth: it is moved with the scenery behind it, torn where that changes. render.rs.
+    pub stereo_car_far: f32,
     /// (0.5.18) Depth stereo: the nearest depth of the 2 x 2 around each point (steadier edges
     /// with the game's jittered depth). render.rs.
     pub stereo_depth_nearest: bool,
@@ -287,6 +291,7 @@ impl Config {
         reflex_queue: Some(2),
         queue_high: false,
         ready_pictures: false,
+        stereo_car_far: 0.0,
         stereo_depth_nearest: true,
         fine_filter: true,
         sharpen: 0.3,
@@ -502,6 +507,9 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 v.map(|x| c.reflex_queue = x).is_some()
             }
             "queue_high" | "cola_alta" => parse_bool(v).map(|x| c.queue_high = x).is_some(),
+            "stereo_car_far" | "estereo_coche_lejos" => parse_f32(v, 0.0, 100.0)
+                .map(|x| c.stereo_car_far = x)
+                .is_some(),
             "ready_pictures" | "imagenes_listas" => {
                 parse_bool(v).map(|x| c.ready_pictures = x).is_some()
             }
@@ -808,9 +816,10 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
     crate::log!("settings (0.5.113): hdr_off={}", c.hdr_off);
     crate::log!(
-        "settings (0.5.116): queue_high={} ready_pictures={}",
+        "settings (0.5.116): queue_high={} ready_pictures={} stereo_car_far={}",
         c.queue_high,
-        c.ready_pictures
+        c.ready_pictures,
+        c.stereo_car_far
     );
     crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!(

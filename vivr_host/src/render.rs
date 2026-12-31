@@ -59,6 +59,10 @@ cbuffer C : register(b0) {
     // (0.5.95) For the markers: the camera the interface was drawn for (world, Z up). `cam_right.w`,
     // `cam_forward.w`: the view's tangents to a side and up; `cam_up.w`: there is a memory (t2).
     float4 cam_right; float4 cam_forward; float4 cam_up;
+    // (0.5.116) `stereo_car_far`: the depths (1 at the near plane) between which what is seen
+    // loses its move sideways: all of it at `flat_from` and nearer, none at `flat_to` and farther
+    // (both 0: off).
+    float flat_from; float flat_to; float spare_a; float spare_b;
 };
 
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -341,6 +345,13 @@ float4 ps_ui(V i) : SV_Target {
 //
 // The game leaves a black bar at each side of its picture (`bars`, in widths of the picture): the
 // depth is of what lies between them. The bars themselves are far away.
+// (0.5.116) The depth `d` (1 at the near plane) as it counts for the move sideways: less and less
+// of it from `flat_from` to `flat_to`. Nearer things still move more than farther ones.
+float flattened(float d) {
+    if (flat_from <= flat_to) return d;
+    return d * saturate((d - flat_to) / (flat_from - flat_to));
+}
+
 float shift_at(float u, float v) {
     float du = (u - bars) / (1.0 - 2.0 * bars);
     if (du < 0.0 || du > 1.0) return 0.0;
@@ -356,7 +367,7 @@ float shift_at(float u, float v) {
         d = inverted != 0 ? max(max(d, d1), max(d2, d3)) : min(min(d, d1), min(d2, d3));
     }
     if (inverted == 0) d = 1.0 - d;
-    return min(saturate(d) * k, max_shift);
+    return min(flattened(saturate(d)) * k, max_shift);
 }
 
 // The same for this eye's own last picture (its depth, as it was drawn).
@@ -374,7 +385,7 @@ float hist_shift_at(float u, float v) {
         d = inverted != 0 ? max(max(d, d1), max(d2, d3)) : min(min(d, d1), min(d2, d3));
     }
     if (inverted == 0) d = 1.0 - d;
-    return min(saturate(d) * k, max_shift);
+    return min(flattened(saturate(d)) * k, max_shift);
 }
 
 // One eye's picture made from the game's (drawn from between the eyes) and its depth. For each
@@ -566,6 +577,9 @@ pub(crate) struct Stereo {
     /// (0.5.18) `aim_eye`, slewed (-1 to 1): with a picture from between the eyes, the eye on
     /// this side (+ right) gets less of the parallax (none at 1) and the other more (twice).
     pub aim: f32,
+    /// (0.5.116) `stereo_car_far`: the depths (1 at the near plane) from which and at which what
+    /// is seen loses its move sideways ((0, 0): off).
+    pub flat: (f32, f32),
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
     /// metres (0: off).
     pub afw_baseline: f32,
@@ -731,7 +745,7 @@ pub(crate) unsafe fn serialize_root(
 }
 
 /// 32-bit values of the shaders' constants.
-const CONSTANTS: usize = 32;
+const CONSTANTS: usize = 36;
 
 unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
     // The game's picture (t0) and its depth (t1); this eye's own last picture (t2) and its depth (t3).
@@ -876,6 +890,8 @@ fn stereo_constants(
             c[4] = eye.to_bits();
             c[5] = (stereo.k * scale).to_bits();
             c[6] = max_shift.to_bits();
+            c[32] = stereo.flat.0.to_bits();
+            c[33] = stereo.flat.1.to_bits();
             // Between two places looked at, a surface seen at a slant gets this much nearer at
             // most; more is the rim of something in front.
             c[7] = (2.0 * max_shift / steps as f32).to_bits();
@@ -2569,6 +2585,14 @@ pub(crate) mod tests {
             alternate: false,
             pure: false,
             aim: 0.0,
+            // VR_FAR: `stereo_car_far` (metres), as in a vehicle.
+            flat: crate::math::flat_depths(
+                near,
+                std::env::var("VR_FAR")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.0),
+            ),
             afw_baseline: 0.0,
             blurred: false,
         };

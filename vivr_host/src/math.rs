@@ -193,6 +193,17 @@ pub(crate) fn covers((th, tv): (f32, f32), shift: [f32; 2]) -> [f32; 4] {
 /// (0.5.54) The shape as it is asked of the mod. vivr takes them up to 2.6 (viewport.rs), and 16:9 is
 /// how it is told to leave the game's own: one that is really wanted goes a little over it (with a
 /// picture that is not 16:9 the game's own would be narrower).
+/// (0.5.116) `stereo_car_far`: the title's inverted depths (`near / z` for something `z` metres
+/// away) of half of `far` metres and of `far`: nearer than the first everything keeps its depth,
+/// farther than the second nothing has any. (0, 0) when `far` is 0 (off) or not past the near
+/// plane.
+pub(crate) fn flat_depths(near: f32, far: f32) -> (f32, f32) {
+    if !(near > 0.0 && far > 2.0 * near) {
+        return (0.0, 0.0);
+    }
+    (2.0 * near / far, near / far)
+}
+
 pub(crate) fn asked_shape(shape: f32) -> f32 {
     const NONE: f32 = 16.0 / 9.0;
     if (shape - NONE).abs() < 0.02 {
