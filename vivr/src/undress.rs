@@ -1,10 +1,10 @@
-//! (`hands_only`) The clothes come off while only the hands are drawn, and go back on after.
+//! (`hide_clothes`) The clothes come off while VR is on, and go back on after.
 //!
 //! pose.rs puts the body's bones away at the wrists, but the game does not draw the clothes from
 //! those bones (body.rs, scan.rs): seen in a headset on 2026-12-31, the body went and the clothes
-//! stayed, in the way. So while `hands_only` is on the player wears nothing: every item of what
-//! they wear is taken off by the game's own command, and the outfit is put back on when it goes
-//! off (the setting, the VR view, a scene).
+//! stayed, in the way. So with `hide_clothes` every item of what the player wears is taken off by
+//! the game's own command, and the outfit is put back on when it goes off (the setting, the VR
+//! view, a scene). Seen on 2026-12-31: of 43 items only one came off; the log now names each.
 //!
 //! What was worn is also written to the mod's store, with the ped's model: a game closed while
 //! undressed (or saved so) dresses the same character again at the next start.
@@ -19,8 +19,8 @@ use viper::appearance::{Item, Outfit};
 use viper::{Game, ScriptHandle};
 
 /// The store's keys: what was worn (`hash:variant` with commas between) and the ped's model.
-const KEY_ITEMS: &str = "hands_only.outfit";
-const KEY_MODEL: &str = "hands_only.model";
+const KEY_ITEMS: &str = "clothes.outfit";
+const KEY_MODEL: &str = "clothes.model";
 /// Between two looks at what the ped wears, and between two changes of mind (us).
 const LOOK_US: u64 = 2_000_000;
 /// The last dressing: 0 none asked, 1 under way, 2 done, 3 failed.
@@ -96,13 +96,11 @@ fn dress(g: &Game<'_>, ped: &viper::Ped<'_>, items: &[Item]) -> bool {
                 let s = g.store();
                 s.remove(KEY_ITEMS);
                 s.remove(KEY_MODEL);
-                viper::log!("vr hands only: the clothes are back on");
+                viper::log!("vr clothes: the clothes are back on");
             }
             Err(e) => {
                 DRESSING.store(3, Ordering::Relaxed);
-                viper::log!(
-                    "vr hands only: the clothes did not go back on ({e}); it is tried again"
-                );
+                viper::log!("vr clothes: the clothes did not go back on ({e}); it is tried again");
             }
         }
         Ok(())
@@ -116,7 +114,7 @@ fn dress(g: &Game<'_>, ped: &viper::Ped<'_>, items: &[Item]) -> bool {
 }
 
 impl Undress {
-    /// From the timer. `want`: only the hands are to be drawn now. `now`: the clock, us.
+    /// From the timer. `want`: the clothes are to be off now. `now`: the clock, us.
     pub fn tick(&mut self, g: &Game<'_>, want: bool, now: u64) {
         if now.saturating_sub(self.at) < LOOK_US && self.at != 0 {
             return;
@@ -137,7 +135,7 @@ impl Undress {
             let same = s.get(KEY_MODEL).and_then(|m| m.trim().parse::<u64>().ok()) == Some(model);
             if let (Some(items), true) = (kept, same) {
                 viper::log!(
-                    "vr hands only: the game was closed with the clothes off: {} items to put back on",
+                    "vr clothes: the game was closed with the clothes off: {} items to put back on",
                     items.len()
                 );
                 (self.worn, self.ped, self.model) = (items, Some(handle), model);
@@ -150,7 +148,7 @@ impl Undress {
             if let Some(old) = self.ped.and_then(|h| g.ped_from_handle(h)) {
                 dress(g, &old, &self.worn);
             }
-            viper::log!("vr hands only: another character; the first one is dressed again");
+            viper::log!("vr clothes: another character; the first one is dressed again");
             self.off = false;
             self.worn.clear();
             return;
@@ -181,8 +179,9 @@ impl Undress {
                 let _ = me.take_off(i.hash);
             }
             viper::log!(
-                "vr hands only: {} items of clothing taken off (kept, to put back on)",
-                items.len()
+                "vr clothes: {} items taken off (kept, to put back on): {}",
+                items.len(),
+                write(&items)
             );
             (self.worn, self.ped, self.model) = (items, Some(handle), model);
             self.off = true;
@@ -198,14 +197,15 @@ impl Undress {
                     }
                     let Some(left) = wears(g, &me) else { return };
                     viper::log!(
-                        "vr hands only: {} items stay on with the clothes off",
-                        left.len()
+                        "vr clothes: {} items stay on with the clothes off: {}",
+                        left.len(),
+                        write(&left)
                     );
                     self.stays = Some(left);
                 }
                 Some(stays) if put_on_since(&now_on, stays) > 0 => {
                     viper::log!(
-                        "vr hands only: the game dressed the character anew ({} items): those are kept now, and taken off",
+                        "vr clothes: the game dressed the character anew ({} items): those are kept now, and taken off",
                         now_on.len()
                     );
                     let s = g.store();
@@ -224,7 +224,7 @@ impl Undress {
             }
             if dress(g, &me, &self.worn) {
                 viper::log!(
-                    "vr hands only: off: {} items of clothing going back on",
+                    "vr clothes: off: {} items of clothing going back on",
                     self.worn.len()
                 );
                 self.off = false;

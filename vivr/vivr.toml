@@ -11,15 +11,19 @@ near_clip = 0.05
 # Where the camera sits when the head can't be read (metres ahead of the body, on foot / in a car).
 foot_forward = 0.18
 veh_forward = 0.08
-# Hide the character's whole body while VR is on.
-hide_body = false
-# Hide the body but not the hands: only your two hands (and what they hold) are drawn. It goes
-# before hide_body. The game does not draw the clothes from the bones this moves, so they still
-# show unless hide_clothes is on too.
-hands_only = false
-# With hands_only: the character's clothes are taken off meanwhile and put back on when either
-# setting or VR goes off, or a scene starts. The game sees the character undressed meanwhile, so
-# turn it off where what you wear matters (changing outfit when wanted).
+# How much of your character is drawn while VR is on (also VR menu > Body > Body shown):
+#   "none"   nothing (the whole character invisible)
+#   "hands"  only the hands and what they hold
+#   "arms"   only the arms and hands
+#   "torso"  down to the waist: torso, arms and hands, no legs
+#   "full"   all of it
+# The head is head_hide's in every one. The game does not draw the clothes from the bones this
+# moves, so clothes are not cut with it. Without this line the older hands_only and hide_body are
+# read (hide_body = true is "none", false is "full").
+body_shown = "full"
+# The character's clothes are taken off while VR is on and put back on when this or VR goes off,
+# or a scene starts. The game sees the character undressed meanwhile, so turn it off where what
+# you wear matters (changing outfit when wanted).
 hide_clothes = false
 # Turn the camera on every game call (true) or only from the timer.
 every_call = true
