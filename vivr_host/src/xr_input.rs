@@ -3,6 +3,12 @@
 //! and the game's rumble played on them ([`Input::vibrate`]). Where each controller is (its grip
 //! pose) comes from a pose action: a space per hand and session ([`Input::spaces`]), located
 //! every frame ([`Input::locate`]).
+//!
+//! The Steam Frame controllers (`frame_controller` in the settings): SteamVR gives them to a game
+//! that only knows the Touch pair too, remapped, but then their direction pad, bumpers and View
+//! button are only stand-ins for Touch buttons. With `XR_VALVE_frame_controller_interaction`
+//! enabled (xr.rs) their own profile is suggested as well, and those buttons get actions of
+//! their own ([`Frame`]). The Touch suggestion is the same with or without it.
 
 use std::ffi::CStr;
 use std::time::{Duration, Instant};
@@ -15,6 +21,14 @@ use crate::log;
 use crate::padmap::Touch;
 
 const PROFILE: &CStr = c"/interaction_profiles/oculus/touch_controller";
+
+/// The extension that makes [`FRAME_PROFILE`] known to the runtime, and the profile. Both names,
+/// and every `/input/...` path suggested for it below, are as Valve's "Steam Frame Input" page
+/// gives them (partner.steamgames.com/doc/steamhardware/steamframe/input). Left hand: direction
+/// pad, View, bumper. Right hand: A B X Y, Menu, bumper. Both: stick, trigger, squeeze, grip pose,
+/// haptic. No thumb rest.
+pub(super) const FRAME_EXTENSION: &CStr = c"XR_VALVE_frame_controller_interaction";
+const FRAME_PROFILE: &CStr = c"/interaction_profiles/valve/frame_controller_valve";
 
 pub(super) struct Input {
     set: xr::ActionSet,
@@ -32,6 +46,23 @@ pub(super) struct Input {
     pose: xr::Action,
     /// Touches (capacitive), for the fingers and the menu: none when the runtime refused them.
     touches: Option<Touches>,
+    /// The Steam Frame controllers' own buttons: none without `frame_controller`, without the
+    /// runtime's extension, or when the runtime refused their bindings.
+    frame: Option<Frame>,
+}
+
+/// What the Steam Frame controllers have and the Touch pair has not. Bound in their profile
+/// only, so these are active exactly while that profile is the one in use.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// Per hand.
+    bumper: xr::Action,
+    /// Left hand: up, down, left, right.
+    dpad: [xr::Action; 4],
+    /// Left hand.
+    view: xr::Action,
+    /// The thumb rests on the direction pad (any of its four).
+    touch_dpad: xr::Action,
 }
 
 /// The touch sensors' actions (per hand where both hands have one).
@@ -66,6 +97,8 @@ impl Buzz {
 const BUZZ_LENGTH: Duration = Duration::from_millis(100);
 const BUZZ_AGAIN: Duration = Duration::from_millis(60);
 static HAPTIC_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The Steam Frame controllers' own layout was seen in use (said once).
+static FRAME_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe fn path(api: &Api, text: &CStr) -> Result<xr::Path, String> {
     let mut p = xr::Path::NULL;
@@ -78,7 +111,9 @@ unsafe fn path(api: &Api, text: &CStr) -> Result<xr::Path, String> {
 
 impl Input {
     /// The action set, its actions and the bindings the game suggests for the Touch controllers.
-    pub(super) unsafe fn new(api: &Api) -> Result<Input, String> {
+    /// `frame`: the runtime has the Steam Frame controllers' extension enabled, and their own
+    /// bindings are suggested too.
+    pub(super) unsafe fn new(api: &Api, frame: bool) -> Result<Input, String> {
         let info = xr::ActionSetCreateInfo {
             ty: xr::StructureType::ACTION_SET_CREATE_INFO,
             next: std::ptr::null(),
@@ -92,14 +127,14 @@ impl Input {
             (api.create_action_set)(api.instance, &info, &mut set),
         )?;
         // From here a failure destroys the set (and its actions with it).
-        let made = Self::fill(api, set);
+        let made = Self::fill(api, set, frame);
         if made.is_err() {
             (api.destroy_action_set)(set);
         }
         made
     }
 
-    unsafe fn fill(api: &Api, set: xr::ActionSet) -> Result<Input, String> {
+    unsafe fn fill(api: &Api, set: xr::ActionSet, frame: bool) -> Result<Input, String> {
         let hands = [
             path(api, c"/user/hand/left")?,
             path(api, c"/user/hand/right")?,
@@ -182,6 +217,26 @@ impl Input {
                 x: action("touch_x", "Toca X", xr::ActionType::BOOLEAN_INPUT, false)?,
                 y: action("touch_y", "Toca Y", xr::ActionType::BOOLEAN_INPUT, false)?,
             }),
+            frame: None,
+        };
+        // Made before any binding is suggested; without `frame` no action more than before.
+        let frame_actions = if frame {
+            let button = |name: &str, label: &str, both: bool| {
+                action(name, label, xr::ActionType::BOOLEAN_INPUT, both)
+            };
+            Some(Frame {
+                bumper: button("bumper", "Boton superior", true)?,
+                dpad: [
+                    button("dpad_up", "Cruceta arriba", false)?,
+                    button("dpad_down", "Cruceta abajo", false)?,
+                    button("dpad_left", "Cruceta izquierda", false)?,
+                    button("dpad_right", "Cruceta derecha", false)?,
+                ],
+                view: button("view", "Vista", false)?,
+                touch_dpad: button("touch_dpad", "Toca la cruceta", false)?,
+            })
+        } else {
+            None
         };
         let mut input = input;
         let mut bindings = Vec::new();
@@ -258,7 +313,107 @@ impl Input {
         } else if input.touches.is_some() {
             log!("headset: the controllers' touches are bound (fingers and menu)");
         }
+        // The Steam Frame controllers' own profile, beside the Touch one. Whatever goes wrong
+        // here leaves the Touch bindings, which SteamVR remaps to them, as they were.
+        if let Some(f) = frame_actions {
+            match Self::suggest_frame(api, &input, &f) {
+                Ok(touches) => {
+                    input.frame = Some(f);
+                    log!(
+                        "headset: the Steam Frame controllers' own bindings are suggested (direction pad, bumpers = LB / RB, View = Back{})",
+                        if touches { ", touches" } else { "; without touches" }
+                    );
+                }
+                Err(e) => log!(
+                    "headset: the runtime refused the Steam Frame controllers' bindings ({e}): the Touch bindings alone are used"
+                ),
+            }
+        }
         Ok(input)
+    }
+
+    /// Suggests the bindings of [`FRAME_PROFILE`]. `Ok(true)`: with the touches; `Ok(false)`:
+    /// the runtime took them only without.
+    unsafe fn suggest_frame(api: &Api, input: &Input, f: &Frame) -> Result<bool, String> {
+        let mut bindings = Vec::new();
+        for (action, binding) in [
+            (input.stick, c"/user/hand/left/input/thumbstick"),
+            (input.stick, c"/user/hand/right/input/thumbstick"),
+            (input.trigger, c"/user/hand/left/input/trigger/value"),
+            (input.trigger, c"/user/hand/right/input/trigger/value"),
+            (input.grip, c"/user/hand/left/input/squeeze/value"),
+            (input.grip, c"/user/hand/right/input/squeeze/value"),
+            (input.stick_click, c"/user/hand/left/input/thumbstick/click"),
+            (
+                input.stick_click,
+                c"/user/hand/right/input/thumbstick/click",
+            ),
+            // All four are on the right hand here.
+            (input.a, c"/user/hand/right/input/a/click"),
+            (input.b, c"/user/hand/right/input/b/click"),
+            (input.x, c"/user/hand/right/input/x/click"),
+            (input.y, c"/user/hand/right/input/y/click"),
+            (input.menu, c"/user/hand/right/input/menu/click"),
+            (input.haptic, c"/user/hand/left/output/haptic"),
+            (input.haptic, c"/user/hand/right/output/haptic"),
+            (input.pose, c"/user/hand/left/input/grip/pose"),
+            (input.pose, c"/user/hand/right/input/grip/pose"),
+            (f.bumper, c"/user/hand/left/input/bumper/click"),
+            (f.bumper, c"/user/hand/right/input/bumper/click"),
+            (f.dpad[0], c"/user/hand/left/input/dpad_up/click"),
+            (f.dpad[1], c"/user/hand/left/input/dpad_down/click"),
+            (f.dpad[2], c"/user/hand/left/input/dpad_left/click"),
+            (f.dpad[3], c"/user/hand/left/input/dpad_right/click"),
+            (f.view, c"/user/hand/left/input/view/click"),
+        ] {
+            bindings.push(xr::ActionSuggestedBinding {
+                action,
+                binding: path(api, binding)?,
+            });
+        }
+        let plain = bindings.len();
+        if let Some(t) = input.touches {
+            for (action, binding) in [
+                (t.trigger, c"/user/hand/left/input/trigger/touch"),
+                (t.trigger, c"/user/hand/right/input/trigger/touch"),
+                (t.stick, c"/user/hand/left/input/thumbstick/touch"),
+                (t.stick, c"/user/hand/right/input/thumbstick/touch"),
+                (t.a, c"/user/hand/right/input/a/touch"),
+                (t.b, c"/user/hand/right/input/b/touch"),
+                (t.x, c"/user/hand/right/input/x/touch"),
+                (t.y, c"/user/hand/right/input/y/touch"),
+                (f.touch_dpad, c"/user/hand/left/input/dpad_up/touch"),
+                (f.touch_dpad, c"/user/hand/left/input/dpad_down/touch"),
+                (f.touch_dpad, c"/user/hand/left/input/dpad_left/touch"),
+                (f.touch_dpad, c"/user/hand/left/input/dpad_right/touch"),
+            ] {
+                bindings.push(xr::ActionSuggestedBinding {
+                    action,
+                    binding: path(api, binding)?,
+                });
+            }
+        }
+        let profile = path(api, FRAME_PROFILE)?;
+        let suggest = |list: &[xr::ActionSuggestedBinding]| {
+            let suggested = xr::InteractionProfileSuggestedBinding {
+                ty: xr::StructureType::INTERACTION_PROFILE_SUGGESTED_BINDING,
+                next: std::ptr::null(),
+                interaction_profile: profile,
+                count_suggested_bindings: list.len() as u32,
+                suggested_bindings: list.as_ptr(),
+            };
+            check(
+                "xrSuggestInteractionProfileBindings(valve/frame_controller_valve)",
+                (api.suggest_interaction_profile_bindings)(api.instance, &suggested),
+            )
+        };
+        if bindings.len() == plain {
+            return suggest(&bindings).map(|_| false);
+        }
+        match suggest(&bindings) {
+            Ok(_) => Ok(true),
+            Err(_) => suggest(&bindings[..plain]).map(|_| false),
+        }
     }
 
     pub(super) unsafe fn destroy(&self, api: &Api) {
@@ -463,16 +618,70 @@ impl Input {
                 | bit(menu, BTN_MENU),
             bit(a, BTN_FACE1) | bit(b, BTN_FACE2) | bit(right_click, BTN_STICK),
         ];
+        // X and Y touched: the left hand's on Touch.
+        let mut touch_xy = [false; 2];
         if let Some(t) = self.touches {
             for (i, hand) in [left, right].into_iter().enumerate() {
                 buttons[i] |= bit(boolean(t.trigger, hand)?, TOUCH_TRIGGER)
                     | bit(boolean(t.stick, hand)?, TOUCH_STICK)
                     | bit(boolean(t.rest, hand)?, TOUCH_REST);
             }
-            buttons[0] |=
-                bit(boolean(t.x, none)?, TOUCH_FACE1) | bit(boolean(t.y, none)?, TOUCH_FACE2);
+            touch_xy = [boolean(t.x, none)?, boolean(t.y, none)?];
+            buttons[0] |= bit(touch_xy[0], TOUCH_FACE1) | bit(touch_xy[1], TOUCH_FACE2);
             buttons[1] |=
                 bit(boolean(t.a, none)?, TOUCH_FACE1) | bit(boolean(t.b, none)?, TOUCH_FACE2);
+        }
+        // The Steam Frame controllers' own buttons. Their actions are bound in that profile
+        // only: one of them active means it is the layout in the hands now.
+        let (mut dpad, mut view, mut bumpers) = (0u16, false, [false; 2]);
+        if let Some(f) = self.frame {
+            let mut in_use = false;
+            let mut button = |action: xr::Action, hand: xr::Path| -> Result<bool, String> {
+                let mut s = xr::ActionStateBoolean {
+                    ty: xr::StructureType::ACTION_STATE_BOOLEAN,
+                    next: std::ptr::null_mut(),
+                    current_state: xr::FALSE,
+                    changed_since_last_sync: xr::FALSE,
+                    last_change_time: xr::Time::from_nanos(0),
+                    is_active: xr::FALSE,
+                };
+                check(
+                    "xrGetActionStateBoolean",
+                    (api.get_action_state_boolean)(session, &get(action, hand), &mut s),
+                )?;
+                in_use |= bool::from(s.is_active);
+                Ok(bool::from(s.is_active) && bool::from(s.current_state))
+            };
+            bumpers = [button(f.bumper, left)?, button(f.bumper, right)?];
+            for (action, pad_bit) in f.dpad.into_iter().zip([
+                crate::padmap::DPAD_UP,
+                crate::padmap::DPAD_DOWN,
+                crate::padmap::DPAD_LEFT,
+                crate::padmap::DPAD_RIGHT,
+            ]) {
+                if button(action, none)? {
+                    dpad |= pad_bit;
+                }
+            }
+            view = button(f.view, none)?;
+            let on_dpad = self.touches.is_some() && button(f.touch_dpad, none)?;
+            if in_use {
+                any = true;
+                // The mod reads the pressed bits by what they mean (X and Y in the left hand's
+                // word, A and B in the right one's), so those stay where they are, though all
+                // four buttons are under the right thumb here. What only poses the thumbs goes
+                // by the hand it is in: Menu is the right hand's and View the left one's, and so
+                // are the touches (the left thumb rests on the direction pad).
+                buttons[0] = (buttons[0] & !(BTN_MENU | TOUCH_FACE1 | TOUCH_FACE2))
+                    | bit(view, BTN_MENU)
+                    | bit(on_dpad || dpad != 0, TOUCH_FACE1);
+                buttons[1] |= bit(menu, BTN_MENU)
+                    | bit(touch_xy[0], TOUCH_FACE1)
+                    | bit(touch_xy[1], TOUCH_FACE2);
+                if !FRAME_SEEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log!("headset: the Steam Frame controllers' own layout is in use: direction pad, bumpers = LB / RB, View = Back, Menu = Start");
+                }
+            }
         }
         let mut float = |action: xr::Action, hand: xr::Path| -> Result<f32, String> {
             let mut s = xr::ActionStateFloat {
@@ -535,6 +744,9 @@ impl Input {
             left_free: false,
             at_belt: false,
             buttons,
+            dpad,
+            view,
+            bumpers,
         }))
     }
 

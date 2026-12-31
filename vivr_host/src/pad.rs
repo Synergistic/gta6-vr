@@ -308,6 +308,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
         ry: 0,
         focus: false,
         chord: 0,
+        bumpers: 0,
     },
     last: None,
     packet: 0,
@@ -394,6 +395,7 @@ fn to_pad(g: &Gamepad) -> Pad {
         ry: g.ry,
         focus: false,
         chord: 0,
+        bumpers: 0,
     }
 }
 
@@ -552,7 +554,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             // With the parachute open too the right grip shoots; the triggers are its two brakes.
             let chute = on_foot && !menu_now && !paused && s.told(crate::shm::GAME_CHUTE);
             // In the weapon wheel it is RB, which changes to the items.
-            let wheel = quest.chord & crate::padmap::LEFT_SHOULDER != 0;
+            let wheel = (quest.chord | quest.bumpers) & crate::padmap::LEFT_SHOULDER != 0;
             if flying || chute || wheel {
                 keep &= !crate::padmap::RIGHT_SHOULDER;
             }
@@ -662,6 +664,11 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                     }
                 );
             }
+        }
+        // A real bumper (Steam Frame, `frame_controller`) is the game's LB or RB wherever the hand
+        // is and whatever the grips are kept for: added after all that was decided about them.
+        if s.active {
+            merged.buttons |= quest.bumpers;
         }
         // The mod's settings menu is open: the controllers move in the menu, not the player.
         let menu = menu_now;

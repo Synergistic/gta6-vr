@@ -321,8 +321,26 @@ impl Runtime {
             ));
         }
 
-        let names = [xr::KHR_D3D12_ENABLE_EXTENSION_NAME.as_ptr() as *const c_char];
-        let create_info = xr::InstanceCreateInfo {
+        // The Steam Frame controllers' own profile is behind an extension of SteamVR's. Asked for
+        // only with `frame_controller` and when the runtime lists it; never needed.
+        let frame_wanted = config::get().frame_controller && config::get().controllers;
+        let frame_listed = extensions
+            .iter()
+            .take(count as usize)
+            .any(|e| c_name(&e.extension_name).as_bytes() == input::FRAME_EXTENSION.to_bytes());
+        if frame_wanted && !frame_listed {
+            log!(
+                "headset: frame_controller is on but the runtime has no {}: the Touch bindings alone are used",
+                input::FRAME_EXTENSION.to_string_lossy()
+            );
+        }
+        let mut frame = frame_wanted && frame_listed;
+        let all_names = [
+            xr::KHR_D3D12_ENABLE_EXTENSION_NAME.as_ptr() as *const c_char,
+            input::FRAME_EXTENSION.as_ptr(),
+        ];
+        let names = &all_names[..if frame { 2 } else { 1 }];
+        let mut create_info = xr::InstanceCreateInfo {
             ty: xr::StructureType::INSTANCE_CREATE_INFO,
             next: std::ptr::null(),
             create_flags: xr::InstanceCreateFlags::EMPTY,
@@ -339,7 +357,25 @@ impl Runtime {
             enabled_extension_names: names.as_ptr(),
         };
         let mut instance = xr::Instance::NULL;
-        check("xrCreateInstance", create(&create_info, &mut instance))?;
+        let mut made = create(&create_info, &mut instance);
+        if frame && made.into_raw() < 0 {
+            // A listed extension that cannot be enabled must not cost the headset.
+            log!(
+                "headset: xrCreateInstance with {}: {made:?}; trying again without it",
+                input::FRAME_EXTENSION.to_string_lossy()
+            );
+            frame = false;
+            create_info.enabled_extension_count = 1;
+            instance = xr::Instance::NULL;
+            made = create(&create_info, &mut instance);
+        }
+        check("xrCreateInstance", made)?;
+        if frame {
+            log!(
+                "headset: {} enabled (frame_controller)",
+                input::FRAME_EXTENSION.to_string_lossy()
+            );
+        }
         let api = match Api::load(gipa, instance) {
             Ok(api) => api,
             Err(e) => {
@@ -371,7 +407,7 @@ impl Runtime {
             "?".into()
         };
         let input = if config::get().controllers && pad::hooked() {
-            match input::Input::new(&api) {
+            match input::Input::new(&api, frame) {
                 Ok(i) => Some(i),
                 Err(e) => {
                     log!("headset: the Quest controllers cannot be read: {e}");
@@ -1682,7 +1718,7 @@ impl<'a> Session<'a> {
                 stick,
                 left_stick,
                 touch.is_some(),
-                touch.is_some() && self.mapper.grips_taken()[0],
+                touch.is_some() && self.mapper.wheel_held(),
                 held.is_some_and(|s| s.hands[0]),
                 touch.is_some() && self.mapper.map_held(),
                 self.started.elapsed().as_micros() as u64,

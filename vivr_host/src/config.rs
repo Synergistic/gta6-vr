@@ -135,6 +135,10 @@ pub(crate) struct Config {
     pub wheel_two_hands: bool,
     /// (0.5.48) On foot the left grip held on, with nothing to take, opens the weapon wheel.
     pub grip_wheel: bool,
+    /// With a runtime that has `XR_VALVE_frame_controller_interaction` (SteamVR), the Steam
+    /// Frame controllers' own bindings are suggested beside the Touch ones: a real direction
+    /// pad, the bumpers as LB / RB, View as Back (xr_input.rs, padmap.rs). Read at the start.
+    pub frame_controller: bool,
     /// Where the controllers' left stick walks to on foot (`move_dir` / `direccion_paso`).
     pub move_dir: MoveDir,
     /// A picture for each eye, made from the game's picture and its depth (needs DLSS as the
@@ -280,6 +284,7 @@ impl Config {
         wheel_hand: true,
         wheel_two_hands: true,
         grip_wheel: true,
+        frame_controller: false,
         move_dir: MoveDir::Hand,
         stereo: false,
         stereo_strength: 1.0,
@@ -540,6 +545,9 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 parse_bool(v).map(|x| c.wheel_two_hands = x).is_some()
             }
             "grip_wheel" | "rueda_agarre" => parse_bool(v).map(|x| c.grip_wheel = x).is_some(),
+            "frame_controller" | "mando_frame" => {
+                parse_bool(v).map(|x| c.frame_controller = x).is_some()
+            }
             "stick_drive" | "conducir_palanca" => {
                 parse_bool(v).map(|x| c.stick_drive = x).is_some()
             }
@@ -759,6 +767,7 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
     crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
     crate::log!("settings (0.5.113): hdr_off={}", c.hdr_off);
+    crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
 }
 

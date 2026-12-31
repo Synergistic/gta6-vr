@@ -133,7 +133,9 @@ The other Ctrl/Shift+numpad keys are developer tests (see the table at the top o
 
 Controllers (with `controllers = true` in `vivr_host.toml`): sticks, triggers (LT/RT), grips
 (LB/RB), A B X Y, menu = Start; press the right stick in and tilt it = d-pad. The full map is in
-the example `vivr_host.toml`.
+the example `vivr_host.toml`. Steam Frame controllers (through SteamVR) work with that same layout;
+`frame_controller = true` adds their own d-pad, bumpers and View button (experimental, see the
+[play guide](docs/GUIDE.md#steam-frame-controllers-experimental)).
 
 The optional HUD mod (`vivr_hud.dll` + `vivr_hud.toml`): Ctrl+Alt+Num1 on/off, Num2/Num3
 smaller/bigger, Num8/Num5 up/down, Num4 reticle.

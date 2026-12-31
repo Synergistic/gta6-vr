@@ -258,6 +258,9 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["phone_stick", "palanca_movil"], G, SI, ON,
                     ("Móvil con la palanca", "Phone on the stick"),
                     ("Con el móvil en la mano, la palanca derecha mueve el menú y B vuelve atrás.", "With the phone out, the right stick moves in its menu and B goes back.")),
+                op(&["frame_controller", "mando_frame"], G, SI, OFF,
+                    ("Mandos de Steam Frame (experimental)", "Steam Frame controllers (experimental)"),
+                    ("Con SteamVR: cruceta, botones superiores (LB y RB) y Vista propios. Sin probar en unas gafas.", "With SteamVR: their own direction pad, bumpers (LB and RB) and View. Not tried on a headset.")).si_falta(OFF),
             ]},
             Grupo { nombre: ("Vibración", "Vibration"), opciones: &[
                 op(&["vibration"], G, Tipo::Numero(0.0, 1.0, 0.1, 0, "%"), 1.0,

@@ -24,6 +24,17 @@
 //! driving), a grip pressed then is LB or RB whatever pad.rs keeps for the mod ([`Pad::chord`]),
 //! and only a short press with nothing else is passed on as R3, when it is let go. While that LB
 //! (the weapon wheel) is held the right stick is the stick again: it picks in the wheel.
+//!
+//! The Steam Frame controllers (`frame_controller` in the settings, xr_input.rs) have the buttons
+//! the Touch pair lacks, and those go straight to the pad. All of the above stays as it is:
+//!
+//! | Xbox pad            | Steam Frame                                              |
+//! |---------------------|----------------------------------------------------------|
+//! | direction pad       | the left hand's direction pad                            |
+//! | LB / RB             | the bumpers (always the game's; the grips are as above)  |
+//! | Back (View)         | the left hand's View button                              |
+//! | Start (Menu)        | the right hand's Menu button                             |
+//! | A B X Y             | all four on the right hand                               |
 
 pub const DPAD_UP: u16 = 0x0001;
 pub const DPAD_DOWN: u16 = 0x0002;
@@ -74,6 +85,12 @@ pub struct Touch {
     pub at_belt: bool,
     /// Per hand (left, right) the VRH1 buttons' bits (see shm.rs `BTN_*`): pressed and touched.
     pub buttons: [u32; 2],
+    /// A real direction pad (Steam Frame, left hand), as the pad's `DPAD_*` bits. 0 on Touch.
+    pub dpad: u16,
+    /// A real View button (Steam Frame, left hand): the pad's Back. Never on Touch.
+    pub view: bool,
+    /// Per hand (left, right) a real bumper (Steam Frame): the pad's LB / RB. Never on Touch.
+    pub bumpers: [bool; 2],
 }
 
 /// An Xbox pad as XInput gives it.
@@ -91,6 +108,10 @@ pub struct Pad {
     pub focus: bool,
     /// LB / RB pressed as a grip with the right stick held: the game's, never the mod's.
     pub chord: u16,
+    /// LB / RB pressed on a controller's own bumper (Steam Frame). Kept apart from `buttons`,
+    /// where LB / RB are the grips (hands that close, for the mod and pad.rs): these are only
+    /// ever the game's, and pad.rs adds them last.
+    pub bumpers: u16,
 }
 
 /// In a vehicle (pad.rs, `stick_drive`): the pad the game gets from `merged` (both pads, after
@@ -204,6 +225,7 @@ impl Pad {
             ry,
             focus: self.focus || other.focus,
             chord: self.chord | other.chord,
+            bumpers: self.bumpers | other.bumpers,
         }
     }
 }
@@ -300,6 +322,10 @@ pub struct Mapper {
     pulse_until: u64,
     /// (0.5.99) The game's markers or its wheel were asked for: its picture may be blurred until then.
     blur_until: u64,
+    /// The real direction pad (Steam Frame) as it was last given.
+    real_dpad: u16,
+    /// The left bumper (Steam Frame) is held: LB, the weapon wheel, as `taken[0]` is for the grip.
+    bumper_wheel: bool,
 }
 
 impl Mapper {
@@ -318,7 +344,8 @@ impl Mapper {
         set(t.left_click, LEFT_THUMB);
 
         let was = [self.lb, self.rb];
-        let had_wheel = self.taken[0];
+        let had_wheel = self.taken[0] || self.bumper_wheel;
+        self.bumper_wheel = t.bumpers[0];
         self.lb = unit(t.left_grip) >= if self.lb { GRIP_OFF } else { GRIP_ON };
         self.rb = unit(t.right_grip) >= if self.rb { GRIP_OFF } else { GRIP_ON };
         for (k, down) in [self.lb, self.rb].into_iter().enumerate() {
@@ -343,7 +370,7 @@ impl Mapper {
         let (lx, ly) = stick(t.left_stick, dead_zone);
         let (mut rx, mut ry) = stick(t.right_stick, dead_zone);
         let (tilt_x, tilt_y) = stick(t.right_stick, 0.0);
-        let wheel = self.taken[0];
+        let wheel = self.taken[0] || self.bumper_wheel;
 
         if t.right_click {
             self.shift_since.get_or_insert(now_ms);
@@ -367,6 +394,13 @@ impl Mapper {
             self.dpad = 0;
             set(t.menu, START);
         }
+        // A real direction pad and View button (Steam Frame): the pad's own, with or without the
+        // shift.
+        self.real_dpad = t.dpad & (DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT);
+        buttons |= self.real_dpad;
+        if t.view {
+            buttons |= BACK;
+        }
         let middle =
             i32::from(tilt_x).abs().max(i32::from(tilt_y).abs()) as f32 <= DPAD_OFF * 32767.0;
         // The stick that picked in the wheel turns nothing until it is back in the middle.
@@ -380,12 +414,12 @@ impl Mapper {
             buttons |= RIGHT_THUMB;
         }
         let pulled = unit(t.right_trigger) >= if self.rt_was { GRIP_OFF } else { GRIP_ON };
-        self.pick = pulled && (self.pick || !self.rt_was && self.dpad == DPAD_DOWN);
+        self.pick = pulled && (self.pick || !self.rt_was && self.map_held());
         self.rt_was = pulled;
-        if self.pick && self.dpad == DPAD_DOWN {
+        if self.pick && self.map_held() {
             buttons |= RIGHT_THUMB;
         }
-        if self.map_held() || self.taken[0] {
+        if self.map_held() || wheel {
             self.blur_until = now_ms + BLUR_FADE_MS;
         }
 
@@ -404,7 +438,15 @@ impl Mapper {
             focus: t.b && !t.right_click,
             chord: if self.taken[0] { LEFT_SHOULDER } else { 0 }
                 | if self.taken[1] { RIGHT_SHOULDER } else { 0 },
+            bumpers: if t.bumpers[0] { LEFT_SHOULDER } else { 0 }
+                | if t.bumpers[1] { RIGHT_SHOULDER } else { 0 },
         }
+    }
+
+    /// LB is held for the game as the weapon wheel's button: the left grip taken for it, or the
+    /// left bumper (Steam Frame).
+    pub fn wheel_held(&self) -> bool {
+        self.taken[0] || self.bumper_wheel
     }
 
     /// Per hand (left, right): its grip is LB or RB for the game now, not a hand that closes.
@@ -419,7 +461,7 @@ impl Mapper {
 
     /// (0.5.82) Down is held on the direction pad: the radar, or held on, the markers in the world.
     pub fn map_held(&self) -> bool {
-        self.dpad == DPAD_DOWN
+        self.dpad == DPAD_DOWN || self.real_dpad == DPAD_DOWN
     }
 
     /// (0.5.99) The markers are in the world (or, 0.5.101, the weapon wheel is open), or were a moment
@@ -954,6 +996,126 @@ mod tests {
     }
 
     #[test]
+    fn the_frames_own_buttons_go_straight_to_the_pad() {
+        let mut m = Mapper::default();
+        // The direction pad, View and Menu, with no shift.
+        let t = Touch {
+            dpad: DPAD_UP | DPAD_LEFT,
+            view: true,
+            menu: true,
+            right_stick: [1.0, 0.0],
+            ..Touch::default()
+        };
+        let p = m.map(&t, 0, DEAD);
+        assert_eq!(p.buttons, DPAD_UP | DPAD_LEFT | BACK | START);
+        // The right stick is still the view's: nothing was shifted.
+        assert_eq!((p.rx, p.ry), (32767, 0));
+        assert!(!m.stick_taken() && !m.map_held());
+        // Bits that are no direction are not passed on.
+        let t = Touch {
+            dpad: DPAD_RIGHT | A | START,
+            ..Touch::default()
+        };
+        assert_eq!(m.map(&t, 10, DEAD).buttons, DPAD_RIGHT);
+        // The shift's own direction pad still works, and both add up.
+        let t = Touch {
+            right_click: true,
+            right_stick: [0.0, 1.0],
+            dpad: DPAD_LEFT,
+            ..Touch::default()
+        };
+        assert_eq!(m.map(&t, 20, DEAD).buttons, DPAD_UP | DPAD_LEFT);
+        // Without them the pad is as before.
+        assert_eq!(m.map(&Touch::default(), 30, DEAD), Pad::default());
+    }
+
+    #[test]
+    fn the_frames_bumpers_are_the_games_and_no_grips() {
+        let mut m = Mapper::default();
+        let t = Touch {
+            bumpers: [true, false],
+            ..Touch::default()
+        };
+        let p = m.map(&t, 0, DEAD);
+        // Not in `buttons`, where LB / RB are the grips for pad.rs and the mod.
+        assert_eq!((p.buttons, p.chord, p.bumpers), (0, 0, LEFT_SHOULDER));
+        assert_eq!(m.grips_taken(), [false; 2]);
+        // LB held is the weapon wheel: said to the mod, and the picture may blur.
+        assert!(m.wheel_held() && m.scene_blurs(1));
+        let t = Touch {
+            bumpers: [false, true],
+            ..Touch::default()
+        };
+        let p = m.map(&t, 10, DEAD);
+        assert_eq!((p.buttons, p.bumpers), (0, RIGHT_SHOULDER));
+        assert!(!m.wheel_held());
+        // A grip beside a bumper stays a grip.
+        let t = Touch {
+            left_grip: 1.0,
+            bumpers: [false, true],
+            ..Touch::default()
+        };
+        let p = m.map(&t, 20, DEAD);
+        assert_eq!((p.buttons, p.bumpers), (LEFT_SHOULDER, RIGHT_SHOULDER));
+        assert_eq!(m.grips_taken(), [false; 2]);
+        // Both pads at once keep them.
+        assert_eq!(p.merged(Pad::default()).bumpers, RIGHT_SHOULDER);
+    }
+
+    #[test]
+    fn in_the_wheel_opened_by_the_bumper_the_right_stick_picks() {
+        let mut m = Mapper::default();
+        // The left bumper held with the right stick pressed: the stick picks in the wheel, and
+        // is no direction pad.
+        let t = Touch {
+            bumpers: [true, false],
+            right_click: true,
+            right_stick: [0.0, 1.0],
+            ..Touch::default()
+        };
+        let p = m.map(&t, 0, DEAD);
+        assert_eq!(
+            p.buttons & (DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT),
+            0
+        );
+        assert_eq!((p.rx, p.ry), (0, 32767));
+        // Let go with the stick still pushed: it turns nothing until it is back in the middle.
+        let t = Touch {
+            right_stick: [0.0, 1.0],
+            ..Touch::default()
+        };
+        assert_eq!(m.map(&t, 10, DEAD).ry, 0);
+        assert!(m.stick_taken());
+        m.map(&Touch::default(), 20, DEAD);
+        assert_eq!(m.map(&t, 30, DEAD).ry, 32767);
+    }
+
+    #[test]
+    fn down_on_the_frames_direction_pad_shows_the_markers() {
+        let mut m = Mapper::default();
+        let down = Touch {
+            dpad: DPAD_DOWN,
+            ..Touch::default()
+        };
+        assert_eq!(m.map(&down, 0, DEAD).buttons, DPAD_DOWN);
+        assert!(m.map_held() && m.scene_blurs(1));
+        // The right trigger pulled then sets the destination (R3), and is no trigger.
+        let pick = Touch {
+            right_trigger: 1.0,
+            ..down
+        };
+        let p = m.map(&pick, 10, DEAD);
+        assert_eq!((p.buttons, p.rt), (DPAD_DOWN | RIGHT_THUMB, 0));
+        // Down with another direction is not "down held".
+        let t = Touch {
+            dpad: DPAD_DOWN | DPAD_LEFT,
+            ..Touch::default()
+        };
+        m.map(&t, 20, DEAD);
+        assert!(!m.map_held());
+    }
+
+    #[test]
     fn merged_takes_the_most_of_both() {
         let a = Pad {
             buttons: A,
@@ -965,6 +1127,7 @@ mod tests {
             ry: -30000,
             focus: false,
             chord: 0,
+            bumpers: LEFT_SHOULDER,
         };
         let b = Pad {
             buttons: START,
@@ -976,9 +1139,11 @@ mod tests {
             ry: 10,
             focus: true,
             chord: 0,
+            bumpers: RIGHT_SHOULDER,
         };
         let m = a.merged(b);
         assert_eq!(m.buttons, A | START);
+        assert_eq!(m.bumpers, LEFT_SHOULDER | RIGHT_SHOULDER);
         assert!(m.focus);
         assert_eq!((m.lt, m.rt), (50, 200));
         assert_eq!((m.lx, m.ly), (0, -20000));

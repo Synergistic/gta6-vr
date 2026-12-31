@@ -38,6 +38,7 @@ pub(crate) const HANDS_BUTTONS: u32 = 1 << 17;
 pub(crate) const HANDS_LEFT_STICK: u32 = 1 << 18;
 /// VRH1 flag (0.5.40): the left grip is the game's LB, pressed with the right stick held: the mod
 /// gives the screen up while it is held (the weapon wheel).
+/// Also while a Steam Frame controller's left bumper is held (the same LB; the layout is unchanged).
 pub(crate) const HANDS_WHEEL: u32 = 1 << 19;
 /// VRH1 flag (0.5.77, vivr 0.9.193): the left hand holds the steering wheel (wheel.rs), and its
 /// grip is not told: the mod puts away the gun it had.

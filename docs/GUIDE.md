@@ -116,6 +116,29 @@ the grip takes a magazine, and at the left of your chest it takes out food if th
 opens over the 3D view, on the game's panel; if you would rather have it on a flat screen, turn off
 menu > Controllers > "Weapon wheel in 3D".
 
+### Steam Frame controllers (experimental)
+
+*Builds only so far: not yet tried on a headset.*
+
+The Steam Frame connects through SteamVR (Steam Link on the headset), with SteamVR as the active
+OpenXR runtime. Without any setting, SteamVR hands the Frame controllers to the mod as if they were
+Quest Touch ones, and the table above applies, with the Frame's extra buttons standing in for Touch
+buttons.
+
+With `frame_controller = true` in `vivr_host.toml` the mod also asks SteamVR for the Frame
+controllers' own layout. Everything in the table above stays, and on top of it:
+
+| Frame controller | In the game |
+|------------------|-------------|
+| Direction pad (left hand) | D-pad, with no need to press the right stick in (up: phone; down: radar, held: markers) |
+| Bumpers | LB / RB, always the game's: left held = weapon wheel, right = take cover |
+| View button (left hand) | View / Back (map) |
+| Menu button (right hand) | Start (pause menu) |
+| A, B, X, Y (all on the right hand) | The pad's A, B, X, Y |
+
+The grips stay your hands' (holsters, picking up, the steering wheel). `vivr_host.log` says
+`headset: the Steam Frame controllers' own layout is in use` once it is.
+
 ### Weapons
 
 <img src="guide/holsters.svg" alt="Where the weapons are: long guns over the shoulders, pistols at the hips, melee weapons and throwables at the chest" width="900">

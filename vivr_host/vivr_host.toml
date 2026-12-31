@@ -195,6 +195,22 @@ right_grip = false
 # (holsters).
 left_grip = false
 
+# Steam Frame controllers (through SteamVR), with their own buttons. Experimental: not tried on a
+# headset yet. false = as before: SteamVR gives the Frame controllers to the mod as if they were
+# Quest Touch ones, and the layout above applies. true = when the runtime has
+# XR_VALVE_frame_controller_interaction, the mod also asks for the Frame controllers' own layout.
+# Everything above stays, and on top of it:
+#
+#   Direction pad (left hand)         = d-pad (no need to press the right stick in)
+#   Bumpers                           = LB / RB, always the game's (weapon wheel, take cover)
+#   View button (left hand)           = View (Back; the map)
+#   Menu button (right hand)          = Start
+#   A B X Y (all on the right hand)   = A B X Y
+#
+# The grips stay the hands' (holsters, picking up, the wheel). Quest controllers and other
+# runtimes are not affected by it. Read when the game starts.
+frame_controller = false
+
 # Where the left stick walks on foot: "hand" (where the left hand points) or "head" (where you
 # look).
 move_dir = "head"

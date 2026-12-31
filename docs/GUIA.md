@@ -59,6 +59,28 @@ En las escenas estás dentro, en 3D: las ves desde donde se graban, miras alrede
 - **Rueda de armas:** mantén cerrado el agarre izquierdo y señala lo que quieras con el stick derecho. En el cinturón el agarre coge un cargador, y en el lado izquierdo del pecho saca comida si subes la mano hacia la boca nada más cerrarlo. El agarre derecho cambia entre armas y artículos. Al abrir la mano izquierda te lo quedas. La rueda se abre sobre la vista en 3D, en el panel del juego; si prefieres verla en pantalla plana, apaga **Weapon wheel in 3D** en menú VR > **Controllers**.
 - **Agarrar a alguien:** sin arma y con la persona delante. Suelta los dos botones para dejarla ir.
 
+## Mandos de Steam Frame (experimental)
+
+*De momento solo compila: aún no se ha probado en unas gafas.*
+
+Las Steam Frame se conectan por SteamVR (Steam Link en las gafas), con SteamVR como runtime de
+OpenXR activo. Sin tocar nada, SteamVR entrega sus mandos al mod como si fueran los Touch de Quest,
+y vale la tabla de arriba, con los botones de más de las Frame haciendo de botones Touch.
+
+Con `frame_controller = true` en `vivr_host.toml` el mod pide además a SteamVR la disposición propia
+de los mandos de las Frame. Todo lo de la tabla de arriba sigue igual, y además:
+
+| Mando de las Frame | En el juego |
+|--------------------|-------------|
+| Cruceta (mano izquierda) | Cruceta, sin pulsar la palanca derecha (arriba: móvil; abajo: radar, mantenida: marcadores) |
+| Botones superiores | LB / RB, siempre del juego: el izquierdo mantenido = rueda de armas, el derecho = cubrirse |
+| Botón Vista (mano izquierda) | Vista / Atrás (mapa) |
+| Botón Menú (mano derecha) | Start (menú de pausa) |
+| A, B, X, Y (todos en la mano derecha) | A, B, X, Y del mando |
+
+Los agarres siguen siendo de tus manos (fundas, coger cosas, el volante). `vivr_host.log` dice
+`headset: the Steam Frame controllers' own layout is in use` cuando está en uso.
+
 ## Armas
 
 <img src="guide/es/holsters.svg" alt="Dónde están las armas: largas en los hombros, pistolas en las caderas, el resto en el pecho" width="900">
