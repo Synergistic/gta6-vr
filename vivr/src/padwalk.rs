@@ -124,6 +124,7 @@ impl Travel {
 pub struct Walked {
     since: u64,
     gamepad: bool,
+    with_view: bool,
     calls: u32,
     armed: u32,
     step: u32,
@@ -137,6 +138,8 @@ pub struct Walked {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WalkedLine {
     pub gamepad: bool,
+    /// `body_with_view` was on.
+    pub with_view: bool,
     pub calls: u32,
     pub armed: u32,
     pub step: u32,
@@ -153,6 +156,7 @@ impl Walked {
     pub const NEW: Self = Self {
         since: 0,
         gamepad: false,
+        with_view: false,
         calls: 0,
         armed: 0,
         step: 0,
@@ -162,22 +166,25 @@ impl Walked {
         off_most: 0.0,
     };
 
-    /// One call on foot. `step`: the body steps to a side facing the view; `held`: it is held
+    /// One call on foot, in which mode (Gamepad, `body_with_view`). `step`: the body steps to a side facing the view; `held`: it is held
     /// to the view otherwise (standing, or armed); `off`: the body's heading from the view
     /// (radians) if the character moves.
     pub fn note(
         &mut self,
         now_us: u64,
-        gamepad: bool,
+        (gamepad, with_view): (bool, bool),
         armed: bool,
         step: bool,
         held: bool,
         off: Option<f32>,
     ) -> Option<WalkedLine> {
         let line = (self.calls > 0
-            && (gamepad != self.gamepad || now_us.saturating_sub(self.since) >= WALKED_US))
+            && (gamepad != self.gamepad
+                || with_view != self.with_view
+                || now_us.saturating_sub(self.since) >= WALKED_US))
             .then(|| WalkedLine {
                 gamepad: self.gamepad,
+                with_view: self.with_view,
                 calls: self.calls,
                 armed: self.armed,
                 step: self.step,
@@ -194,6 +201,7 @@ impl Walked {
             *self = Self {
                 since: now_us,
                 gamepad,
+                with_view,
                 ..Self::NEW
             };
         }
@@ -422,9 +430,18 @@ mod tests {
         // Motion, armed: the body held to the view. Then Gamepad, empty hands: the game's walk.
         for _ in 0..100 {
             now += STEP;
-            assert!(w.note(now, false, true, false, true, Some(0.5)).is_none());
+            assert!(w
+                .note(now, (false, false), true, false, true, Some(0.5))
+                .is_none());
         }
-        let line = w.note(now + STEP, true, false, false, false, Some(40.0 * DEG));
+        let line = w.note(
+            now + STEP,
+            (true, false),
+            false,
+            false,
+            false,
+            Some(40.0 * DEG),
+        );
         assert_eq!(
             line.map(|l| (l.gamepad, l.calls, l.armed, l.held, l.moving)),
             Some((false, 100, 100, 100, 0))
@@ -432,13 +449,23 @@ mod tests {
         now += STEP;
         for _ in 0..9 {
             now += STEP;
-            w.note(now, true, false, false, false, Some(-20.0 * DEG));
+            w.note(now, (true, false), false, false, false, Some(-20.0 * DEG));
         }
         let line = w
-            .note(now + WALKED_US, true, false, true, false, None)
+            .note(now + WALKED_US, (true, false), false, true, false, None)
             .unwrap();
         assert!(line.gamepad && line.calls == 10 && line.armed == 0 && line.moving == 10);
         assert!((line.off_mean - 22.0).abs() < 0.01 && (line.off_most - 40.0).abs() < 0.01);
+        // The setting switched in mid-walk: a line for what was before, at once.
+        let line = w.note(
+            now + WALKED_US + STEP,
+            (true, true),
+            false,
+            false,
+            true,
+            None,
+        );
+        assert!(line.is_some_and(|l| !l.with_view && l.calls == 1 && l.step == 1));
     }
 
     #[test]

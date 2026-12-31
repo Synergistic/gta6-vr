@@ -177,6 +177,7 @@ Some of them:
 | `square_turn_need` (on) | `vivr_host.toml` | The game draws wider only in head turns that need it, so slow looking around stays sharp. A little black may show at the edge if `square_margin` is near 1. `false`: wider in every turn. |
 | `stereo_quick` (on) | `vivr_host.toml` | The two eyes' pictures for about a fifth of the graphics card's work, with the same result. `false`: the older way, to compare. |
 | `control_mode` (`"motion"`) | `vivr.toml` | `"gamepad"`: the game's own buttons and no hand gestures. The mod copies it into `vivr_host.toml`. |
+| `body_with_view` (off) | `vivr.toml` | On foot with empty hands the body is held to where you look while you push the stick, as with a weapon in your hands. Not while sprinting. |
 | `pad_look` (off) | `vivr.toml` | Gamepad mode, on foot: look around while you run, and a fast turn of the body when you stand. Off, Gamepad mode walks and turns as Motion mode does. |
 | `camera`, `veh_camera` (`"first"`) | `vivr.toml` | `"third"`: from behind the character on foot, or from behind the vehicle. The `third_*` lines place the view. It goes through walls. |
 | `crash_cinematic` (on) | `vivr.toml` | The game's slow-motion shot after a hard crash, on the flat screen. `false`: you stay in first person. |
@@ -212,7 +213,7 @@ Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
   about 75. `queue_high` was on as well and did not do this by itself.
 - **Builds only, not yet seen in a headset:** steering with a grip on the wheel in the Steam Frame
   layout, `body_shown` as `"arms"` or `"torso"`, `ui_dash`, `stereo_car_far`; the game's own rumble
-  on the gamepad paired to the headset; Gamepad mode's fast turn and free look (`pad_look`);
+  on the gamepad paired to the headset; Gamepad mode's fast turn and free look (`pad_look`); `body_with_view`;
   `veh_calm_entry`; `veh_lean_hide`; the sharper view while turning (`square_turn_need`);
   `stereo_quick`, only measured on recorded pictures; and `stereo_thin`, `stereo_fill_wide` and
   `stereo_knee`, which are tests and off.

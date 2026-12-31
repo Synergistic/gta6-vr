@@ -122,6 +122,13 @@ lead_frames = 2.0
 # false, as it comes: Gamepad mode walks, runs and turns exactly as Motion mode does (the stick
 # always goes where you look).
 pad_look = false
+# On foot with empty hands, in either control mode: while you push the stick the body is held to
+# where you look, as it is with a weapon in your hands (needs sidestep and aim_body_head), so
+# ahead goes that way at once and the game does not turn the character round in an arc first.
+# Only the body turns, never the view. Not while the sprint is held (that gait may be slower),
+# nor swimming, on a ladder, under the parachute, using something, with the phone out or seen
+# from behind. Off until tried in a headset.
+body_with_view = false
 # Standing still, the body turns to where you look once you look more than turn_angle degrees
 # to a side, at turn_speed degrees per second. It doesn't turn while aiming.
 turn_body = true

@@ -112,6 +112,8 @@ A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el 
 
 *El giro rápido y la mirada libre de momento solo están compilados: aún no se han probado con unas gafas.*
 
+En los dos modos, **Body follows view** (menú VR > **Controllers**, apagada de fábrica; solo compilada, aún sin probar con unas gafas) mantiene el cuerpo hacia donde miras al andar sin arma, igual que con un arma en la mano, y así vas hacia allí desde el primer momento; al esprintar manda el juego.
+
 **Un mando emparejado con las gafas:** Steam Link no lo pasa al PC durante la VR. Un pequeño programa en las Steam Frame lo envía por la red de tu casa y trae de vuelta la vibración del juego. [Su página](../tools/headset_pad/README.md) (en inglés) cuenta cómo prepararlo. En el PC, en `vivr_host.toml`: `net_pad = true`, y en `net_pad_key` la clave que enseñan las gafas. Esa clave es secreta: quítala antes de dar el archivo a nadie. `net_pad_rumble` es la fuerza de la vibración (de 0 a 1). *Probado con un 8BitDo SN30 Pro+: funcionan todos los botones, sticks y gatillos, y también la prueba de vibración del programa. La vibración del propio juego está por confirmar.*
 
 ### Armas

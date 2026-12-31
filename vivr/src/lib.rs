@@ -1498,6 +1498,14 @@ fn stand_direction(
     (face, wrap_angle(face - heading).abs() > STAND_ARRIVED)
 }
 
+/// (`body_with_view`) Whether a body with empty hands is held to the view on this call, as an
+/// armed one is. `on`: the setting; `pushed`: the movement stick is pushed; `sprint`: the sprint
+/// is held; `games`: the body is the game's now (swimming, a ladder, the parachute, using
+/// something, the phone, a menu).
+fn body_with_view_now(on: bool, armed: bool, pushed: bool, sprint: bool, games: bool) -> bool {
+    on && !armed && pushed && !sprint && !games
+}
+
 /// Standing still, how far to a side the view is before the body turns to it, and how fast it
 /// turns (radians, radians a second): `turn_angle` and `turn_speed`; in Gamepad mode with
 /// `pad_look`, a small dead zone and quickly (padwalk.rs), so that the character faces where the
@@ -1791,6 +1799,9 @@ struct Config {
     /// the heading it had when the stick left rest (the head looks around freely, the right
     /// stick turns it), and standing still the body turns to the view quickly.
     pad_look: bool,
+    /// (`body_with_view`) On foot with empty hands, the body is held to the view while the
+    /// stick is pushed, as it is with a weapon in the hands (`aim_body_head`): in both modes.
+    body_with_view: bool,
     /// (`veh_calm_entry`, car.rs `Entry`) Getting in, the view goes to the seat in one calm
     /// movement and does not follow the animated head.
     veh_calm_entry: bool,
@@ -1967,6 +1978,7 @@ impl Config {
         crash_show: true,
         veh_lean_hide: false,
         pad_look: false,
+        body_with_view: false,
         veh_calm_entry: true,
         snap_turn: 0.0,
         veh_cockpit: true,
@@ -2160,6 +2172,7 @@ impl Config {
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             pad_look: bool_setting(m, "pad_look", false),
+            body_with_view: bool_setting(m, "body_with_view", false),
             veh_calm_entry: bool_setting(m, "veh_calm_entry", true),
             snap_turn: f32_setting(m, "snap_turn", 0.0, 0.0, 90.0),
             veh_cockpit: bool_setting(m, "veh_cockpit", true),
@@ -4342,8 +4355,34 @@ impl Frame {
         // giro2/giro3b: armed, the body is held to the head (eased) also with the stick moved or
         // the ped moving (giro3b: walking with the pistol drawn it stayed 50 deg off and the first
         // shot swung it 100 deg), unless it steps to a side or the player aims (above / below).
+        // (`body_with_view`) With empty hands too, while the stick is pushed: the push ahead
+        // goes where the head looks at once, and the game's own run does not turn the character
+        // round in an arc first. Only the body turns (eased from where it faces), never the
+        // view. Not sprinting (the gait of a body held to the view may be slower: the sprint is
+        // the game's own), nor where the body is the game's: swimming, on a ladder, under the
+        // parachute, using something, the phone out, a menu or the weapon wheel open. (Seen
+        // from behind and in a vehicle `steps` is none.)
+        let with_view = body_with_view_now(
+            cfg.body_with_view && cfg.aim_body_head,
+            armed,
+            stick.is_some_and(|(lr, ud)| libm::sqrtf(lr * lr + ud * ud) >= STICK_REST * 2.0),
+            cfg.body_with_view && {
+                let v = control_now(viper::controls::SPRINT);
+                v.is_nan() || v >= AIM_HELD
+            },
+            wheel
+                || vrmenu::is_open()
+                || phone::out(now_us)
+                || pedask::SWIMMING.yes(now_us)
+                || pedask::LADDER.yes(now_us)
+                || pedask::ROAMING.no(now_us)
+                || ride::chute(now_us),
+        );
         if !side && !standing && turned && cfg.aim_body_head && !aiming {
-            if let (Some(method), Some(t)) = (cfg.sidestep, steps.filter(|t| t.armed && own)) {
+            if let (Some(method), Some(t)) = (
+                cfg.sidestep,
+                steps.filter(|t| (t.armed && own) || with_view),
+            ) {
                 if SHOT_HOLD_US > 0 {
                     // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
                     let from = self
@@ -4408,15 +4447,16 @@ impl Frame {
             let moves = vel.is_some_and(|v| libm::sqrtf(v.x * v.x + v.y * v.y) > 0.5);
             if let Some(l) = self.walked.note(
                 now_us,
-                control::gamepad(),
+                (control::gamepad(), cfg.body_with_view),
                 t.armed,
                 side,
                 standing || aiming,
                 moves.then(|| wrap_angle(heading - rot.yaw)),
             ) {
                 self.walk_note = Some(alloc::format!(
-                    "vr walk ({}): {} calls on foot, a weapon in the hands in {}; the body stepped to a side facing the view in {}, was held to the view in {} (standing, armed or aiming), and moving with the body left to the game in {}: there it was {:.0} deg from the view on average, {:.0} at most",
+                    "vr walk ({}, body_with_view {}): {} calls on foot, a weapon in the hands in {}; the body stepped to a side facing the view in {}, was held to the view in {} (standing, armed or aiming), and moving with the body left to the game in {}: there it was {:.0} deg from the view on average, {:.0} at most",
                     if l.gamepad { "gamepad" } else { "motion" },
+                    if l.with_view { "on" } else { "off" },
                     l.calls,
                     l.armed,
                     l.step,
@@ -7409,7 +7449,7 @@ fn register(m: &mut Mod) {
         config.alternate_eyes
     );
     viper::log!(
-        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} pad_look={} veh_calm_entry={}",
+        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} pad_look={} veh_calm_entry={} body_with_view={}",
         third::word(config.third),
         config.third_distance,
         config.third_height,
@@ -7420,7 +7460,8 @@ fn register(m: &mut Mod) {
         slowmo::word(config.crash_show),
         config.veh_lean_hide,
         config.pad_look,
-        config.veh_calm_entry
+        config.veh_calm_entry,
+        config.body_with_view
     );
     // How the game is played (control.rs): over every gesture's own setting below.
     let controls = m
@@ -10023,6 +10064,38 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_hands_are_held_to_the_view_only_where_an_armed_body_would_be() {
+        // Off as it comes.
+        assert!(!Config::DEFAULT.body_with_view);
+        assert!(!body_with_view_now(false, false, true, false, false));
+        // On: empty hands, the stick pushed.
+        assert!(body_with_view_now(true, false, true, false, false));
+        // Not at rest (standing has its own turn), not armed (its own hold), not sprinting, not
+        // where the body is the game's.
+        assert!(!body_with_view_now(true, false, false, false, false));
+        assert!(!body_with_view_now(true, true, true, false, false));
+        assert!(!body_with_view_now(true, false, true, true, false));
+        assert!(!body_with_view_now(true, false, true, false, true));
+        // Switched on in mid-walk with the body 80 degrees from the view: the body comes round
+        // by degrees from where it faces (the view is not in this at all), never past it.
+        let (mut at, face) = (0.0f32, 80.0f32.to_radians());
+        let mut now = 10_000_000u64;
+        EASE_US.store(now, Ordering::Relaxed);
+        let mut most = 0.0f32;
+        for _ in 0..60 {
+            now += 35_000;
+            let next = torso_ease(at, face, now);
+            most = most.max(wrap_angle(next - at).abs());
+            assert!(wrap_angle(face - next).abs() <= wrap_angle(face - at).abs());
+            at = next;
+        }
+        assert!(
+            most < 30.0f32.to_radians() && wrap_angle(face - at).abs() < 0.02,
+            "{most} {at}"
+        );
+    }
 
     #[test]
     fn gamepad_and_motion_walk_the_same_way_as_they_come() {

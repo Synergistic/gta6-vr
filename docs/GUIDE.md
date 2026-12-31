@@ -182,6 +182,8 @@ look. An option changes that (menu > Controllers > "Look while running", off as 
 
 *The fast turn and the free look have only been built so far: not yet tried in a headset.*
 
+In either mode, "Body follows view" (menu > Controllers, off as it comes; built only, not yet tried in a headset) holds the body to where you look while you walk with empty hands, as it is with a weapon in your hands, so ahead goes that way at once; sprinting stays the game's own.
+
 **A gamepad paired to the headset:** Steam Link does not pass it on to the PC during VR. A small
 program on the Steam Frame sends it over your home network instead, and brings the game's rumble back.
 [Its own page](../tools/headset_pad/README.md) says how to set it up. On the PC, in `vivr_host.toml`:
