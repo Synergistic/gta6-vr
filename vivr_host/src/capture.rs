@@ -23,7 +23,7 @@ use crate::shm;
 /// Textures the copies rotate through: the newest one (kept for the headset thread), the newest
 /// one drawn for the other eye (alternate-eye stereo), one the headset thread may be reading on
 /// the card, one to write next.
-pub(crate) const SLOTS: usize = 4;
+pub(crate) const SLOTS: usize = 6;
 const ALLOCATORS: usize = 4;
 /// How many presents back the mod's state is remembered (more than the largest delay).
 const HISTORY: usize = 64;
@@ -100,6 +100,9 @@ pub(crate) struct Shared {
     /// Signalled by the headset thread on its queue after each read of a slot (none: no reads).
     pub read_fence: Option<ID3D12Fence>,
     pub latest: Option<Frame>,
+    /// (0.5.116) With `ready_pictures`: the picture `latest` replaced (its slot is kept while it
+    /// is this), for the headset thread to show while the card has not finished `latest`.
+    pub previous: Option<Frame>,
     /// Alternate-eye stereo: the newest picture drawn for the other eye than `latest`'s (its
     /// slot is kept while it is this).
     pub other: Option<Frame>,
@@ -114,6 +117,7 @@ pub(crate) static SHARED: Mutex<Shared> = Mutex::new(Shared {
     copy_fence: None,
     read_fence: None,
     latest: None,
+    previous: None,
     other: None,
     busy_until: [0; SLOTS],
     next_read: 0,
@@ -265,6 +269,7 @@ pub(crate) fn swap_chain_made(chain: IDXGISwapChain1, queue: ID3D12CommandQueue)
         }
         // Pictures of the old swap chain are no longer offered.
         shared.latest = None;
+        shared.previous = None;
         shared.copy_fence = None;
     }
 
@@ -636,6 +641,7 @@ unsafe fn copy_frame(
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         shared.copy_fence = Some(gpu.fence.clone());
         shared.latest = None;
+        shared.previous = None;
         shared.other = None;
         shared.busy_until = [0; SLOTS];
         drop(shared);
@@ -676,11 +682,16 @@ unsafe fn copy_frame(
             None => u64::MAX,
         };
         let newest = shared.latest.as_ref().map(|f| f.slot);
+        let before = shared.previous.as_ref().map(|f| f.slot);
         let other = shared.other.as_ref().map(|f| f.slot);
         let mut pick = None;
         for i in 0..SLOTS {
             let s = (gpu.next_slot + i) % SLOTS;
-            if Some(s) != newest && Some(s) != other && shared.busy_until[s] <= read_done {
+            if Some(s) != newest
+                && Some(s) != before
+                && Some(s) != other
+                && shared.busy_until[s] <= read_done
+            {
                 pick = Some(s);
                 break;
             }
@@ -790,6 +801,8 @@ unsafe fn copy_frame(
     // The picture it replaces stays as the other eye's when it was drawn for the other eye; a
     // picture between the eyes ends the alternation.
     let old = shared.latest.take();
+    // (0.5.116) Kept for the headset thread until the card has finished the new one.
+    shared.previous = old.clone().filter(|_| crate::config::get().ready_pictures);
     if frame.eye == 0 {
         shared.other = None;
     } else if let Some(o) = old.filter(|o| o.eye != 0 && o.eye != frame.eye) {

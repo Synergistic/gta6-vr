@@ -154,6 +154,13 @@ fps_lock = "off"
 # starts.
 queue_high = false
 
+# (Test) A new picture of the game goes to the headset once the card has finished it; until then
+# the one before it stays up (and still follows your head). Otherwise the headset waits for the
+# card behind the game's own frame, and misses frames of its own while the game fills the card.
+# vivr_host.log then says "stats: ready_pictures: ..." and, with or without it, "stats: headset
+# loop: ..." (where each headset frame's time went). Builds only so far.
+ready_pictures = false
+
 # Only to force an OpenXR runtime other than the one active in Windows:
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"
 

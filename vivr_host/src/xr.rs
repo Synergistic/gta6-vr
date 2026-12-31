@@ -664,6 +664,61 @@ struct Stats {
     ui_pictures: u32,
     ui_frames: u32,
     ui_copies: u64,
+    /// (0.5.116) Where the headset loop's time goes, each as a sum and the most (microseconds):
+    /// waiting for the headset (xrWaitFrame), on the game's picture (`take_picture`) and in
+    /// xrEndFrame; and the frames that came more than a period and a half after the one before.
+    loop_wait: [u64; 2],
+    loop_picture: [u64; 2],
+    loop_end: [u64; 2],
+    loop_long: u32,
+    /// (0.5.116) `ready_pictures`: headset frames that kept the last picture because the card had
+    /// not finished the new one; pictures shown one late (the one before the newest); and pictures
+    /// taken unfinished after `READY_WAIT`.
+    ready_waits: u32,
+    ready_older: u32,
+    ready_forced: u32,
+}
+
+/// (0.5.116) `ready_pictures`: a new picture the card has not finished is taken all the same once
+/// no picture was shown for this long (a fence that never moves must not stop the pictures).
+const READY_WAIT: Duration = Duration::from_millis(150);
+
+/// What `pick` found.
+enum Picked<'a> {
+    /// The picture to show now, and whether it is the one before the newest.
+    Show(&'a Frame, bool),
+    /// A new picture is there, but the card has not finished it.
+    NotYet,
+    /// Nothing new.
+    Nothing,
+}
+
+/// (0.5.116) The picture to show after the one with the serial `last`: the newest, or with
+/// `ready` (`ready_pictures`) the newest whose copy the card has finished (`done`: how far the
+/// present side's fence got). `force`: the newest even unfinished.
+fn pick(shared: &capture::Shared, last: u64, ready: bool, done: u64, force: bool) -> Picked<'_> {
+    let of = |f: &Option<Frame>| f.as_ref().map(|f| (f.serial, f.fence_value));
+    let which = cuts::pick(
+        of(&shared.latest),
+        of(&shared.previous),
+        last,
+        ready,
+        done,
+        force,
+    );
+    match (which, shared.latest.as_ref(), shared.previous.as_ref()) {
+        (cuts::Pick::Newest, Some(f), _) => Picked::Show(f, false),
+        (cuts::Pick::Before, _, Some(f)) => Picked::Show(f, true),
+        (cuts::Pick::NotYet, _, _) => Picked::NotYet,
+        _ => Picked::Nothing,
+    }
+}
+
+/// Adds `d` to a sum and keeps the most (microseconds).
+fn timed(into: &mut [u64; 2], d: std::time::Duration) {
+    let us = d.as_micros() as u64;
+    into[0] += us;
+    into[1] = into[1].max(us);
 }
 
 struct Session<'a> {
@@ -2181,20 +2236,45 @@ impl<'a> Session<'a> {
     /// Draws the newest game picture into the headset swapchain (or, in stereo, a picture for
     /// each eye into the two eye swapchains), when there is a new one.
     unsafe fn take_picture(&mut self, cfg: &Config) -> Result<(), String> {
+        // (0.5.116) `ready_pictures`: a picture is taken once the card has finished copying it.
+        // Taken at once, its draw waits on the card behind the game's own frame, and the headset
+        // waits for that draw: its loop then misses frames whenever the game fills the card.
+        let ready = cfg.ready_pictures;
+        let force = ready
+            && self
+                .cuts
+                .last_picture
+                .is_none_or(|t| t.elapsed() > READY_WAIT);
         let (width, height, has_depth, ui_size, serial, fov_deg, head_driven, pose_seq) = {
             let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-            match &shared.latest {
-                Some(f) if f.serial != self.last_serial => (
-                    f.width,
-                    f.height,
-                    f.depth.is_some(),
-                    f.ui.as_ref().map(|u| (u.width, u.height)),
-                    f.serial,
-                    f.fov_deg,
-                    f.head_driven,
-                    f.pose_seq,
-                ),
-                _ => return Ok(()),
+            // SAFETY: a plain call on a live fence.
+            let done = match &shared.copy_fence {
+                Some(f) if ready => f.GetCompletedValue(),
+                _ => u64::MAX,
+            };
+            match pick(&shared, self.last_serial, ready, done, force) {
+                Picked::Show(f, older) => {
+                    if older {
+                        self.stats.ready_older += 1;
+                    } else if force && f.fence_value > done {
+                        self.stats.ready_forced += 1;
+                    }
+                    (
+                        f.width,
+                        f.height,
+                        f.depth.is_some(),
+                        f.ui.as_ref().map(|u| (u.width, u.height)),
+                        f.serial,
+                        f.fov_deg,
+                        f.head_driven,
+                        f.pose_seq,
+                    )
+                }
+                Picked::NotYet => {
+                    self.stats.ready_waits += 1;
+                    return Ok(());
+                }
+                Picked::Nothing => return Ok(()),
             }
         };
         let around = match cfg.mode {
@@ -2369,9 +2449,19 @@ impl<'a> Session<'a> {
         let mut other: Option<Frame> = None;
         let taken: Option<(Frame, ID3D12Fence, u64)> = {
             let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            // (0.5.116) The same choice as above (a newer one may have come since; when none is
+            // finished any more, the newest as before).
+            let done = match &shared.copy_fence {
+                Some(f) if ready => f.GetCompletedValue(),
+                _ => u64::MAX,
+            };
+            let chosen = match pick(&shared, self.last_serial, ready, done, force) {
+                Picked::Show(f, _) => Some(f.clone()),
+                _ => shared.latest.clone(),
+            };
             match (
                 shared.epoch == self.epoch,
-                shared.latest.clone(),
+                chosen,
                 shared.copy_fence.clone(),
             ) {
                 (true, Some(frame), Some(fence)) => {
@@ -2625,6 +2715,7 @@ impl<'a> Session<'a> {
             (api.wait_frame)(self.handle, std::ptr::null(), &mut state),
         )?;
         let waited = asked.elapsed();
+        timed(&mut self.stats.loop_wait, waited);
         crate::pace::set_period(state.predicted_display_period.as_nanos());
         check(
             "xrBeginFrame",
@@ -2636,6 +2727,10 @@ impl<'a> Session<'a> {
         let now = Instant::now();
         if let Some(t) = self.cuts.last_wait.replace(now) {
             let gap = now.duration_since(t);
+            let period = state.predicted_display_period.as_nanos();
+            if period > 0 && gap.as_nanos() as i64 > period + period / 2 {
+                self.stats.loop_long += 1;
+            }
             if gap > cuts::WAIT_GAP {
                 cut!(
                     self.cuts,
@@ -2722,6 +2817,7 @@ impl<'a> Session<'a> {
             self.take_picture(&cfg)?;
         }
         self.cuts.picture_took = began.elapsed();
+        timed(&mut self.stats.loop_picture, self.cuts.picture_took);
 
         // (0.5.42) The rings for the picture shown now.
         let rings: Vec<crate::marks::Mark> = match self.shown {
@@ -3248,7 +3344,9 @@ impl<'a> Session<'a> {
                 layers.as_ptr()
             },
         };
+        let ending = Instant::now();
         check("xrEndFrame", (api.end_frame)(self.handle, &end))?;
+        timed(&mut self.stats.loop_end, ending.elapsed());
         self.report(&cfg);
         Ok(())
     }
@@ -3318,6 +3416,33 @@ impl<'a> Session<'a> {
                     f.map_or(0, |f| f.seq),
                     f.map_or(0.0, |f| f.fov_deg)
                 );
+                // (0.5.116) Under the headset's refresh, this says where the frames were lost.
+                let ms = |t: [u64; 2]| {
+                    (
+                        t[0] as f32 / 1000.0 / s.frames.max(1) as f32,
+                        t[1] as f32 / 1000.0,
+                    )
+                };
+                let (wait, picture, end) = (ms(s.loop_wait), ms(s.loop_picture), ms(s.loop_end));
+                log!(
+                    "stats: headset loop: {:.1} ms waiting for the headset (most {:.1}), {:.1} ms on the game's picture (most {:.1}), {:.1} ms ending the frame (most {:.1}); {} of {} frames came late",
+                    wait.0,
+                    wait.1,
+                    picture.0,
+                    picture.1,
+                    end.0,
+                    end.1,
+                    s.loop_long,
+                    s.frames
+                );
+                if cfg.ready_pictures {
+                    log!(
+                        "stats: ready_pictures: {} headset frames kept the last picture while the card finished the new one; {} pictures shown were the one before the newest; {} taken unfinished",
+                        s.ready_waits,
+                        s.ready_older,
+                        s.ready_forced
+                    );
+                }
                 log!(
                     "stats: head pose to headset: {:.1} headset frames on average, {} at most ({} pictures)",
                     s.age[1] as f32 / s.age[0].max(1) as f32,

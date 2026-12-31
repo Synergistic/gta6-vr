@@ -159,6 +159,44 @@ macro_rules! cut {
     };
 }
 
+/// (0.5.116) Which picture the headset thread shows next (`ready_pictures`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Pick {
+    /// The newest one.
+    Newest,
+    /// The one the newest replaced: the card has finished it, and not the newest.
+    Before,
+    /// A new one is there, but the card has finished neither.
+    NotYet,
+    /// Nothing newer than the one shown.
+    Nothing,
+}
+
+/// The picture to show after the one with the serial `last`, of the `newest` and the one `before`
+/// it (each: its serial, and the value the present side's fence has once its copy is done).
+/// `ready`: only one whose copy the card has finished (`done`: where that fence is); `force`: the
+/// newest all the same. Without `ready`: the newest, as it always was.
+pub(crate) fn pick(
+    newest: Option<(u64, u64)>,
+    before: Option<(u64, u64)>,
+    last: u64,
+    ready: bool,
+    done: u64,
+    force: bool,
+) -> Pick {
+    let Some((serial, fence)) = newest.filter(|n| n.0 != last) else {
+        return Pick::Nothing;
+    };
+    if !ready || force || fence <= done {
+        return Pick::Newest;
+    }
+    match before {
+        // (Never back to a picture from before the one shown.)
+        Some((s, f)) if s > last && s < serial && f <= done => Pick::Before,
+        _ => Pick::NotYet,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +253,27 @@ mod tests {
         let q = [0.0, h.sin(), 0.0, h.cos()];
         assert!((angle_deg(id, q) - 90.0).abs() < 0.1);
         assert!((distance([0.0; 3], [3.0, 4.0, 0.0]) - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_picture_shown_next() {
+        // (serial, fence value); the card has finished the copies up to `done`.
+        let (a, b) = (Some((10, 100)), Some((11, 101)));
+        // As it always was: the newest, finished or not; nothing when it is the one shown.
+        assert_eq!(pick(b, a, 10, false, 0, false), Pick::Newest);
+        assert_eq!(pick(b, a, 11, false, 0, false), Pick::Nothing);
+        assert_eq!(pick(None, None, 0, true, 0, false), Pick::Nothing);
+        // Ready pictures: the newest once the card has finished it.
+        assert_eq!(pick(b, a, 10, true, 101, false), Pick::Newest);
+        assert_eq!(pick(b, a, 10, true, 100, false), Pick::NotYet);
+        // The one before it, when that one is finished and was not shown yet.
+        assert_eq!(pick(b, a, 9, true, 100, false), Pick::Before);
+        assert_eq!(pick(b, a, 9, true, 99, false), Pick::NotYet);
+        // Never back: with the newest shown, the one before it is not new.
+        assert_eq!(pick(b, a, 11, true, 200, false), Pick::Nothing);
+        // No picture for too long: the newest, unfinished as it is.
+        assert_eq!(pick(b, a, 10, true, 0, true), Pick::Newest);
+        // A lost device completes every fence at once.
+        assert_eq!(pick(b, None, 10, true, u64::MAX, false), Pick::Newest);
     }
 }
