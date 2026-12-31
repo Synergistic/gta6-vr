@@ -8,6 +8,11 @@
 //! The time between two readings is the card's own clock, so it also holds whatever the card did
 //! for the game in between when it went from one to the other; the least of many is the nearest
 //! to the work alone.
+//!
+//! (0.5.118, `render_cost_tests.rs`, on one card.) With the card kept busy by another queue, eyes that
+//! take 1.9 ms alone read 7.5 ms here, while the other work lost 3.5 ms: these figures can be twice
+//! what is really taken from the game. Eyes short enough not to be interrupted read as they are, but
+//! still cost the other work about 0.7 ms more than that.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};

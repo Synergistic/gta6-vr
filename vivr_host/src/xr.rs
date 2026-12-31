@@ -1412,6 +1412,7 @@ impl<'a> Session<'a> {
             }
             // (0.5.52) Wider while the head turns: the picture must still cover the eyes when it
             // gets to them. (Not in the log above: it would be a line at each turn.)
+            self.turn_wide.need = cfg.square_turn_need;
             let shape = match (square, eyes) {
                 _ if lens.is_some() => 16.0 / 9.0,
                 (Some(usual), Some(Eyes { side, .. })) => {
@@ -2167,6 +2168,7 @@ impl<'a> Session<'a> {
                 },
             ),
             thin: cfg.stereo_thin,
+            quick: cfg.stereo_quick,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
                 && cfg.stereo_alternate
@@ -2665,6 +2667,8 @@ impl<'a> Session<'a> {
             if old < 1000 {
                 let a = &mut self.stats.age;
                 *a = [a[0] + 1, a[1] + old, a[2].max(old)];
+                let age_ms = u64::from(old) as f32 * crate::pace::interval_ns() as f32 / 1e6;
+                self.turn_wide.shown(age_ms, Instant::now());
                 shm::publish_age((u64::from(old) * crate::pace::interval_ns() / 1000) as u32);
             }
         }
@@ -3550,10 +3554,13 @@ impl<'a> Session<'a> {
                 );
             }
             if self.square != 0.0 {
+                let [all, wide] = std::mem::take(&mut self.turn_wide.frames);
                 log!(
-                    "stats: view shape: {:.3}, wider in a turn of the head {} times so far; last picture {:.3}",
+                    "stats: view shape: {:.3}, wider in a turn of the head {} times so far, {:.0} % of the time, for {:.0} ms of the turn; last picture {:.3}",
                     self.square,
                     self.turn_wide.times,
+                    100.0 * wide as f32 / all.max(1) as f32,
+                    self.turn_wide.ahead_ms(cfg.square_turn_ms),
                     self.shown.as_ref().map_or(0.0, |s| s.aspect)
                 );
             }

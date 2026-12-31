@@ -38,6 +38,14 @@ square_margin = 1.2
 # 0.9.191 or later. (0 to 200)
 square_turn_ms = 80
 
+# Wider in that way only when it is needed. A wider view has fewer pixels for each degree, also in the
+# middle. true = not while you only look around (under about 40 degrees a second: up to 4 degrees of
+# black can then show at the far side if square_margin is near 1), in a faster turn by as much as it
+# needs at the pace the pictures come now (square_turn_ms is then the most), and back sooner after.
+# false = in every turn, as before: with square_margin near 1 that is nearly always.
+# Changes while playing. Builds only so far.
+square_turn_need = true
+
 # (Test) The game draws for each eye only what that eye sees: an eye sees further out than towards the
 # nose, and further down than up. About a quarter more detail across with the same pixels, and nothing
 # cut. The outer edge of each eye is then new in every second picture only. It needs square_view,
@@ -199,6 +207,12 @@ stereo_knee = 0
 # has about half the work for each eye at stereo_max 0.015. Leaves and other fine things at many
 # depths can come out a little different. Changes while playing. Builds only so far.
 stereo_steps_auto = false
+
+# With 3D depth: each eye's picture is made with far fewer reads of the game's picture and depth, for
+# about a quarter or less of the card's work. The picture is the same (no pixel more than 1 of 255
+# away in the pictures compared). false: as before, to compare. Not used with stereo_alternate.
+# Changes while playing. Builds only so far.
+stereo_quick = true
 
 # Writes in vivr_host.log (with stats = true) what this mod's own work takes on the card for each of
 # the game's pictures: its copy, the copy of its depth, the pictures of the two eyes ("stats:

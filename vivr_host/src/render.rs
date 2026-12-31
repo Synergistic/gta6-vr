@@ -42,6 +42,11 @@ const SHADER: &str = r#"
 #ifndef SHARPEN
 #define SHARPEN 0.0
 #endif
+// (0.5.118) `stereo_quick`: 1 in the shader that makes the same picture of an eye with fewer reads.
+// There t1 is the move sideways itself (`ps_shift`) and t2 the most of it around (`ps_around`).
+#ifndef QUICK
+#define QUICK 0
+#endif
 Texture2D src : register(t0);
 Texture2D<float> dep : register(t1);
 // Alternate-eye stereo: the newest picture drawn for this eye (and its depth).
@@ -66,6 +71,9 @@ cbuffer C : register(b0) {
     // gap from this many gap widths (0: off). `stereo_knee` (`knee`): the part of `max_shift`
     // over which the move sideways comes to it softly (0: cut off at it).
     float flat_from; float flat_to; float fill_wide; float knee;
+    // (0.5.118) `stereo_quick`: this eye's moves are so many times those in t1; the reach (blocks
+    // of depth points) of `ps_around` to the side the ray goes and to the other.
+    float quick_scale; float reach_ahead; float reach_behind; float quick_unused;
 };
 
 struct V { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
@@ -110,6 +118,19 @@ float3 catmull_rom(Texture2D t, float2 uv) {
     t.GetDimensions(w, h);
     float2 size = float2(w, h);
     float2 p = uv * size - 0.5;
+#if QUICK
+    // (0.5.118) An eye's rows are the picture's when the two are as high: only one of the three
+    // rows below counts then.
+    float row = round(p.y);
+    if (abs(p.y - row) < 0.002) {
+        float x = floor(p.x);
+        float g = p.x - x;
+        float4 a4 = float4(g * (-0.5 + g * (1.0 - 0.5 * g)), 1.0 + g * g * (-2.5 + 1.5 * g), g * (0.5 + g * (2.0 - 1.5 * g)), g * g * (-0.5 + 0.5 * g));
+        float mid = a4.y + a4.z;
+        float at = (row + 0.5) / size.y;
+        return saturate(t.SampleLevel(smp, float2((x - 0.5) / size.x, at), 0).rgb * a4.x + t.SampleLevel(smp, float2((x + 0.5 + a4.z / mid) / size.x, at), 0).rgb * mid + t.SampleLevel(smp, float2((x + 2.5) / size.x, at), 0).rgb * a4.w);
+    }
+#endif
     float2 tc = floor(p) + 0.5;
     float2 f = p - floor(p);
     float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
@@ -367,11 +388,7 @@ float capped(float x) {
     return from + room * (1.0 - exp(-(x - from) / room));
 }
 
-float shift_at(float u, float v) {
-    float du = (u - bars) / (1.0 - 2.0 * bars);
-    if (du < 0.0 || du > 1.0) return 0.0;
-    int2 last = int2(depth_used) - 1;
-    int2 p = clamp(int2(float2(du, v) * depth_used), int2(0, 0), last);
+float shift_of(int2 p, int2 last) {
     float d = dep.Load(int3(p, 0));
     if (DEPTH_NEAREST != 0) {
         // (0.5.18) The game's depth moves by a part of a pixel each frame (TAA): the nearest of
@@ -383,6 +400,67 @@ float shift_at(float u, float v) {
     }
     if (inverted == 0) d = 1.0 - d;
     return capped(flattened(saturate(d)) * k);
+}
+
+float shift_at(float u, float v) {
+    float du = (u - bars) / (1.0 - 2.0 * bars);
+    if (du < 0.0 || du > 1.0) return 0.0;
+    int2 last = int2(depth_used) - 1;
+    int2 p = clamp(int2(float2(du, v) * depth_used), int2(0, 0), last);
+#if QUICK
+    return dep.Load(int3(p, 0)) * quick_scale;
+#else
+    return shift_of(p, last);
+#endif
+}
+
+// (0.5.118) `stereo_quick`: the move sideways of each depth point, worked out once and not again
+// at each of the places each pixel of each eye looks at.
+float4 ps_shift(V i) : SV_Target {
+    int2 last = int2(depth_used) - 1;
+    return float4(shift_of(min(int2(i.pos.xy), last), last), 0.0, 0.0, 1.0);
+}
+
+// (0.5.118) The most of it in each block of depth points (t0: the moves), and then (t0: that) in
+// and beside each block: from the block to `reach_ahead` blocks right of it (x) and left of it
+// (y), to `reach_behind` right (z) and left (w). Where that is little, an eye's ray need not be
+// walked from the nearest there can be, nor the rim of something near looked for.
+static const int BLOCK = 4;
+
+float4 ps_block(V i) : SV_Target {
+    int2 last = int2(depth_used) - 1;
+    int2 p = int2(i.pos.xy) * BLOCK;
+    float most = 0.0;
+    [unroll] for (int y = 0; y < BLOCK; y++) {
+        [unroll] for (int x = 0; x < BLOCK; x++) {
+            most = max(most, src.Load(int3(min(p + int2(x, y), last), 0)).r);
+        }
+    }
+    return float4(most, 0.0, 0.0, 1.0);
+}
+
+float4 ps_around(V i) : SV_Target {
+    int2 p = int2(i.pos.xy);
+    int last = (int(depth_used.x) - 1) / BLOCK;
+    int ahead = (int)reach_ahead;
+    int behind = (int)reach_behind;
+    int far = max(ahead, behind);
+    float own = src.Load(int3(p, 0)).r;
+    float4 most = float4(own, own, own, own);
+    [loop] for (int n = 1; n <= far; n++) {
+        float a = src.Load(int3(min(p.x + n, last), p.y, 0)).r;
+        float b = src.Load(int3(max(p.x - n, 0), p.y, 0)).r;
+        if (n <= ahead) most.xy = max(most.xy, float2(a, b));
+        if (n <= behind) most.zw = max(most.zw, float2(a, b));
+    }
+    return most;
+}
+
+float4 around(float u, float v) {
+    int2 last = int2(depth_used) - 1;
+    float du = (u - bars) / (1.0 - 2.0 * bars);
+    int2 p = clamp(int2(float2(du, v) * depth_used), int2(0, 0), last);
+    return hsrc.Load(int3(p / BLOCK, 0)) * quick_scale;
 }
 
 // The same for this eye's own last picture (its depth, as it was drawn).
@@ -476,12 +554,22 @@ float4 ps_stereo(V i) : SV_Target {
     bool stretched = false;
     bool walked = false;
     float sp = max_shift;
+    uint first = 1;
+#if QUICK
+    // Nothing is met before the most there is on the way: the walk starts at its last place
+    // before that.
+    float4 near_by = around(u, v);
+    float before = (max_shift - (eye > 0.0 ? near_by.x : near_by.y)) * float(steps) / max_shift - 0.01;
+    uint skip = (uint)clamp(before, 0.0, float(steps - 1));
+    first = skip + 1;
+    sp = max(max_shift - max_shift / float(steps) * float(skip), 0.0);
+#endif
     float dp = shift_at(u + eye * sp, v);
     if (dp >= sp) {
         found = sp; // nearer than the nearest this is made for: shown at that nearest
     } else {
         float st = max_shift / float(steps);
-        [loop] for (uint n = 1; n <= steps; n++) {
+        [loop] for (uint n = first; n <= steps; n++) {
             float s = max(max_shift - st * float(n), 0.0);
             float dc = shift_at(u + eye * s, v);
             if (dc >= s) {
@@ -532,6 +620,12 @@ float4 ps_stereo(V i) : SV_Target {
         // this is part of what is stretched over the gap.
         float at = (DEPTH_NEAREST != 0 ? 2.0 : 1.0) / depth_used.x;
         int most = (int)min(ceil(fill_wide * max_shift / at), 64.0);
+#if QUICK
+        // No gap is wider than the most there is on that side makes it, nor any looked for beyond.
+        near_by = around(u + eye * found, v);
+        float widest = (eye > 0.0 ? near_by.w : near_by.z) - found;
+        most = widest > edge ? min(most, (int)(fill_wide * widest / at + 1.01)) : 0;
+#endif
         float back = 0.0;
         [loop] for (int q = 1; q <= most; q++) {
             float sg = at * float(q);
@@ -682,6 +776,8 @@ pub(crate) struct Stereo {
     /// (0.5.116) `stereo_thin`: near things up to twice this many depth points across take the
     /// depth of what is behind them (0: off).
     pub thin: u32,
+    /// (0.5.118) `stereo_quick`: the same picture with fewer reads (`Renderer::quicken`).
+    pub quick: bool,
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
     /// metres (0: off).
     pub afw_baseline: f32,
@@ -700,6 +796,10 @@ pub(crate) struct Renderer {
     ps_ui: Vec<u8>,
     ps_remember: Vec<u8>,
     ps_thin: Vec<u8>,
+    ps_shift: Vec<u8>,
+    ps_block: Vec<u8>,
+    ps_around: Vec<u8>,
+    ps_quick: Vec<u8>,
     srv_heap: ID3D12DescriptorHeap,
     srv_size: usize,
     allocators: Vec<ID3D12CommandAllocator>,
@@ -728,6 +828,11 @@ pub(crate) struct Renderer {
     /// second holds the result), and that size.
     thin: Option<(Targets, (u32, u32))>,
     thin_failed: bool,
+    /// (0.5.118) `stereo_quick`: what the eyes are made from, and their pipeline that reads it
+    /// (made with the eyes' targets).
+    quick: Option<Quick>,
+    quick_pso: Option<ID3D12PipelineState>,
+    quick_failed: bool,
     /// (0.5.19) PureDark AFW, and the read fence's value after the last list it was recorded in
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
@@ -748,6 +853,17 @@ pub(crate) struct Renderer {
     last_timed: Option<usize>,
 }
 
+/// (0.5.118) `stereo_quick`: pictures worked out from each frame's depth.
+struct Quick {
+    /// The move sideways of each depth point (`ps_shift`).
+    shift: Targets,
+    /// The most of it in each block of them (`ps_block`), and around each (`ps_around`).
+    block: Targets,
+    around: Targets,
+    /// The depth's size they were made for.
+    size: (u32, u32),
+}
+
 /// (0.5.95) The markers seen, by their direction in the world (`ps_remember`).
 struct Memory {
     image: Targets,
@@ -762,12 +878,20 @@ const MEMORY_REACH: f32 = 4.0;
 
 /// Descriptors per allocator: the picture, its depth, the other eye's last picture and its depth;
 /// then the interface (four times: the table is four wide), PureDark's eye, and three tables of
-/// `stereo_thin`'s passes.
-const VIEWS: usize = 24;
+/// `stereo_thin`'s passes; three of `stereo_quick`'s.
+const VIEWS: usize = 36;
 /// (0.5.116) Where the tables of `stereo_thin` start: the game's depth; its first picture and the
 /// game's depth; its second picture and the game's depth.
 const THIN_TABLE: usize = 12;
 const THIN_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32_FLOAT;
+/// (0.5.118) `stereo_quick`: what `ps_block` reads, what `ps_around` does, and what the eyes do.
+const QUICK_TABLE: usize = 24;
+const QUICK_EYES: usize = QUICK_TABLE + 2 * TABLE;
+const AROUND_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
+/// Depth points across and down a block of `ps_around` (`BLOCK` in the shader).
+const BLOCK: u32 = 4;
+/// `ps_around` is not worth it for moves over more depth points than this.
+const REACH_MOST: f32 = 160.0;
 /// The most `stereo_thin` can be (points to each side, in each pass).
 pub(crate) const THIN_MOST: u32 = 8;
 /// (0.5.20) Where the PureDark eye's own table starts (after the interface's).
@@ -866,8 +990,21 @@ pub(crate) unsafe fn serialize_root(
         .map_err(|e| format!("CreateRootSignature: {e}"))
 }
 
+/// The shaders, with the settings that go in as #defines.
+fn shader_source(cfg: &crate::config::Config) -> String {
+    format!(
+        "#define EDGE_FADE {:.4}\n#define DEPTH_NEAREST {}\n#define FINE_FILTER {}\n#define SHARPEN {:.4}\n#define RADAR_WIDE {:.4}\n#define RADAR_OVER {:.4}\n{SHADER}",
+        cfg.edge_fade,
+        u32::from(cfg.stereo_depth_nearest),
+        u32::from(cfg.fine_filter),
+        cfg.sharpen,
+        crate::math::RADAR_WIDE,
+        crate::math::RADAR_OVER
+    )
+}
+
 /// 32-bit values of the shaders' constants.
-const CONSTANTS: usize = 36;
+const CONSTANTS: usize = 40;
 
 unsafe fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
     // The game's picture (t0) and its depth (t1); this eye's own last picture (t2) and its depth (t3).
@@ -992,6 +1129,27 @@ pub(crate) fn alt_of(stereo: &Stereo, frame: &Frame, other: Option<&Frame>, i: u
     }
 }
 
+/// (0.5.18) While aiming (`aim_eye`) the aiming eye sees the game's picture unmoved, and in the
+/// other everything moves twice as far.
+fn aim_scale(stereo: &Stereo, eye: f32) -> f32 {
+    (1.0 - stereo.aim.clamp(-1.0, 1.0) * eye.signum()).max(0.0)
+}
+
+/// (0.5.118) How far `ps_around` looks, in blocks of depth points: to the side the ray goes, as far as the
+/// largest move of either eye; to the other, as far as `stereo_fill_wide` looks for a rim. None:
+/// too far to be worth it.
+fn quick_reach(stereo: &Stereo, used: u32) -> Option<(f32, f32)> {
+    let scale = aim_scale(stereo, -1.0).max(aim_scale(stereo, 1.0));
+    let across = used as f32 / (1.0 - 2.0 * stereo.bars.clamp(0.0, 0.2));
+    let points = stereo.max_shift * scale * across;
+    // One for the point each place falls in, one for the rounding; behind, two more for the last
+    // place looked at.
+    let ahead = points.ceil() + 2.0;
+    let behind = (points * stereo.fill_wide.clamp(0.0, 4.0)).ceil() + 4.0;
+    let blocks = |points: f32| (points / BLOCK as f32).ceil();
+    (ahead <= REACH_MOST && behind <= REACH_MOST).then(|| (blocks(ahead), blocks(behind)))
+}
+
 /// The shader constants of one eye's picture (`eye`: -1 left, +1 right).
 fn stereo_constants(
     frame: &Frame,
@@ -1007,10 +1165,10 @@ fn stereo_constants(
     // Drawn for the other eye: everything moves twice as far (the whole way between the eyes).
     let scale = match alt {
         Alt::Other(_) => 2.0,
-        // (0.5.18) While aiming (`aim_eye`): the aiming eye sees the game's picture unmoved.
-        Alt::None => (1.0 - stereo.aim.clamp(-1.0, 1.0) * eye.signum()).max(0.0),
+        Alt::None => aim_scale(stereo, eye),
         _ => 1.0,
     };
+    c[36] = scale.to_bits();
     match &frame.depth {
         Some(depth) if stereo.k > 0.0 && stereo.max_shift > 0.0 => {
             let steps = stereo.steps.clamp(4, 256);
@@ -1113,21 +1271,18 @@ impl Renderer {
         let root = root_signature(device)?;
         // (0.5.17) The edge fade goes in as a #define (the shaders are made once a session).
         let cfg = crate::config::get();
-        let source = format!(
-            "#define EDGE_FADE {:.4}\n#define DEPTH_NEAREST {}\n#define FINE_FILTER {}\n#define SHARPEN {:.4}\n#define RADAR_WIDE {:.4}\n#define RADAR_OVER {:.4}\n{SHADER}",
-            cfg.edge_fade,
-            u32::from(cfg.stereo_depth_nearest),
-            u32::from(cfg.fine_filter),
-            cfg.sharpen,
-            crate::math::RADAR_WIDE,
-            crate::math::RADAR_OVER
-        );
+        let source = shader_source(&cfg);
         let vs = compile(&source, s!("vs"), s!("vs_5_0"))?;
         let ps = compile(&source, s!("ps"), s!("ps_5_0"))?;
         let ps_stereo = compile(&source, s!("ps_stereo"), s!("ps_5_0"))?;
         let ps_ui = compile(&source, s!("ps_ui"), s!("ps_5_0"))?;
         let ps_remember = compile(&source, s!("ps_remember"), s!("ps_5_0"))?;
         let ps_thin = compile(&source, s!("ps_thin"), s!("ps_5_0"))?;
+        let ps_shift = compile(&source, s!("ps_shift"), s!("ps_5_0"))?;
+        let ps_block = compile(&source, s!("ps_block"), s!("ps_5_0"))?;
+        let ps_around = compile(&source, s!("ps_around"), s!("ps_5_0"))?;
+        let quick = format!("#define QUICK 1\n{source}");
+        let ps_quick = compile(&quick, s!("ps_stereo"), s!("ps_5_0"))?;
         let srv_heap: ID3D12DescriptorHeap = device
             .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -1167,6 +1322,10 @@ impl Renderer {
             ps_ui,
             ps_remember,
             ps_thin,
+            ps_shift,
+            ps_block,
+            ps_around,
+            ps_quick,
             srv_heap,
             srv_size,
             allocators,
@@ -1185,6 +1344,9 @@ impl Renderer {
             memory_failed: false,
             thin: None,
             thin_failed: false,
+            quick: None,
+            quick_pso: None,
+            quick_failed: false,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
             own: Default::default(),
@@ -1260,6 +1422,23 @@ impl Renderer {
             );
         }
 
+        Ok(Targets {
+            images,
+            heap,
+            rtv_size,
+            format,
+            width,
+            height,
+            pso: self.make_pso(format, ps)?,
+        })
+    }
+
+    /// The pipeline of the pixel shader `ps` for targets of `format`.
+    unsafe fn make_pso(
+        &self,
+        format: DXGI_FORMAT,
+        ps: &[u8],
+    ) -> Result<ID3D12PipelineState, String> {
         let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
             // SAFETY: a copy of the pointer without a reference of its own, never dropped.
             pRootSignature: ManuallyDrop::new(std::mem::transmute_copy(&self.root)),
@@ -1289,20 +1468,9 @@ impl Renderer {
         pso_desc.BlendState.RenderTarget[0].RenderTargetWriteMask =
             D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
         pso_desc.RTVFormats[0] = format;
-        let pso: ID3D12PipelineState = self
-            .device
+        self.device
             .CreateGraphicsPipelineState(&pso_desc)
-            .map_err(e("CreateGraphicsPipelineState"))?;
-
-        Ok(Targets {
-            images,
-            heap,
-            rtv_size,
-            format,
-            width,
-            height,
-            pso,
-        })
+            .map_err(|e| format!("CreateGraphicsPipelineState: {e}"))
     }
 
     /// The headset swapchain's images for the one picture both eyes share.
@@ -1329,6 +1497,13 @@ impl Renderer {
         self.clear_eye_targets();
         let left = self.make_targets(raw[0], format, width, height, &self.ps_stereo)?;
         let right = self.make_targets(raw[1], format, width, height, &self.ps_stereo)?;
+        self.quick_pso = match self.make_pso(format, &self.ps_quick) {
+            Ok(pso) => Some(pso),
+            Err(e) => {
+                log!("headset: stereo_quick is not used: {e}");
+                None
+            }
+        };
         self.eyes = Some([left, right]);
         Ok(())
     }
@@ -1367,6 +1542,7 @@ impl Renderer {
         if self.eyes.is_some() {
             self.wait_idle(500);
             self.eyes = None;
+            self.quick_pso = None;
         }
     }
 
@@ -1861,8 +2037,19 @@ impl Renderer {
 
     /// (0.5.116) The two pictures `stereo_thin` works in, of the depth's size.
     unsafe fn make_thin(&self, size: (u32, u32)) -> Result<Targets, String> {
+        self.make_work(2, size, THIN_FORMAT, &self.ps_thin)
+    }
+
+    /// `count` pictures of our own to work in, drawn with the pixel shader `ps` and then read.
+    unsafe fn make_work(
+        &self,
+        count: usize,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+        ps: &[u8],
+    ) -> Result<Targets, String> {
         let mut made = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..count {
             let mut tex: Option<ID3D12Resource> = None;
             self.device
                 .CreateCommittedResource(
@@ -1878,7 +2065,7 @@ impl Renderer {
                         Height: size.1,
                         DepthOrArraySize: 1,
                         MipLevels: 1,
-                        Format: THIN_FORMAT,
+                        Format: format,
                         SampleDesc: DXGI_SAMPLE_DESC {
                             Count: 1,
                             Quality: 0,
@@ -1888,7 +2075,7 @@ impl Renderer {
                     },
                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                     Some(&D3D12_CLEAR_VALUE {
-                        Format: THIN_FORMAT,
+                        Format: format,
                         Anonymous: D3D12_CLEAR_VALUE_0 { Color: [0.0; 4] },
                     }),
                     &mut tex,
@@ -1896,8 +2083,116 @@ impl Renderer {
                 .map_err(|e| format!("CreateCommittedResource: {e}"))?;
             made.push(tex.ok_or("CreateCommittedResource gave nothing")?);
         }
-        let raw = [made[0].as_raw(), made[1].as_raw()];
-        self.make_targets(&raw, THIN_FORMAT, size.0, size.1, &self.ps_thin)
+        let raw: Vec<*mut c_void> = made.iter().map(|t: &ID3D12Resource| t.as_raw()).collect();
+        self.make_targets(&raw, format, size.0, size.1, ps)
+    }
+
+    /// (0.5.118) `stereo_quick`, in the open list after `begin` and `thin_depth`: the move sideways
+    /// of each point of the depth the eyes would read (t1), and the most of it around each block of
+    /// points, into the table at `QUICK_EYES`. Returns whether the eyes can be drawn from
+    /// them (`quick_pso`); if not they are drawn as before.
+    unsafe fn quicken(&mut self, frame: &Frame, stereo: &Stereo) -> bool {
+        let Some(depth) = frame.depth.as_ref() else {
+            return false;
+        };
+        let size = depth.size;
+        let wanted = stereo.quick && !stereo.alternate && stereo.k > 0.0 && stereo.max_shift > 0.0;
+        if !wanted || self.quick_failed || self.quick_pso.is_none() || size.0 == 0 || size.1 == 0 {
+            return false;
+        }
+        let Some((ahead, behind)) = quick_reach(stereo, depth.used.0) else {
+            return false;
+        };
+        if self.quick.as_ref().is_none_or(|q| q.size != size) {
+            // Another size (seldom): the card finishes with the old pictures first.
+            if self.quick.is_some() && !self.wait_idle(500) {
+                return false;
+            }
+            self.quick = None;
+            let blocks = (size.0.div_ceil(BLOCK), size.1.div_ceil(BLOCK));
+            let made = (|| {
+                Ok::<Quick, String>(Quick {
+                    shift: self.make_work(1, size, THIN_FORMAT, &self.ps_shift)?,
+                    block: self.make_work(1, blocks, THIN_FORMAT, &self.ps_block)?,
+                    around: self.make_work(1, blocks, AROUND_FORMAT, &self.ps_around)?,
+                    size,
+                })
+            })();
+            match made {
+                Ok(q) => {
+                    log!("headset: stereo_quick: the eyes are made with fewer reads");
+                    self.quick = Some(q);
+                }
+                Err(e) => {
+                    self.quick_failed = true;
+                    log!("headset: stereo_quick is not used: {e}");
+                    return false;
+                }
+            }
+        }
+        let Some(q) = self.quick.as_ref() else {
+            return false;
+        };
+        let a = self.next_allocator;
+        let base = self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr;
+        let gpu = |k: usize| D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: self.srv_heap.GetGPUDescriptorHandleForHeapStart().ptr
+                + ((a * VIEWS + k) * self.srv_size) as u64,
+        };
+        let moves = (&q.shift.images[0], THIN_FORMAT);
+        let block = (&q.block.images[0], THIN_FORMAT);
+        let around = (&q.around.images[0], AROUND_FORMAT);
+        let picture = (&frame.tex, frame.format);
+        // (The passes read t0 only; the rest of their tables are there to be filled.)
+        let views = [
+            moves, moves, moves, moves, block, block, block, block, picture, moves, around, around,
+        ];
+        for (k, (tex, format)) in views.into_iter().enumerate() {
+            self.device.CreateShaderResourceView(
+                tex,
+                Some(&srv_desc(format)),
+                D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: base + (a * VIEWS + QUICK_TABLE + k) * self.srv_size,
+                },
+            );
+        }
+        let mut constants = [0u32; CONSTANTS];
+        let floats = [
+            (5, stereo.k),
+            (6, stereo.max_shift),
+            (8, depth.used.0 as f32),
+            (9, depth.used.1 as f32),
+            (10, if stereo.inverted { 1.0 } else { 0.0 }),
+            (32, stereo.flat.0),
+            (33, stereo.flat.1),
+            (35, stereo.knee.clamp(0.0, 1.0)),
+            (37, ahead),
+            (38, behind),
+        ];
+        for (at, v) in floats {
+            constants[at] = v.to_bits();
+        }
+        let blocks = (depth.used.0.div_ceil(BLOCK), depth.used.1.div_ceil(BLOCK));
+        let (read, write) = (
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        let passes = [
+            (&q.shift, 0, depth.used),
+            (&q.block, QUICK_TABLE, blocks),
+            (&q.around, QUICK_TABLE + TABLE, blocks),
+        ];
+        for (t, table, of) in passes {
+            let tex = &t.images[0];
+            self.list
+                .ResourceBarrier(&[crate::capture::transition(tex, read, write)]);
+            self.list.SetPipelineState(&t.pso);
+            self.list.SetGraphicsRootDescriptorTable(0, gpu(table));
+            self.fill_part(t, 0, &constants, [0, 0, of.0 as i32, of.1 as i32]);
+            self.list
+                .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
+        }
+        true
     }
 
     /// (0.5.116) `stereo_thin`, in the open list after `begin`: the frame's depth without what is
@@ -2009,6 +2304,7 @@ impl Renderer {
         if !stereo.pure && stereo.k > 0.0 && stereo.max_shift > 0.0 {
             self.thin_depth(frame, stereo.thin, stereo.inverted);
         }
+        let quick = self.quicken(frame, stereo);
         self.time_mark();
         let Some(eyes) = self.eyes.as_ref() else {
             return Err(windows::core::Error::empty());
@@ -2019,7 +2315,11 @@ impl Renderer {
                 + ((a * VIEWS + k) * self.srv_size) as u64,
         };
         for (i, t) in eyes.iter().enumerate() {
-            self.list.SetPipelineState(&t.pso);
+            let (pso, own_table) = match &self.quick_pso {
+                Some(pso) if quick => (pso, QUICK_EYES),
+                _ => (&t.pso, 0),
+            };
+            self.list.SetPipelineState(pso);
             let alt = match &warped {
                 Some((e, w, own_old)) if *e != i => {
                     // (0.5.20) Its own table: t0 its last real picture, t1 the plugin's coverage.
@@ -2028,7 +2328,8 @@ impl Renderer {
                     Alt::Warped(w.bars, *own_old)
                 }
                 _ => {
-                    self.list.SetGraphicsRootDescriptorTable(0, table(0));
+                    self.list
+                        .SetGraphicsRootDescriptorTable(0, table(own_table));
                     alt_of(stereo, frame, other, i)
                 }
             };
@@ -2213,6 +2514,8 @@ impl Drop for Renderer {
             }
             std::mem::forget(self.memory.take());
             std::mem::forget(self.thin.take());
+            std::mem::forget(self.quick.take());
+            std::mem::forget(self.quick_pso.take());
             std::mem::forget(std::mem::take(&mut self.timer));
             std::mem::forget(std::mem::take(&mut self.own));
             std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
@@ -2223,6 +2526,10 @@ impl Drop for Renderer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "render_cost_tests.rs"]
+mod cost_tests;
 
 /// Checks of the stereo picture on this PC's card, without the game or a headset.
 ///
@@ -2450,7 +2757,7 @@ pub(crate) mod tests {
     }
 
     /// A 24-bit BMP of RGBA rows.
-    fn write_bmp(path: &Path, width: u32, height: u32, rgba: &[u8]) {
+    pub(crate) fn write_bmp(path: &Path, width: u32, height: u32, rgba: &[u8]) {
         let row = (width as usize * 3).div_ceil(4) * 4;
         let mut out = Vec::with_capacity(54 + row * height as usize);
         out.extend_from_slice(b"BM");
@@ -2477,7 +2784,7 @@ pub(crate) mod tests {
 
     /// A made-up scene: a far wall with a grid, a box 2 m away, a thin pole 1 m away and a box
     /// 0.4 m away at the bottom. Returns the picture (RGBA), the depth (near / z) and their sizes.
-    fn scene(near: f32) -> (Vec<u8>, (u32, u32), Vec<f32>, (u32, u32), (u32, u32)) {
+    pub(crate) fn scene(near: f32) -> (Vec<u8>, (u32, u32), Vec<f32>, (u32, u32), (u32, u32)) {
         let (w, h) = (1920u32, 1080u32);
         let (dw, dh, used_h) = (960u32, 544u32, 540u32);
         let mut color = vec![0u8; (w * h * 4) as usize];
@@ -2532,7 +2839,7 @@ pub(crate) mod tests {
         (color, (w, h), depth, (dw, dh), (dw, used_h))
     }
 
-    fn info_value(text: &str, key: &str) -> Option<f32> {
+    pub(crate) fn info_value(text: &str, key: &str) -> Option<f32> {
         text.lines().find_map(|l| {
             l.split_once('=')
                 .filter(|(k, _)| k.trim() == key)
@@ -2970,6 +3277,7 @@ pub(crate) mod tests {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
+            quick: false,
             afw_baseline: 0.0,
             blurred: false,
         };
