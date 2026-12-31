@@ -115,6 +115,27 @@ pub enum State {
     Not(Why),
 }
 
+/// The view stays behind the character this long (us) after the check of the picture's frames
+/// (lead.rs, `Verify`) stops passing, and goes back to first person only if it has not passed
+/// again by then: a few bad looks must not take the view through the character and back.
+pub const HOLD_US: u64 = 2_000_000;
+/// At most one line about the view's state goes to the log in this time (us); the changes
+/// between are counted for the report.
+pub const SAY_US: u64 = 5_000_000;
+
+/// Whether the frames' check still counts as passed for a view that is behind the character:
+/// `ok` is what it says now, `since` when it first failed (0: it has not; kept here).
+pub fn held(ok: bool, since: &mut u64, now_us: u64) -> bool {
+    if ok {
+        *since = 0;
+        return true;
+    }
+    if *since == 0 {
+        *since = now_us.max(1);
+    }
+    now_us.saturating_sub(*since) < HOLD_US
+}
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// The view is from behind now (for the timer: the whole body is drawn, the head too).
@@ -239,6 +260,23 @@ mod tests {
         for third in [false, true] {
             assert_eq!(parse(word(third)), Some(third));
         }
+    }
+
+    #[test]
+    fn a_check_that_fails_for_a_moment_does_not_change_the_view() {
+        let mut since = 0;
+        assert!(held(true, &mut since, 1_000_000));
+        // It fails: still behind the character, for a while.
+        assert!(held(false, &mut since, 1_100_000));
+        assert!(held(false, &mut since, 1_100_000 + HOLD_US - 1));
+        // It passes again: nothing happened, and the next failure starts anew.
+        assert!(held(true, &mut since, 2_000_000));
+        assert_eq!(since, 0);
+        assert!(held(false, &mut since, 9_000_000));
+        // It goes on failing: first person.
+        assert!(!held(false, &mut since, 9_000_000 + HOLD_US));
+        assert!(!held(false, &mut since, 20_000_000));
+        assert!(held(true, &mut since, 20_000_001));
     }
 
     #[test]

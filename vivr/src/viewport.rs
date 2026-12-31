@@ -300,6 +300,10 @@ static OFF_DONE: AtomicU64 = AtomicU64::new(0);
 static OFF_REFUSED: AtomicU64 = AtomicU64::new(0);
 /// The frame's place as the game made it (before any offset), f32 bits, and calls seen.
 static SEEN_AT: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// All that the same call then put on that place (f32 bits): the headset's offset, the arm of the
+/// view from behind, a scope, the eye's swing. The game says its camera where the frame was left,
+/// so what compares the two (lead.rs, `Verify`) must know of it.
+static SEEN_MOVED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static SEEN_N: AtomicU64 = AtomicU64::new(0);
 /// The host's game block (VRG1, lib.rs) and the headset pose last applied to the camera
 /// (its seq, 0: none): each frame built here is stamped there for the host (agreed with the
@@ -997,6 +1001,15 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         } else {
             global_cam(delta);
         }
+        // For the check of the frames (`seen_moved`); a view of our own is not checked.
+        for (w, v) in SEEN_MOVED.iter().zip(delta) {
+            let v = if own.is_none() && v.is_finite() {
+                v
+            } else {
+                0.0
+            };
+            w.store(v.to_bits(), Ordering::Relaxed);
+        }
         // 0.9.143: the camera as drawn, for the host (same count as this frame's stamp).
         // (0.9.190) Its shape: narrower than the picture only on the headset's own view, and when
         // the host can be told.
@@ -1239,6 +1252,11 @@ pub fn seen() -> (Option<[f32; 3]>, u64) {
     let n = SEEN_N.load(Ordering::Relaxed);
     let at: [f32; 3] = core::array::from_fn(|k| f32::from_bits(SEEN_AT[k].load(Ordering::Relaxed)));
     ((n > 0 && at.iter().all(|v| v.is_finite())).then_some(at), n)
+}
+
+/// What the newest frame's place was moved by after the game made it (world, m): see `SEEN_MOVED`.
+pub fn seen_moved() -> [f32; 3] {
+    core::array::from_fn(|k| f32::from_bits(SEEN_MOVED[k].load(Ordering::Relaxed)))
 }
 
 pub fn offset_note() -> String {

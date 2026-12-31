@@ -1020,6 +1020,13 @@ pub fn head_note() -> String {
 /// movement put on it. The frame's place is not in world numbers: the game draws round a nearby
 /// origin (viewport1 test: frame (-1.21, -25.99, 3.57) for the camera at (-2337.21, -5529.99,
 /// 3.57)), so the height must match and the origin (the camera less the frame) must hold still.
+///
+/// The frame's place is the one the game made, before this mod moved it; the camera's is what the
+/// game says it drew, and that can be the frame as this mod left it. With the headset's few
+/// centimetres that stayed within [`VERIFY_M`]; the arm of the view from behind (third.rs) is
+/// metres long, and the check failed as soon as the arm went on (seen in the game: the view went
+/// behind the character and back twice a second). So the move is given too, and a camera that is
+/// where the frame was made or where it was moved to is the frame's.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Verify {
     pub good: u32,
@@ -1034,22 +1041,36 @@ impl Verify {
         origin: None,
     };
 
-    pub fn sample(&mut self, frame: Option<[f32; 3]>, camera: Vec3) {
+    /// One look: the frame's place as the game made it, what this mod then moved it by (`moved`,
+    /// world; `viewport::seen_moved`), and where the game says its camera is.
+    pub fn sample(&mut self, frame: Option<[f32; 3]>, moved: [f32; 3], camera: Vec3) {
         let Some(f) = frame else { return };
         let o = camera - Vec3::new(f[0], f[1], f[2]);
-        if !o.is_finite() {
+        let m = Vec3::new(moved[0], moved[1], moved[2]);
+        if !o.is_finite() || !m.is_finite() {
             self.bad = self.bad.saturating_add(1);
             return;
         }
-        let same = self
-            .origin
-            .is_some_and(|p| (o.x - p.x).abs() < VERIFY_M && (o.y - p.y).abs() < VERIFY_M);
-        if o.z.abs() < VERIFY_M && same {
+        // The origin, if the camera is said where the frame was moved to, or where it was made:
+        // the one that is level with the frame and nearest where the origin was.
+        let level = |o: &Vec3| o.z.abs() < VERIFY_M;
+        let ways = [o - m, o];
+        let off = |o: &Vec3| {
+            self.origin
+                .map_or(f32::INFINITY, |p| (o.x - p.x).abs().max((o.y - p.y).abs()))
+        };
+        let best = if off(&ways[1]) < off(&ways[0]) {
+            ways[1]
+        } else {
+            ways[0]
+        };
+        if level(&best) && off(&best) < VERIFY_M {
             self.good = self.good.saturating_add(1);
+            self.origin = Some(best);
         } else {
             self.bad = self.bad.saturating_add(1);
+            self.origin = Some(*ways.iter().find(|o| level(o)).unwrap_or(&o));
         }
-        self.origin = Some(o);
     }
 
     pub fn ok(&self) -> bool {
@@ -1645,22 +1666,73 @@ mod tests {
         // The camera walks; the frame is drawn round a far origin that holds still.
         for i in 0..31 {
             let cam = Vec3::new(-2337.0 + 0.05 * i as f32, -5530.0, 3.57);
-            v.sample(Some([cam.x + 2336.0, cam.y + 5504.0, 3.57]), cam);
+            v.sample(Some([cam.x + 2336.0, cam.y + 5504.0, 3.57]), [0.0; 3], cam);
         }
         assert!(v.ok(), "{v:?}");
         // A frame at another height, or an origin that jumps every time: not the camera's.
         let mut w = Verify::NEW;
         for i in 0..40 {
             let cam = Vec3::new(10.0, 20.0, 30.0);
-            w.sample(Some([i as f32, 0.0, 30.0]), cam);
+            w.sample(Some([i as f32, 0.0, 30.0]), [0.0; 3], cam);
         }
         assert!(!w.ok());
         let mut z = Verify::NEW;
         for _ in 0..40 {
-            z.sample(Some([0.0, 0.0, 31.0]), Vec3::new(0.0, 0.0, 30.0));
+            z.sample(Some([0.0, 0.0, 31.0]), [0.0; 3], Vec3::new(0.0, 0.0, 30.0));
         }
         assert!(!z.ok());
-        z.sample(None, Vec3::new(0.0, 0.0, 30.0));
+        z.sample(None, [0.0; 3], Vec3::new(0.0, 0.0, 30.0));
         assert_eq!(z.bad, 40);
+    }
+
+    #[test]
+    fn the_arm_of_the_view_from_behind_does_not_fail_the_check() {
+        // As played: the arm (-4.74, 0.23, 0.55) m, and the game says its camera where the frame
+        // was left, arm and all. First person first, the frame hardly moved.
+        let origin = Vec3::new(-2336.0, -5504.0, 0.0);
+        let frame = |i: u32| [-1.0 + 0.05 * i as f32, -26.0, 3.57];
+        let at = |f: [f32; 3], by: [f32; 3]| {
+            origin + Vec3::new(f[0] + by[0], f[1] + by[1], f[2] + by[2])
+        };
+        let mut v = Verify::NEW;
+        for i in 0..40 {
+            let lean = [0.02, 0.01, -0.03];
+            v.sample(Some(frame(i)), lean, at(frame(i), lean));
+        }
+        assert!(v.ok(), "{v:?}");
+        let bad = v.bad;
+        // The arm goes on, and turns round the character as the stick turns the view.
+        for i in 40..400 {
+            let a = 0.02 * i as f32;
+            let arm = [-4.74 * libm::cosf(a), 4.74 * libm::sinf(a), 0.55];
+            v.sample(Some(frame(i)), arm, at(frame(i), arm));
+            assert!(v.ok(), "{i}: {v:?}");
+        }
+        assert_eq!(v.bad, bad);
+        assert!((v.origin.unwrap() - origin).length() < 0.01);
+        // The same if the game says its camera where the frame was made (not yet drawn moved).
+        for i in 400..500 {
+            v.sample(Some(frame(i)), [-4.74, 0.23, 0.55], at(frame(i), [0.0; 3]));
+        }
+        assert_eq!(v.bad, bad);
+        // Without knowing of the arm it fails, as it did: every look is a bad one.
+        let mut old = v;
+        for i in 500..540 {
+            let arm = [-4.74, 0.23, 0.55];
+            old.sample(Some(frame(i)), [0.0; 3], at(frame(i), arm));
+        }
+        assert_eq!(old.bad, bad + 40);
+        // And a frame that is not the camera's is still found out, arm or no arm: the camera is
+        // neither where it was made nor where it was moved to.
+        let mut w = Verify::NEW;
+        for i in 0..40 {
+            let arm = [-4.74, 0.23, 0.55];
+            w.sample(
+                Some([i as f32 * 3.0, 0.0, 30.0]),
+                arm,
+                Vec3::new(10.0, 20.0, 30.0),
+            );
+        }
+        assert!(!w.ok());
     }
 }

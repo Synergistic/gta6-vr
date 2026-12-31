@@ -2772,6 +2772,14 @@ struct Frame {
     third_from: (u64, u64),
     third_said: bool,
     third_note: Option<String>,
+    /// When the frames' check first failed with the view behind the character (us; 0: it passes).
+    third_failing_us: u64,
+    /// When the last line about the view's state was made (us), whether the state has changed
+    /// since without one, and for the report: its changes, and those of them without a line.
+    third_line_us: u64,
+    third_owed: bool,
+    third_changes: u32,
+    third_quiet: u32,
 }
 
 /// See [`Frame::mv`].
@@ -3021,6 +3029,11 @@ impl Frame {
             third_from: (0, 0),
             third_said: false,
             third_note: None,
+            third_failing_us: 0,
+            third_line_us: 0,
+            third_owed: false,
+            third_changes: 0,
+            third_quiet: 0,
         }
     }
 
@@ -3080,7 +3093,7 @@ impl Frame {
         }
         pose::set_goals(0, [None; 2], [None; 2]);
         self.lead_off();
-        self.third_set(third::State::Off);
+        self.third_set(third::State::Off, viper_rt::sys::now_us());
         self.eye.forget();
         self.snap.off();
         self.turn_rx = None;
@@ -3925,7 +3938,7 @@ impl Frame {
             }
         }
         // From behind the character or from its eyes (third.rs): decided here for the whole call.
-        self.third_decide();
+        self.third_decide(now_us);
         self.turn_body_tick(now_us);
         self.follow_head(cam, now_us);
         self.lead_tick(now_us, body_yaw, body_pitch, pose, turned.then_some(rot));
@@ -5197,7 +5210,8 @@ impl Frame {
             // SAFETY: GET_FINAL_RENDERED_CAM_COORD takes no arguments and returns a Vec3.
             let drawn =
                 unsafe { raw::call(&cmd::GET_FINAL_RENDERED_CAM_COORD, &Args::new(), 2) }.vec3();
-            self.verify.sample(viewport::seen().0, drawn);
+            self.verify
+                .sample(viewport::seen().0, viewport::seen_moved(), drawn);
             let following = self.car_following;
             self.car.note_eye(eye_on_ped(t.ped, drawn), following);
         }
@@ -5237,24 +5251,49 @@ impl Frame {
         )
     }
 
-    /// What the view is from now on (third.rs), said in the log when it changes. Going behind the
-    /// character or back, the camera is attached anew at its place and the headset's is taken anew.
-    fn third_set(&mut self, state: third::State) {
+    /// The line of the log for what the view is now (third.rs), for the timer to write.
+    fn third_say(&mut self, now_us: u64) {
+        let s = self.config.third_shape();
+        self.third_note = Some(match self.third_state {
+            third::State::On => alloc::format!(
+                "vr third: on (distance {:.2} m, height {:.2} m, side {:.2} m)",
+                s.distance,
+                s.height,
+                s.side
+            ),
+            third::State::Off => String::from("vr third: off"),
+            third::State::Not(why) => {
+                alloc::format!("vr third: first person for now: {}", why.text())
+            }
+        });
+        self.third_line_us = now_us.max(1);
+        self.third_owed = false;
+        if self.third_state == third::State::On {
+            // And once more, the first frame the arm is on (`third_tick`).
+            self.third_from = viewport::arm_counts();
+            self.third_said = false;
+        }
+    }
+
+    /// What the view is from now on (third.rs). A change is said in the log, but no more than one
+    /// line every `third::SAY_US`: changes that come sooner are counted for the report and the
+    /// state they left is said once that time is over (a line is a write on a game thread, and a
+    /// state that goes back and forth must not write one each time). Going behind the character
+    /// or back, the camera is attached anew at its place and the headset's is taken anew.
+    fn third_set(&mut self, state: third::State, now_us: u64) {
+        let may_say =
+            self.third_line_us == 0 || now_us.saturating_sub(self.third_line_us) >= third::SAY_US;
         if state != self.third_state {
             self.third_state = state;
-            let s = self.config.third_shape();
-            self.third_note = Some(match state {
-                third::State::On => alloc::format!(
-                    "vr third: on (distance {:.2} m, height {:.2} m, side {:.2} m)",
-                    s.distance,
-                    s.height,
-                    s.side
-                ),
-                third::State::Off => String::from("vr third: off"),
-                third::State::Not(why) => {
-                    alloc::format!("vr third: first person for now: {}", why.text())
-                }
-            });
+            self.third_changes = self.third_changes.saturating_add(1);
+            if may_say {
+                self.third_say(now_us);
+            } else {
+                self.third_quiet = self.third_quiet.saturating_add(1);
+                self.third_owed = true;
+            }
+        } else if self.third_owed && may_say {
+            self.third_say(now_us);
         }
         let on = state == third::State::On;
         if on != self.third {
@@ -5267,8 +5306,7 @@ impl Frame {
             self.third_moved = Vec3::new(0.0, 0.0, 0.0);
             self.third_z = third::Height::NEW;
             self.third_us = 0;
-            self.third_from = viewport::arm_counts();
-            self.third_said = false;
+            self.third_failing_us = 0;
             if !on {
                 viewport::set_arm(None);
                 // Back in first person the place where the player stands is taken again from
@@ -5281,7 +5319,9 @@ impl Frame {
     /// One hook call: whether the view is from behind the character (`camera = "third"`), with
     /// all it needs: on foot, the camera attached to the character, and the picture's frames known
     /// to be the camera's (lead.rs), where the arm goes. Else it is the first-person one.
-    fn third_decide(&mut self) {
+    /// Once behind, a check that stops passing takes the view back only if it goes on failing
+    /// (`third::held`); the arm still goes on no frame of another field of view meanwhile.
+    fn third_decide(&mut self, now_us: u64) {
         use third::{State, Why};
         let cfg = self.config;
         let state = if !cfg.third {
@@ -5299,16 +5339,21 @@ impl Frame {
                         State::Not(Why::Placed)
                     } else if !viewport::hooked() {
                         State::Not(Why::NoHook)
-                    } else if !self.verify.ok() {
-                        State::Not(Why::Unchecked)
-                    } else {
+                    } else if self.verify.ok()
+                        || (self.third && third::held(false, &mut self.third_failing_us, now_us))
+                    {
+                        if self.verify.ok() {
+                            self.third_failing_us = 0;
+                        }
                         State::On
+                    } else {
+                        State::Not(Why::Unchecked)
                     }
                 }
                 _ => State::Not(Why::NoPed),
             }
         };
-        self.third_set(state);
+        self.third_set(state, now_us);
     }
 
     /// The camera for the view from behind (third.rs): attached to the character once, over its
@@ -5369,7 +5414,8 @@ impl Frame {
             // SAFETY: GET_FINAL_RENDERED_CAM_COORD takes no arguments and returns a Vec3.
             let drawn =
                 unsafe { raw::call(&cmd::GET_FINAL_RENDERED_CAM_COORD, &Args::new(), 2) }.vec3();
-            self.verify.sample(viewport::seen().0, drawn);
+            self.verify
+                .sample(viewport::seen().0, viewport::seen_moved(), drawn);
         }
         // The headset's movement from where it was, one to one (kept while it gives no place).
         if let Some(p) = placed {
@@ -5766,7 +5812,8 @@ impl Frame {
                 unsafe { raw::call(&cmd::GET_FINAL_RENDERED_CAM_COORD, &Args::new(), 2) }.vec3();
             // The frame's place as the game made it (before this mod's offset) against where the
             // game says its camera is: the same, if the frame is the camera's.
-            self.verify.sample(viewport::seen().0, drawn);
+            self.verify
+                .sample(viewport::seen().0, viewport::seen_moved(), drawn);
             let following = self.car_following;
             self.car.note_eye(eye_on_ped(t.ped, drawn), following);
         }
@@ -6048,7 +6095,13 @@ impl Frame {
             self.eye_follow.snaps,
             screen::kept(),
             self.follow_room.line(),
-            self.wall.line()
+            format_args!(
+                "{} | third: {:?}, changes {} ({} of them with no line of their own)",
+                self.wall.line(),
+                self.third_state,
+                self.third_changes,
+                self.third_quiet
+            )
         )
     }
 
