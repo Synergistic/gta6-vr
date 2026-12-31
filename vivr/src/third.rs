@@ -1,5 +1,6 @@
-//! The view from behind the character (`camera = "third"`): the game as it is played on a flat
-//! screen, seen in the headset. On foot only so far: in a vehicle the view is the first-person one.
+//! The view from behind the character (`camera = "third"`) or the vehicle (`veh_camera = "third"`):
+//! the game as it is played on a flat screen, seen in the headset. Each of the two is chosen on
+//! its own: on foot and in a vehicle the view can be the first-person one or this one.
 //!
 //! The script camera stays on the screen, attached to the character once, at a point over its
 //! middle at about the height of the eyes (the pivot). It is not moved from there: attaching it
@@ -13,6 +14,12 @@
 //! where it was at the last recentre moves the view one to one. Nothing of the head's turn is
 //! smoothed; only the height the anchor takes from the character is (stairs, a jump).
 //!
+//! In a vehicle the anchor is behind and above the vehicle's own place, by the heading the view
+//! has there (the vehicle's, level, when the cockpit view is on: lib.rs, `cockpit_frame`), further
+//! away. Getting in or out with both views from behind, the anchor goes from one place to the other
+//! in a moment ([`Glide`]) and does not jump. Nothing stops the view at a wall yet, on foot or in a
+//! vehicle: it goes through them.
+//!
 //! No game calls here: lib.rs gives the numbers (tested below).
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +30,17 @@ use viper_rt::math::Vec3;
 pub const DISTANCE: (f32, f32, f32) = (1.0, 6.0, 2.5);
 pub const HEIGHT: (f32, f32, f32) = (-0.5, 2.0, 0.35);
 pub const SIDE: (f32, f32, f32) = (-1.0, 1.0, 0.30);
+/// In a vehicle (`third_veh_distance`, `third_veh_height`): behind the vehicle's own place and
+/// above it (m). No side there: the view is straight behind.
+pub const VEH_DISTANCE: (f32, f32, f32) = (2.0, 12.0, 5.0);
+pub const VEH_HEIGHT: (f32, f32, f32) = (0.0, 4.0, 1.2);
+/// A vehicle whose own place is further than this (m) from the character seated in it: the view
+/// is behind the character's place instead (the arm has its most, viewport.rs).
+pub const VEHICLE_MOST_M: f32 = 8.0;
+/// Getting in or out, the anchor takes this long (s) to go from one place to the other, and does
+/// not if they are further apart than `GLIDE_CUT_M` (taken somewhere else).
+const GLIDE_S: f32 = 0.8;
+const GLIDE_CUT_M: f32 = 25.0;
 /// The headset's movement moves the view at most this far from the anchor (m).
 pub const MOVED_MOST_M: f32 = 1.5;
 /// How quickly the anchor takes the character's height (s to cover about two thirds of a change).
@@ -40,7 +58,18 @@ pub struct Shape {
     pub side: f32,
 }
 
-/// The word of the settings files for `camera`: whether it says the view from behind.
+/// Which of the two settings counts now: the view from behind is asked for on foot (`foot`,
+/// `camera`) and in a vehicle (`vehicle`, `veh_camera`) each on its own.
+pub const fn wanted(foot: bool, vehicle: bool, on_foot: bool) -> bool {
+    if on_foot {
+        foot
+    } else {
+        vehicle
+    }
+}
+
+/// The word of the settings files for `camera` and `veh_camera`: whether it says the view from
+/// behind.
 pub fn parse(word: &str) -> Option<bool> {
     let w = word.trim().trim_matches('"').trim();
     let is = |names: &[&str]| names.iter().any(|n| w.eq_ignore_ascii_case(n));
@@ -65,7 +94,6 @@ pub const fn word(third: bool) -> &'static str {
 /// Why the view is the first-person one though the setting says the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
-    Vehicle,
     NoPed,
     LarpVr,
     Settings,
@@ -77,7 +105,6 @@ pub enum Why {
 impl Why {
     pub const fn text(self) -> &'static str {
         match self {
-            Why::Vehicle => "in a vehicle (the view from behind is on foot only so far)",
             Why::NoPed => "the player's character is not the one the camera is on",
             Why::LarpVr => "larpvr_view is on: larp-vr moves the view itself",
             Why::Settings => "it needs camera_lead and head_position on (VR menu > Picture > Advanced: Camera leads, Crouch and lean)",
@@ -88,8 +115,9 @@ impl Why {
     }
 }
 
-/// For the VR menu, when the view from behind is chosen (or a setting it needs is turned off
-/// while it is): what the player must turn on for it, by the rows' names. `None`: nothing.
+/// For the VR menu, when the view from behind is chosen, on foot or in a vehicle (`third`: either
+/// of them), or a setting it needs is turned off while it is: what the player must turn on for
+/// it, by the rows' names. `None`: nothing.
 pub const fn menu_notice(
     third: bool,
     camera_lead: bool,
@@ -174,18 +202,83 @@ pub fn moved(v: Vec3) -> Vec3 {
 }
 
 /// The arm: from where the camera is (`place`, from the character's own place, world axes) to the
-/// view, raised by `lift` (see [`Height`]) and moved as the headset is (`moved`). `None`: a number
-/// that does not read.
-pub fn arm(
-    place: Vec3,
-    heading: f32,
-    pivot: f32,
-    shape: Shape,
-    lift: f32,
-    moved: Vec3,
-) -> Option<Vec3> {
-    let v = anchor(heading, pivot, shape) - place + Vec3::new(0.0, 0.0, lift) + moved;
+/// view at `view` (from the same place: [`anchor`] or [`anchor_vehicle`], through [`Glide`]),
+/// raised by `lift` (see [`Height`]) and moved as the headset is (`moved`). `None`: a number that
+/// does not read.
+pub fn arm_to(view: Vec3, place: Vec3, lift: f32, moved: Vec3) -> Option<Vec3> {
+    let v = view - place + Vec3::new(0.0, 0.0, lift) + moved;
     v.is_finite().then_some(v)
+}
+
+/// The view's place in a vehicle, from the character's own (world axes): behind the vehicle's
+/// place (`vehicle`, from the character's) by the heading `heading` and above it. No pivot and
+/// no side: the heights are from the vehicle's own place.
+pub fn anchor_vehicle(vehicle: Vec3, heading: f32, distance: f32, height: f32) -> Vec3 {
+    vehicle
+        + anchor(
+            heading,
+            0.0,
+            Shape {
+                distance,
+                height,
+                side: 0.0,
+            },
+        )
+}
+
+/// The anchor between its place on foot and its place in a vehicle: getting in or out it goes from
+/// where it was to where it belongs now in [`GLIDE_S`], slowly at both ends. Only the place: the
+/// way the view looks is the head's, and is never eased.
+#[derive(Clone, Copy, Debug)]
+pub struct Glide {
+    from: Vec3,
+    last: Option<(bool, Vec3)>,
+    t: f32,
+}
+
+impl Glide {
+    pub const NEW: Glide = Glide {
+        from: Vec3::new(0.0, 0.0, 0.0),
+        last: None,
+        t: GLIDE_S,
+    };
+
+    /// Whether the anchor is on its way from one place to the other.
+    #[cfg(test)]
+    pub fn going(&self) -> bool {
+        self.t < GLIDE_S
+    }
+
+    /// One call, `dt` seconds after the last: the anchor belongs at `goal` now (from the
+    /// character's place, world axes), `seated` in a vehicle or not. Where it is.
+    pub fn step(&mut self, seated: bool, goal: Vec3, dt: f32) -> Vec3 {
+        if !goal.is_finite() {
+            return goal;
+        }
+        match self.last {
+            Some((was, at)) if was != seated => {
+                if (goal - at).length() < GLIDE_CUT_M {
+                    self.from = at;
+                    self.t = 0.0;
+                } else {
+                    self.t = GLIDE_S;
+                }
+            }
+            Some(_) => {}
+            None => self.t = GLIDE_S,
+        }
+        if dt.is_finite() && dt > 0.0 {
+            self.t = (self.t + dt).min(GLIDE_S);
+        }
+        let x = (self.t / GLIDE_S).clamp(0.0, 1.0);
+        let now = if x >= 1.0 {
+            goal
+        } else {
+            self.from + (goal - self.from) * (x * x * (3.0 - 2.0 * x))
+        };
+        self.last = Some((seated, now));
+        now
+    }
 }
 
 /// The height the anchor takes from the character, eased: the character goes up and down stairs
@@ -231,6 +324,18 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    /// The arm on foot, as lib.rs makes it.
+    fn arm(
+        place: Vec3,
+        heading: f32,
+        pivot: f32,
+        shape: Shape,
+        lift: f32,
+        moved: Vec3,
+    ) -> Option<Vec3> {
+        arm_to(anchor(heading, pivot, shape), place, lift, moved)
     }
 
     #[test]
@@ -281,9 +386,98 @@ mod tests {
 
     #[test]
     fn the_defaults_are_within_their_ranges() {
-        for (least, most, def) in [DISTANCE, HEIGHT, SIDE] {
+        for (least, most, def) in [DISTANCE, HEIGHT, SIDE, VEH_DISTANCE, VEH_HEIGHT] {
             assert!(least < most && (least..=most).contains(&def));
         }
+    }
+
+    #[test]
+    fn the_longest_arm_of_the_settings_goes_on_the_picture() {
+        // Behind a vehicle at the settings' most, the driver at the far end of it, the headset
+        // moved and the height behind: still an arm viewport.rs puts on a frame.
+        let most = libm::sqrtf(VEH_DISTANCE.1 * VEH_DISTANCE.1 + VEH_HEIGHT.1 * VEH_HEIGHT.1)
+            + VEHICLE_MOST_M
+            + MOVED_MOST_M
+            + HEIGHT_MOST_M
+            + 1.0;
+        assert!(most <= crate::viewport::ARM_MOST_M, "{most}");
+        // And on foot.
+        let foot = DISTANCE.1 + HEIGHT.1 + SIDE.1 + MOVED_MOST_M + HEIGHT_MOST_M + 1.0;
+        assert!(foot <= crate::viewport::ARM_MOST_M);
+    }
+
+    #[test]
+    fn on_foot_and_in_a_vehicle_are_chosen_each_on_its_own() {
+        // (camera, veh_camera, on foot) -> from behind.
+        assert!(wanted(true, false, true) && !wanted(true, false, false));
+        assert!(!wanted(false, true, true) && wanted(false, true, false));
+        assert!(wanted(true, true, true) && wanted(true, true, false));
+        assert!(!wanted(false, false, true) && !wanted(false, false, false));
+    }
+
+    #[test]
+    fn the_view_is_behind_and_above_the_vehicle() {
+        // The driver sits 0.4 m to the left of the vehicle's place and 0.3 m over it; heading 0.
+        let vehicle = Vec3::new(0.4, 0.0, -0.3);
+        let a = anchor_vehicle(vehicle, 0.0, 5.0, 1.2);
+        assert!(near(a, Vec3::new(0.4, -5.0, 0.9)));
+        // The vehicle turned a quarter to the left: behind it is +X.
+        let a = anchor_vehicle(vehicle, core::f32::consts::FRAC_PI_2, 5.0, 1.2);
+        assert!(near(a, Vec3::new(5.4, 0.0, 0.9)));
+        // The arm from a camera over the driver's middle to there, the headset's movement on top.
+        let place = Vec3::new(0.0, 0.0, 0.58);
+        let v = arm_to(a, place, 0.1, Vec3::new(0.0, 0.2, 0.0)).unwrap();
+        assert!(near(v, Vec3::new(5.4, 0.2, 0.42)));
+        assert!(arm_to(a, place, f32::NAN, Vec3::new(0.0, 0.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn getting_in_the_anchor_goes_over_and_does_not_jump() {
+        let foot = Vec3::new(0.3, -2.5, 1.0);
+        let seat = Vec3::new(0.4, -5.0, 0.9);
+        let mut g = Glide::NEW;
+        // The first call: where it belongs, at once (nothing to come from).
+        assert!(near(g.step(false, foot, 0.016), foot));
+        assert!(!g.going());
+        assert!(near(g.step(false, foot, 0.016), foot));
+        // Seated: it starts from where it was and gets there, never further in a call than the
+        // whole way would be in a tenth of the time.
+        let mut last = foot;
+        let mut calls = 0;
+        loop {
+            let now = g.step(true, seat, 0.016);
+            assert!((now - last).length() < (seat - foot).length() * 0.04);
+            last = now;
+            calls += 1;
+            if !g.going() {
+                break;
+            }
+            assert!(calls < 200);
+        }
+        assert!(near(last, seat));
+        assert!((calls as f32 * 0.016 - GLIDE_S).abs() < 0.02);
+        // Then it is where it belongs, wherever that goes (the vehicle turns): no easing.
+        let turned = Vec3::new(5.4, 0.0, 0.9);
+        assert!(near(g.step(true, turned, 0.016), turned));
+        // Out again half way through getting in: from where it is, not from either end.
+        let mut g = Glide::NEW;
+        g.step(false, foot, 0.016);
+        let mut mid = foot;
+        for _ in 0..25 {
+            mid = g.step(true, seat, 0.016);
+        }
+        let back = g.step(false, foot, 0.016);
+        assert!((back - mid).length() < 0.05);
+        // Taken somewhere else in the change: no way across the map.
+        let mut g = Glide::NEW;
+        g.step(false, foot, 0.016);
+        let far = Vec3::new(900.0, 0.0, 0.0);
+        assert!(near(g.step(true, far, 0.016), far));
+        // A place that does not read is given back as it is (no arm then), and nothing is kept.
+        assert!(!g
+            .step(true, Vec3::new(f32::NAN, 0.0, 0.0), 0.016)
+            .is_finite());
+        assert!(near(g.step(true, far, 0.016), far));
     }
 
     #[test]

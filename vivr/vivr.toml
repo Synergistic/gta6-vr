@@ -23,7 +23,8 @@ control_mode = "motion"
 #           moving your head moves the view (up to 1.5 m; recenter puts it back). You play with the
 #           buttons: the arms are the game's own and every hand gesture reads as off, as in
 #           "gamepad" above. No steps in the room, no crouching or leaning of the body.
-#           In a vehicle the view is the first-person one for now. Walls do not stop the view yet.
+#           This is the view on foot; a vehicle has its own choice (veh_camera below).
+#           Walls do not stop the view yet: it goes through them.
 #           It needs camera_lead and head_position on (they are, unless changed).
 camera = "first"
 # With "third": how far behind the character the view is (1.0 to 6.0 m), how far above its eyes
@@ -31,6 +32,34 @@ camera = "first"
 third_distance = 2.5
 third_height = 0.35
 third_side = 0.30
+# The same choice in a vehicle (VR menu: Camera > Vehicle camera), on its own: any of the four
+# pairs works.
+# "first" = from the driver's (or the passenger's) eyes, in the cabin.
+# "third" = from behind the vehicle: the view turns with the vehicle and stays level (with
+#           veh_cockpit off it turns with the game's own camera instead), your head looks round
+#           from there and moving your head moves the view. The right stick pulled back looks at
+#           the vehicle from in front. The hands do nothing, as on foot (the host's own wheel_hand
+#           still steers with a grip closed where the wheel would be: turn it off in the host's
+#           settings if it gets in the way). The radar stays on the HUD panel. With both views
+#           "third", getting in or out the view goes from one place to the other in under a
+#           second; with one of each it changes at once. No wall or obstacle stops the view yet.
+veh_camera = "first"
+# With veh_camera = "third": how far behind the vehicle's middle the view is (2.0 to 12.0 m) and
+# how far above it (0.0 to 4.0 m).
+third_veh_distance = 5.0
+third_veh_height = 1.2
+# The game's slow-motion shot after a hard crash in a vehicle (VR menu: Camera > Crash cinematic).
+# The mod knows it by the game's clock: seated in a vehicle, with no menu and no weapon wheel
+# open, the clock running at about half its usual rate or less for half a second.
+# true  = the shot is shown: the VR view is given up as for the game's menu, the game's own
+#         camera is on the flat screen in front of you, and first person returns when the clock
+#         runs as usual again (15 s at most; at once if you leave the vehicle, die or open a
+#         menu). Any other slow motion while seated is shown the same way.
+# false = first person stays, and the mod asks the game for its normal speed while the clock is
+#         slow and for 3 s after (it can only ask for normal speed, never more). If the crash's
+#         slow motion is not the game's script time scale this does nothing: the log says which
+#         after one crash ("vr slowmo: WORKS ..." or "vr slowmo: DOES NOT WORK ...").
+crash_cinematic = true
 
 # The body crouches and leans with the headset (false = only the view moves).
 body_lean = true
@@ -186,6 +215,11 @@ guides = true
 hand_doors = true
 # Food and medicine from the left of your chest to your mouth: close the grip and go straight up.
 body_food = true
+# In a vehicle, first person: the game moves the character a little by itself now and then (it
+# leans ahead), and its headless body comes in front of your eyes. With this on, while its head
+# is more than 7 cm ahead of the seat's eye point its torso is not drawn (the arms and the legs
+# stay; needs body_shown = "torso" or "full"). The view never moves for it. Off until tried.
+veh_lean_hide = false
 # Motorbikes: your body's lean moves the rider's weight. Parachute: the view turns with it.
 bike_lean = true
 chute_turns = true

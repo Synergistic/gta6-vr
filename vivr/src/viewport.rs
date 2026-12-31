@@ -532,9 +532,10 @@ fn own() -> Option<Own> {
 // frame's place: the arm. It has its own way in, apart from the headset's movement ([`set_offset`],
 // under 2 m): it is metres long, and it must never go on a frame that is not our camera's.
 
-/// An arm longer than this (m) is not put on a frame: the settings' most, the headset's movement
-/// and the eased height together stay under it.
-pub const ARM_MOST_M: f32 = 10.0;
+/// An arm longer than this (m) is not put on a frame: the settings' most (behind a vehicle, the
+/// longest), the driver's place from the vehicle's, the headset's movement and the eased height
+/// together stay under it (tested in third.rs).
+pub const ARM_MOST_M: f32 = 25.0;
 const ARM_SLOTS: usize = 4;
 /// The arm (world, f32 bits) and the vertical field of view (degrees) of the frames it is for,
 /// written in turn by the per-call update (one writer: under `FRAME`) so that no frame has half of

@@ -19,7 +19,7 @@
 
 use alloc::format;
 use alloc::string::String;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use viper_rt::engine::{plausible, rd};
 use viper_rt::layout::game as g;
@@ -37,6 +37,82 @@ pub const CABIN_UP_M: f32 = 0.12;
 pub const FOLLOW_US: u64 = 2_500_000;
 /// ... smoothed this much (s): enough to take out a jolt, not to lag the move.
 pub const FOLLOW_TAU_S: f32 = 0.06;
+/// Getting in, it goes on following after that while the head bone still moves (a bus: up the
+/// steps and down on the seat takes longer than a car's door), `FOLLOW_MOST_US` at most: the
+/// seat's eye point is taken from a head that sits. Still: within `STILL_M` of where it was for
+/// `STILL_US`. (Seen 31-12-2026: a bus's eye point taken 2.5 s after getting in was 11 cm under
+/// where the head then sat, and the view came up at once 27 s later.)
+pub const FOLLOW_MOST_US: u64 = 6_000_000;
+const STILL_M: f32 = 0.025;
+const STILL_US: u64 = 500_000;
+/// (`veh_lean_hide`) The game's head bone this far (m) ahead of where the seat's eye point was
+/// taken from, for `LEAN_AFTER_US` (the road shakes the head a few centimetres, for less): the
+/// character leans into the picture, and its trunk is not drawn meanwhile. Back within the second
+/// number: drawn again, `LEAN_HOLD_US` later.
+const LEAN_ON_M: f32 = 0.07;
+const LEAN_OFF_M: f32 = 0.035;
+const LEAN_AFTER_US: u64 = 150_000;
+const LEAN_HOLD_US: u64 = 400_000;
+
+/// Until when (us) the character's trunk is not drawn (0: it is), and how many times it went.
+static LEAN_UNTIL: AtomicU64 = AtomicU64::new(0);
+static LEAN_TIMES: AtomicU32 = AtomicU32::new(0);
+
+/// Whether the character leans into the picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Lean {
+    since: u64,
+    on: bool,
+}
+
+impl Lean {
+    pub const NEW: Lean = Lean {
+        since: 0,
+        on: false,
+    };
+
+    /// One call at `now_us`: the head bone is `ahead` (m) of where the eye point was taken from
+    /// (`None`: not seated in first person, or not read). Whether it leans in.
+    pub fn step(&mut self, ahead: Option<f32>, now_us: u64) -> bool {
+        let Some(ahead) = ahead.filter(|a| a.is_finite()) else {
+            *self = Lean::NEW;
+            return false;
+        };
+        if self.on {
+            self.on = ahead > LEAN_OFF_M;
+            self.since = 0;
+        } else if ahead <= LEAN_ON_M {
+            self.since = 0;
+        } else if self.since == 0 {
+            self.since = now_us.max(1);
+        } else if now_us.saturating_sub(self.since) >= LEAN_AFTER_US {
+            self.on = true;
+        }
+        self.on
+    }
+}
+
+/// Every call, seated in first person: the character leans into the picture or not.
+pub fn set_leaning(on: bool, now_us: u64) {
+    if on {
+        if LEAN_UNTIL.swap(now_us + LEAN_HOLD_US, Ordering::Relaxed) == 0 {
+            LEAN_TIMES.fetch_add(1, Ordering::Relaxed);
+        }
+    } else if now_us >= LEAN_UNTIL.load(Ordering::Relaxed) {
+        LEAN_UNTIL.store(0, Ordering::Relaxed);
+    }
+}
+
+/// For the timer: the trunk is not to be drawn now. (Not told for a while: drawn again.)
+pub fn leaning(now_us: u64) -> bool {
+    let until = LEAN_UNTIL.load(Ordering::Relaxed);
+    until != 0 && now_us < until + LEAN_HOLD_US
+}
+
+/// For the report.
+pub fn lean_times() -> u32 {
+    LEAN_TIMES.load(Ordering::Relaxed)
+}
 /// Seated this long (us) with no seat change pending before the headset's place is taken as
 /// the seat's zero.
 pub const SEAT_SETTLE_US: u64 = 600_000;
@@ -335,6 +411,9 @@ pub struct Track {
     pub settled_since: u64,
     /// The head bone followed (smoothed, the ped's axes) while following.
     pub follow: Option<Vec3>,
+    /// Where the head bone was when it last moved (see [`STILL_M`]), and when (us; 0: not seen).
+    still_at: Option<Vec3>,
+    still_since: u64,
     /// Where the camera was last drawn from (world) and the largest jump while following and
     /// outside it, since the last report.
     pub last_eye: Option<Vec3>,
@@ -355,6 +434,8 @@ impl Track {
         pending: None,
         settled_since: 0,
         follow: None,
+        still_at: None,
+        still_since: 0,
         last_eye: None,
         jump_follow: 0.0,
         jump_other: 0.0,
@@ -373,6 +454,8 @@ impl Track {
             if was != inside {
                 self.changed_us = now_us.max(1);
                 self.follow = None;
+                self.still_at = None;
+                self.still_since = 0;
                 if inside {
                     self.ins += 1;
                 } else {
@@ -418,13 +501,25 @@ impl Track {
             self.changed_us += us;
         }
         self.follow = None;
+        self.still_at = None;
+        self.still_since = 0;
     }
 
     /// The picture follows the head bone now (a moment after getting in or out, or while a seat
-    /// change is pending).
+    /// change is pending). Getting in, also while the head bone is seen to move still.
     pub fn following(&self, now_us: u64) -> bool {
-        is_pending(self.pending)
-            || (self.changed_us != 0 && now_us.saturating_sub(self.changed_us) < FOLLOW_US)
+        if is_pending(self.pending) {
+            return true;
+        }
+        if self.changed_us == 0 {
+            return false;
+        }
+        let since = now_us.saturating_sub(self.changed_us);
+        since < FOLLOW_US
+            || (self.inside == Some(true)
+                && since < FOLLOW_MOST_US
+                && self.still_since != 0
+                && now_us.saturating_sub(self.still_since) < STILL_US)
     }
 
     /// The game has a seat for the ped to change to.
@@ -437,8 +532,17 @@ impl Track {
         self.settled_since != 0 && now_us.saturating_sub(self.settled_since) >= SEAT_SETTLE_US
     }
 
-    /// The head bone (the ped's axes), smoothed for following.
-    pub fn follow_head(&mut self, head: Vec3, dt_s: f32) -> Vec3 {
+    /// The head bone (the ped's axes) at `now_us`, smoothed for following.
+    pub fn follow_head(&mut self, head: Vec3, dt_s: f32, now_us: u64) -> Vec3 {
+        if head.is_finite() {
+            match self.still_at {
+                Some(at) if (head - at).length() <= STILL_M => {}
+                _ => {
+                    self.still_at = Some(head);
+                    self.still_since = now_us.max(1);
+                }
+            }
+        }
         let s = match self.follow {
             Some(s) if dt_s > 0.0 => s + (head - s) * (1.0 - libm::expf(-dt_s / FOLLOW_TAU_S)),
             Some(s) => s,
@@ -612,6 +716,105 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn a_lean_into_the_picture_is_seen_and_the_roads_shake_is_not() {
+        let mut l = Lean::NEW;
+        let mut t = 1_000_000u64;
+        // The road shakes the head 5 cm ahead and back: nothing.
+        for i in 0..200u32 {
+            t += 25_000;
+            assert!(!l.step(Some(0.05 * libm::sinf(i as f32 * 1.7)), t));
+        }
+        // A jolt of 10 cm for two frames: nothing either.
+        for _ in 0..2 {
+            t += 25_000;
+            assert!(!l.step(Some(0.10), t));
+        }
+        t += 25_000;
+        assert!(!l.step(Some(0.0), t));
+        // The character leans 15 cm ahead: seen within a quarter of a second, and for as long
+        // as it lasts, the head coming back a little now and then.
+        let mut seen = None;
+        for i in 0..80u32 {
+            t += 25_000;
+            let on = l.step(Some(if i % 11 == 10 { 0.05 } else { 0.15 }), t);
+            if on && seen.is_none() {
+                seen = Some(i);
+            }
+            assert!(seen.is_none() || on);
+        }
+        assert!(seen.is_some_and(|i| i <= 10), "{seen:?}");
+        // Back in the seat: over. Not seated, or the head not read: over at once.
+        t += 25_000;
+        assert!(!l.step(Some(0.01), t));
+        for _ in 0..10 {
+            t += 25_000;
+            l.step(Some(0.2), t);
+        }
+        assert!(l.step(Some(0.2), t));
+        assert!(!l.step(None, t));
+        assert!(!l.step(Some(f32::NAN), t));
+    }
+
+    #[test]
+    fn the_trunk_is_drawn_again_a_moment_after_the_lean() {
+        // (The only test that uses these statics.)
+        assert!(!leaning(1_000_000));
+        set_leaning(true, 1_000_000);
+        set_leaning(true, 1_025_000);
+        assert!(leaning(1_030_000));
+        assert_eq!(lean_times(), 1);
+        // Over: still not drawn for the hold, then drawn.
+        set_leaning(false, 1_050_000);
+        assert!(leaning(1_050_000));
+        set_leaning(false, 1_025_000 + LEAN_HOLD_US);
+        assert!(!leaning(1_025_000 + LEAN_HOLD_US));
+        // Told nothing more (the view given up): drawn.
+        set_leaning(true, 5_000_000);
+        assert_eq!(lean_times(), 2);
+        assert!(!leaning(5_000_000 + 2 * LEAN_HOLD_US));
+    }
+
+    #[test]
+    fn getting_in_the_head_is_followed_until_it_sits() {
+        let seat = Vec3::new(0.0, 0.05, 0.6);
+        let low = Vec3::new(0.0, 0.0, 0.3);
+        let got_in = || {
+            let mut t = Track::NEW;
+            t.step(false, None, 500_000);
+            t.step(true, Some(u32::MAX), 1_000_000);
+            t
+        };
+        // The head sits after `rise_us`, shaken by `shake` m: how long it was followed (us).
+        let followed = |mut t: Track, rise_us: f32, shake: f32| {
+            let mut now = 1_000_000u64;
+            while t.following(now) {
+                now += 25_000;
+                let k = ((now - 1_000_000) as f32 / rise_us).min(1.0);
+                let s = shake * libm::sinf(now as f32 * 1e-5);
+                t.follow_head(seat - low * (1.0 - k) + Vec3::new(0.0, s, s), 0.025, now);
+                assert!(now < 20_000_000);
+            }
+            now - 1_000_000
+        };
+        // A car: seated before the usual time is over. Followed for that time and no more.
+        assert!(followed(got_in(), 1.5e6, 0.0).abs_diff(FOLLOW_US) <= 25_000);
+        // A bus: still on its way up then. Followed until it has all but sat for half a second.
+        let bus = followed(got_in(), 4.0e6, 0.0);
+        assert!((4_200_000..4_700_000).contains(&bus), "{bus}");
+        // A head that never sits still (the road): not for ever.
+        assert!(followed(got_in(), 1.5e6, 0.05).abs_diff(FOLLOW_MOST_US) <= 25_000);
+        // Getting out it is the usual time, whatever the head does (it walks away).
+        let mut t = Track::NEW;
+        t.step(true, Some(u32::MAX), 500_000);
+        t.step(false, None, 1_000_000);
+        assert!(followed(t, 9.0e6, 0.05).abs_diff(FOLLOW_US) <= 25_000);
+        // No head read at all: the usual time.
+        let t = got_in();
+        assert!(t.following(1_000_000 + FOLLOW_US - 1));
+        assert!(!t.following(1_000_000 + FOLLOW_US));
     }
 
     #[test]
@@ -1052,9 +1255,9 @@ mod tests {
     #[test]
     fn following_smooths_and_jumps_are_kept_apart() {
         let mut t = Track::NEW;
-        let a = t.follow_head(Vec3::new(0.0, 0.0, 0.6), 0.0);
+        let a = t.follow_head(Vec3::new(0.0, 0.0, 0.6), 0.0, 1);
         assert!(near(a, Vec3::new(0.0, 0.0, 0.6)));
-        let b = t.follow_head(Vec3::new(0.0, 0.0, 0.0), 0.011);
+        let b = t.follow_head(Vec3::new(0.0, 0.0, 0.0), 0.011, 11_001);
         assert!(b.z < 0.6 && b.z > 0.0);
         t.note_eye(Vec3::new(0.0, 0.0, 0.0), false);
         t.note_eye(Vec3::new(0.1, 0.0, 0.0), true);

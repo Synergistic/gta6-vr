@@ -3,7 +3,9 @@
 //! the Quest controllers inside the headset or with the keyboard.
 //!
 //! **Opening it.** Ctrl+Alt+M (rebindable as `[keys] vr_menu`), or both thumbsticks pressed in
-//! and held half a second (host with the controllers' buttons, VRH1 flag bit 17).
+//! and held half a second (host with the controllers' buttons, VRH1 flag bit 17). An Xbox pad
+//! opens and moves it the same way (both sticks pressed and held, left stick or direction pad, A,
+//! B), with a host that tells the pad in the VRH1 flags, bits 22 to 28.
 //!
 //! **Moving in it.** Controllers: left stick up/down picks a row, left/right changes its value,
 //! A chooses (on/off, opens a page), B goes back (closes on the first page). Keyboard: arrows,
@@ -475,6 +477,8 @@ static VEHICLES: &[Item] = &[
         "In a car the left grip takes the wheel too, with the hand on it. Anywhere else it draws your pistol."),
     flag("Lean on the bike", "bike_lean", M, true,
         "On a motorbike or a bicycle, lean your body ahead or back to move the rider's weight."),
+    flag("Hide torso on lean", "veh_lean_hide", M, false,
+        "In a vehicle, when the character leans ahead by itself and its neck comes into your view: its torso is not drawn meanwhile (arms and legs stay). The view does not move."),
     flag("Turn with the chute", "chute_turns", M, true,
         "Under the parachute the view turns with the body. Off: it stays, and you turn your head."),
 ];
@@ -643,7 +647,8 @@ static ADJUST: &[Item] = &[
     ),
 ];
 
-/// From the character's eyes or from behind it (third.rs), and where behind.
+/// From the character's eyes or from behind it (third.rs), on foot and in a vehicle, and where
+/// behind; and the game's slow-motion shot after a crash (slowmo.rs).
 static CAMERA: &[Item] = &[
     Item {
         label: "Camera",
@@ -652,7 +657,7 @@ static CAMERA: &[Item] = &[
         src: M,
         kind: Kind::Choice(&[("First person", 0.0, "first"), ("Third person", 1.0, "third")]),
         def: 0.0,
-        desc: "Third person: you see your character from behind, on foot, and play with the buttons (the hands do nothing). In a vehicle the view is first person.",
+        desc: "On foot. Third person: you see your character from behind and play with the buttons (the hands do nothing). Walls do not stop the view yet. Vehicles have their own row below.",
     },
     num("Distance", "third_distance", M,
         (crate::third::DISTANCE.0, crate::third::DISTANCE.1, 0.1, 1), "m", crate::third::DISTANCE.2,
@@ -663,6 +668,23 @@ static CAMERA: &[Item] = &[
     num("To the side", "third_side", M,
         (crate::third::SIDE.0, crate::third::SIDE.1, 0.05, 2), "m", crate::third::SIDE.2,
         "Third person: how far to the right of the character the view is (negative = to the left)."),
+    Item {
+        label: "Vehicle camera",
+        key: "veh_camera",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("First person", 0.0, "first"), ("Third person", 1.0, "third")]),
+        def: 0.0,
+        desc: "In a vehicle. Third person: you see the vehicle from behind; the view turns with it and stays level, your head looks round, and the hands do nothing. Walls do not stop the view yet.",
+    },
+    num("Vehicle distance", "third_veh_distance", M,
+        (crate::third::VEH_DISTANCE.0, crate::third::VEH_DISTANCE.1, 0.25, 2), "m", crate::third::VEH_DISTANCE.2,
+        "Third person in a vehicle: how far behind the vehicle the view is."),
+    num("Vehicle height", "third_veh_height", M,
+        (crate::third::VEH_HEIGHT.0, crate::third::VEH_HEIGHT.1, 0.1, 1), "m", crate::third::VEH_HEIGHT.2,
+        "Third person in a vehicle: how far above the vehicle's middle the view is."),
+    flag("Crash cinematic", "crash_cinematic", M, true,
+        "After a hard crash in a vehicle the game shows a slow-motion shot of its own. On: it is shown on the flat screen in front of you, then first person returns. Off: you stay in first person and the mod asks the game for normal speed."),
 ];
 
 fn page_items(n: u8) -> &'static [Item] {
@@ -1054,11 +1076,28 @@ const BTN_DPAD_RIGHT: u32 = 1 << 7;
 /// VRG1 offset 60: counts up on every hook call while the menu is open (the host rests the pad).
 const GAME_MENU_BEAT: usize = 60;
 const STICK_ON: f32 = 0.6;
+/// VRH1 flags, bits 22 to 28 (a host that tells them; 0 from an older one): what a real pad does
+/// in this menu: left stick or direction pad up, down, left, right; A; B; both sticks pressed.
+const PAD_UP: u32 = 1 << 22;
+const PAD_DOWN: u32 = 1 << 23;
+const PAD_LEFT: u32 = 1 << 24;
+const PAD_RIGHT: u32 = 1 << 25;
+const PAD_SELECT: u32 = 1 << 26;
+const PAD_BACK: u32 = 1 << 27;
+const PAD_BOTH: u32 = 1 << 28;
+const PAD_ALL: u32 = 0x7F << 22;
+/// The pad's bits count while the block goes on changing (the host writes it on every headset
+/// frame while anything is held): a host that stopped must not leave a button held.
+const PAD_STALE_US: u64 = 500_000;
 
 static HANDS: AtomicUsize = AtomicUsize::new(0);
 static GAME_BLOCK: AtomicUsize = AtomicUsize::new(0);
 static NEXT_OPEN_US: AtomicU32 = AtomicU32::new(0);
 static BEAT: AtomicU32 = AtomicU32::new(0);
+/// The hands block's sequence number as last seen, and when it last changed (ms, never 0 once
+/// seen; a u32 of ms wraps after 49 days, as the retry clock above).
+static PAD_SEQ: AtomicU32 = AtomicU32::new(0);
+static PAD_SEQ_MS: AtomicU32 = AtomicU32::new(0);
 
 type OpenFileMappingW = unsafe extern "system" fn(u32, i32, *const u16) -> *mut c_void;
 type MapViewOfFile = unsafe extern "system" fn(*mut c_void, u32, u32, u32, usize) -> *mut c_void;
@@ -1165,6 +1204,36 @@ fn controllers() -> Option<([u32; 2], [f32; 2])> {
     None
 }
 
+/// What a real pad does in the menu (`PAD_*` bits), if the host tells it and is still writing.
+fn real_pad(now_us: u64) -> u32 {
+    let base = HANDS.load(Ordering::Relaxed);
+    if base == 0 || rd32(base, 0) != HANDS_MAGIC {
+        return 0;
+    }
+    for _ in 0..4 {
+        let s1 = rd32(base, 8);
+        if s1 & 1 == 1 {
+            continue;
+        }
+        core::sync::atomic::fence(Ordering::Acquire);
+        let flags = rd32(base, 12);
+        core::sync::atomic::fence(Ordering::Acquire);
+        if rd32(base, 8) != s1 {
+            continue;
+        }
+        let now_ms = ((now_us / 1000) as u32) | 1;
+        if PAD_SEQ.swap(s1, Ordering::Relaxed) != s1 {
+            // (The first look proves nothing: what is there may be long stale.)
+            let first = PAD_SEQ_MS.swap(now_ms, Ordering::Relaxed) == 0;
+            return if first { 0 } else { flags & PAD_ALL };
+        }
+        let at = PAD_SEQ_MS.load(Ordering::Relaxed);
+        let fresh = at != 0 && u64::from(now_ms.wrapping_sub(at)) * 1000 < PAD_STALE_US;
+        return if fresh { flags & PAD_ALL } else { 0 };
+    }
+    0
+}
+
 const VK_BACK: i32 = 0x08;
 const VK_RETURN: i32 = 0x0D;
 const VK_LEFT: i32 = 0x25;
@@ -1194,6 +1263,19 @@ pub(crate) fn on_hook_call(now_us: u64) {
             h.down = stick[1] < -STICK_ON || b[0] & BTN_DPAD_DOWN != 0;
             h.left = stick[0] < -STICK_ON || b[0] & BTN_DPAD_LEFT != 0;
             h.right = stick[0] > STICK_ON || b[0] & BTN_DPAD_RIGHT != 0;
+        }
+    }
+    // A real pad (told by the host apart from the controllers, and also without them).
+    let p = real_pad(now_us);
+    if p != 0 {
+        h.combo |= p & PAD_BOTH != 0 && (open || OWN_MENU.load(Ordering::Relaxed));
+        if open {
+            h.select |= p & PAD_SELECT != 0;
+            h.back |= p & PAD_BACK != 0;
+            h.up |= p & PAD_UP != 0;
+            h.down |= p & PAD_DOWN != 0;
+            h.left |= p & PAD_LEFT != 0;
+            h.right |= p & PAD_RIGHT != 0;
         }
     }
     if open && viper_rt::win32::focused_window().is_some() {
@@ -1457,6 +1539,11 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "third_distance" => c.third_distance,
         "third_height" => c.third_height,
         "third_side" => c.third_side,
+        "veh_lean_hide" => b(c.veh_lean_hide),
+        "veh_camera" => b(c.veh_third),
+        "third_veh_distance" => c.third_veh_distance,
+        "third_veh_height" => c.third_veh_height,
+        "crash_cinematic" => b(c.crash_show),
         "snap_turn" => c.snap_turn,
         "sharp" => b(c.sharp),
         "body_shown" => f32::from(c.body_shown),
@@ -1578,6 +1665,12 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "third_distance" => c.third_distance = v,
         "third_height" => c.third_height = v,
         "third_side" => c.third_side = v,
+        "veh_lean_hide" => c.veh_lean_hide = on,
+        "veh_camera" => c.veh_third = on,
+        "third_veh_distance" => c.third_veh_distance = v,
+        "third_veh_height" => c.third_veh_height = v,
+        // (The timer looks at it on its next run: lib.rs, `tick`.)
+        "crash_cinematic" => c.crash_show = on,
         "snap_turn" => c.snap_turn = v,
         "sharp" => c.sharp = on,
         "body_shown" => {
@@ -1700,9 +1793,14 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         }
     }
     // The view from behind (third.rs) cannot start without these: said here, not only in the log.
-    if matches!(item.key, "camera" | "camera_lead" | "head_position") {
+    if matches!(
+        item.key,
+        "camera" | "veh_camera" | "camera_lead" | "head_position"
+    ) {
         let c = shared.borrow().config;
-        if let Some(text) = crate::third::menu_notice(c.third, c.camera_lead, c.head_position) {
+        if let Some(text) =
+            crate::third::menu_notice(c.third || c.veh_third, c.camera_lead, c.head_position)
+        {
             let _ = g.notify(text);
             viper::log!("vr menu: {text}");
         }
@@ -2549,12 +2647,32 @@ mod tests {
         let rows: Vec<&str> = page_items(PAGE_CAMERA).iter().map(|i| i.key).collect();
         assert_eq!(
             rows,
-            ["camera", "third_distance", "third_height", "third_side"]
+            [
+                "camera",
+                "third_distance",
+                "third_height",
+                "third_side",
+                "veh_camera",
+                "third_veh_distance",
+                "third_veh_height",
+                "crash_cinematic"
+            ]
         );
-        let camera = &page_items(PAGE_CAMERA)[0];
-        for third in [false, true] {
-            let v = if third { 1.0 } else { 0.0 };
-            assert_eq!(crate::third::parse(&file_word(camera, v)), Some(third));
+        // On foot and in a vehicle: each row writes the words third.rs reads.
+        for row in [0, 4] {
+            let camera = &page_items(PAGE_CAMERA)[row];
+            for third in [false, true] {
+                let v = if third { 1.0 } else { 0.0 };
+                assert_eq!(crate::third::parse(&file_word(camera, v)), Some(third));
+            }
+        }
+        // The crash's row is a plain switch, on as it comes, as the settings are; what it
+        // writes is read by slowmo.rs.
+        let crash = &page_items(PAGE_CAMERA)[7];
+        assert!(matches!(crash.kind, Kind::Bool) && crash.def == 1.0);
+        for show in [false, true] {
+            let v = if show { 1.0 } else { 0.0 };
+            assert_eq!(crate::slowmo::parse(&file_word(crash, v)), Some(show));
         }
     }
 

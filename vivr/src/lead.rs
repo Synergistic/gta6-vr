@@ -61,6 +61,11 @@ const REST_FROM_M: f32 = 0.10;
 const REST_US: u64 = 2_000_000;
 const REST_THERE_M: f32 = 0.02;
 const REST_TAU_S: f32 = 0.35;
+/// Seated ([`EyePoint::seated`]) a stance that changed does not take the eye point there at
+/// once: it goes over this smoothly (s), until this near (m). Only the place of the view: the way
+/// it looks is the head's.
+const SEAT_TAU_S: f32 = 0.6;
+const SEAT_THERE_M: f32 = 0.01;
 /// Swimming: see [`EyePoint::swim`].
 pub const SWIM_SLACK_M: f32 = 0.12;
 const SWIM_TAU_S: f32 = 0.12;
@@ -329,6 +334,9 @@ pub struct EyePoint {
     /// Since when (us) the still head is a little away, and whether the eye point goes to it.
     rest_since: u64,
     resting: bool,
+    /// Seated: a changed stance is gone to smoothly (`gentle`), and it is on its way there now.
+    gentle: bool,
+    gliding: bool,
 }
 
 impl EyePoint {
@@ -341,7 +349,17 @@ impl EyePoint {
         far_since: 0,
         rest_since: 0,
         resting: false,
+        gentle: false,
+        gliding: false,
     };
+
+    /// One reading of the head bone as [`EyePoint::step`], seated in a vehicle: when the stance
+    /// has changed (an eye point taken before the character sat as it then does), the eye point
+    /// goes to the head bone's new place in a moment and does not jump there.
+    pub fn seated(&mut self, head: Option<Vec3>, dt_s: f32, now_us: u64) -> Option<Vec3> {
+        self.gentle = true;
+        self.step(head, dt_s, now_us)
+    }
 
     pub fn forget(&mut self) {
         *self = EyePoint::NEW;
@@ -384,6 +402,7 @@ impl EyePoint {
     /// One reading of the head bone as [`EyePoint::step`], going with it while the game changes
     /// the stance. Returns the anchor.
     pub fn follow(&mut self, head: Option<Vec3>, dt_s: f32, now_us: u64) -> Option<Vec3> {
+        (self.gentle, self.gliding) = (false, false);
         let head = head.filter(|h| h.is_finite());
         let (Some(a), true) = (self.anchor, dt_s > 0.0) else {
             return self.step(head, dt_s, now_us);
@@ -434,6 +453,16 @@ impl EyePoint {
             self.smooth = Some(s);
             match self.anchor {
                 None => self.anchor = Some(s),
+                Some(a) if self.gliding => {
+                    let a = if dt_s > 0.0 {
+                        a + (s - a) * (1.0 - libm::expf(-dt_s / SEAT_TAU_S))
+                    } else {
+                        a
+                    };
+                    self.anchor = Some(a);
+                    self.away_since = 0;
+                    self.gliding = (s - a).length() > SEAT_THERE_M;
+                }
                 Some(a) => {
                     let side = libm::sqrtf((s.x - a.x) * (s.x - a.x) + (s.y - a.y) * (s.y - a.y));
                     let steady = (h - s).length() <= STEADY_M;
@@ -446,7 +475,11 @@ impl EyePoint {
                         if self.away_since == 0 {
                             self.away_since = now_us.max(1);
                         } else if now_us.saturating_sub(self.away_since) >= RELEVEL_US {
-                            self.anchor = Some(s);
+                            if self.gentle {
+                                self.gliding = true;
+                            } else {
+                                self.anchor = Some(s);
+                            }
                             self.away_since = 0;
                             self.relevels += 1;
                         }
@@ -1622,6 +1655,47 @@ mod tests {
         let ahead = Vec3::new(0.0, 0.18, 0.60);
         assert_eq!(e.step(Some(ahead), 0.02, 90_000_000), Some(sat));
         assert_eq!(e.step(Some(ahead), 0.02, 90_020_000), Some(sat));
+    }
+
+    #[test]
+    fn seated_a_changed_stance_is_gone_to_and_not_jumped_to() {
+        // As seen in a bus: the eye point taken at 0.514, the head then sits at 0.62.
+        let low = Vec3::new(-0.093, 0.1, 0.514);
+        let sat = Vec3::new(-0.093, 0.1, 0.62);
+        let mut e = EyePoint::NEW;
+        e.seated(Some(low), 0.0, 1);
+        let (mut now, mut last, mut most) = (1u64, low, 0.0f32);
+        let mut started = None;
+        for i in 0..400 {
+            now += 16_000;
+            let a = e.seated(Some(sat), 0.016, now).unwrap();
+            most = most.max((a - last).length());
+            if started.is_none() && e.relevels == 1 {
+                started = Some(i);
+            }
+            last = a;
+        }
+        // It was seen as a change of stance (once), within a few seconds.
+        assert_eq!(e.relevels, 1);
+        assert!(started.is_some_and(|i| i < 200), "{started:?}");
+        // It got there, a few millimetres a call at most (11 cm at once before).
+        assert!((last - sat).length() < 0.012, "{last:?}");
+        assert!(most < 0.004, "{most}");
+        // On foot the same change is taken at once, as before.
+        let mut f = EyePoint::NEW;
+        f.step(Some(low), 0.0, 1);
+        let (mut now, mut most) = (1u64, 0.0f32);
+        let mut last = low;
+        for _ in 0..400 {
+            now += 16_000;
+            let a = f.step(Some(sat), 0.016, now).unwrap();
+            most = most.max((a - last).length());
+            last = a;
+        }
+        assert!(most > 0.08);
+        // And on foot again after a seat, nothing of the seat's way is left.
+        e.follow(Some(sat), 0.016, now);
+        assert!(!e.gentle && !e.gliding);
     }
 
     #[test]

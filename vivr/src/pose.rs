@@ -4822,6 +4822,9 @@ pub const SHOW_HANDS: u8 = 1;
 pub const SHOW_ARMS: u8 = 2;
 pub const SHOW_TORSO: u8 = 3;
 pub const SHOW_FULL: u8 = 4;
+/// Not a word of the settings: the arms and the legs, without the trunk between them, while the
+/// character leans into the picture in a vehicle (`veh_lean_hide`, car.rs; asked by the timer).
+pub const SHOW_LIMBS: u8 = 5;
 
 /// Part of the body is not to be drawn: asked for by the timer while the VR view is on (lib.rs),
 /// with the clock then and what is shown. Not asked again for [`AWAY_ASKED_US`], it is over.
@@ -4857,7 +4860,7 @@ fn bone_add(set: &mut BoneSet, b: usize) {
 /// (`body_shown`) The timer's word, every run while the VR view is on: what of the body is drawn
 /// (`now`: the clock, us). [`SHOW_NONE`] and [`SHOW_FULL`] are not this module's doing.
 pub fn set_body_shown(mode: u8, now: u64) {
-    let part = matches!(mode, SHOW_HANDS | SHOW_ARMS | SHOW_TORSO);
+    let part = matches!(mode, SHOW_HANDS | SHOW_ARMS | SHOW_TORSO | SHOW_LIMBS);
     AWAY_MODE.store(u32::from(mode), Ordering::Relaxed);
     AWAY_ASKED.store(if part { now.max(1) } else { 0 }, Ordering::Relaxed);
 }
@@ -4919,11 +4922,20 @@ fn away_plan(rig: &Rig, grip: Option<&Grip>, mode: u8) -> Option<Away> {
             rest_goes: false,
         });
     }
-    if mode != SHOW_HANDS && mode != SHOW_ARMS {
+    if mode != SHOW_HANDS && mode != SHOW_ARMS && mode != SHOW_LIMBS {
         return None;
     }
     // Everything goes but the hands (or the arms), what hangs from them and the weapon's bone.
     let mut keep = [0u64; AWAY_WORDS];
+    // ([`SHOW_LIMBS`]) And the legs, where they are known: only the trunk goes.
+    if mode == SHOW_LIMBS {
+        for leg in rig.legs.iter().filter(|l| l.ok != 0) {
+            bone_add(&mut keep, usize::from(leg.thigh));
+            for b in &leg.below[..usize::from(leg.n).min(MAX_DESC)] {
+                bone_add(&mut keep, usize::from(*b));
+            }
+        }
+    }
     for arm in &rig.arms {
         if arm.ok == 0 {
             return None;
@@ -11759,6 +11771,15 @@ mod body_shown_tests {
         assert_eq!(gone(&p), [10, 11, 12, 13]);
         assert_eq!((p.to, p.rest_goes), ([10, 12], false));
         assert!(bone_in(&p.left, 11) && !bone_in(&p.left, 13));
+        // Leaning into the picture in a vehicle: what goes with the arms shown, but the legs.
+        let p = away_plan(&rig(), Some(&grip), SHOW_LIMBS).unwrap();
+        let arms = gone(&away_plan(&rig(), Some(&grip), SHOW_ARMS).unwrap());
+        let limbs = gone(&p);
+        assert!(!limbs.is_empty() && limbs.iter().all(|b| arms.contains(b)));
+        for b in [10, 11, 12, 13] {
+            assert!(arms.contains(&b) && !limbs.contains(&b));
+        }
+        assert_eq!(arms.len(), limbs.len() + 4);
         // Nothing or all of it is not this module's doing.
         assert!(away_plan(&rig(), None, SHOW_NONE).is_none());
         assert!(away_plan(&rig(), None, SHOW_FULL).is_none());

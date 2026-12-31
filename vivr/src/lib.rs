@@ -119,6 +119,7 @@ mod screen;
 mod seat;
 mod sharp;
 mod sidestep;
+mod slowmo;
 mod snap;
 mod spread;
 mod stock;
@@ -1708,6 +1709,18 @@ struct Config {
     third_distance: f32,
     third_height: f32,
     third_side: f32,
+    /// (`veh_camera = "third"`) The same in a vehicle, chosen on its own: this far behind the
+    /// vehicle's own place and above it (m).
+    veh_third: bool,
+    third_veh_distance: f32,
+    third_veh_height: f32,
+    /// (`crash_cinematic`, slowmo.rs) The game's slow-motion shot after a crash in a vehicle
+    /// is shown (flat, the VR camera given up meanwhile). Off: first person stays, and the game
+    /// is asked for its normal speed.
+    crash_show: bool,
+    /// (`veh_lean_hide`, car.rs) In a vehicle, first person: while the character leans into the
+    /// picture (an idle move of the game's), its trunk is not drawn; the arms and legs stay.
+    veh_lean_hide: bool,
     /// Snap turn (snap.rs): on foot with the headset, a flick of the right stick turns the view
     /// by this many degrees at once; 0 = the game's smooth turn.
     snap_turn: f32,
@@ -1875,6 +1888,11 @@ impl Config {
         third_distance: third::DISTANCE.2,
         third_height: third::HEIGHT.2,
         third_side: third::SIDE.2,
+        veh_third: false,
+        third_veh_distance: third::VEH_DISTANCE.2,
+        third_veh_height: third::VEH_HEIGHT.2,
+        crash_show: true,
+        veh_lean_hide: false,
         snap_turn: 0.0,
         veh_cockpit: true,
         veh_tilt: 1.0,
@@ -2055,6 +2073,17 @@ impl Config {
             third_distance: third_setting(m, "third_distance", third::DISTANCE),
             third_height: third_setting(m, "third_height", third::HEIGHT),
             third_side: third_setting(m, "third_side", third::SIDE),
+            veh_third: m
+                .setting("veh_camera")
+                .and_then(third::parse)
+                .unwrap_or(false),
+            third_veh_distance: third_setting(m, "third_veh_distance", third::VEH_DISTANCE),
+            third_veh_height: third_setting(m, "third_veh_height", third::VEH_HEIGHT),
+            crash_show: m
+                .setting("crash_cinematic")
+                .and_then(slowmo::parse)
+                .unwrap_or(true),
+            veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             snap_turn: f32_setting(m, "snap_turn", 0.0, 0.0, 90.0),
             veh_cockpit: bool_setting(m, "veh_cockpit", true),
             veh_tilt: f32_setting(m, "veh_tilt", 1.0, 0.0, 1.0),
@@ -2221,6 +2250,14 @@ struct State {
     cam: Option<Camera>,
     tick: Option<TaskId>,
     attached: Option<(usize, u32, bool)>,
+    /// The near plane the camera has is the one for the view from behind (third.rs).
+    clip_third: bool,
+    /// The game's clock against the real one (slowmo.rs), and whether the VR camera is given up
+    /// now for the game's slow-motion shot (`crash_cinematic = "show"`).
+    clock: slowmo::Clock,
+    cine: bool,
+    /// (`crash_cinematic = false`) The game is asked for its normal speed meanwhile.
+    cancel: slowmo::Cancel,
     /// The ped drawn invisible (`hide_body`), to show again: kept by handle, so a ped the game
     /// switched away from (another character) still gets its alpha back.
     hidden: Option<ScriptHandle>,
@@ -2767,6 +2804,13 @@ struct Frame {
     /// The height the view takes from the character, eased, and the last call's time (us).
     third_z: third::Height,
     third_us: u64,
+    /// Getting in or out with the view from behind in both: the anchor on its way between its
+    /// two places.
+    third_glide: third::Glide,
+    /// (`veh_lean_hide`) The character leaned into the picture at the last call (car.rs).
+    leans: car::Lean,
+    /// Whether the view was behind a vehicle at the last call (the change gets a line in the log).
+    third_seated: bool,
     /// For the log, once each time the view goes behind: the frames the arm had been put on and
     /// left off before, and whether the first one since was said.
     third_from: (u64, u64),
@@ -3026,6 +3070,9 @@ impl Frame {
             third_moved: Vec3::new(0.0, 0.0, 0.0),
             third_z: third::Height::NEW,
             third_us: 0,
+            third_glide: third::Glide::NEW,
+            leans: car::Lean::NEW,
+            third_seated: false,
             third_from: (0, 0),
             third_said: false,
             third_note: None,
@@ -3196,7 +3243,8 @@ impl Frame {
             },
             origin: [from(o.x), from(o.y)],
             fov: self.applied_fov,
-            near: self.config.near_clip_for(!t.on_foot),
+            // (From behind a vehicle the camera is not in its cabin.)
+            near: self.config.near_clip_for(!t.on_foot && !self.third),
             seq,
         }));
     }
@@ -3581,6 +3629,9 @@ impl Frame {
             return;
         }
         self.keep_screen(cam, now_us);
+        // From behind (the character, or the vehicle) or from the character's eyes (third.rs):
+        // decided here for the whole call, before the vehicle's frame is made for it.
+        self.third_decide(now_us);
         let cfg = self.config;
         let body_pitch = if cfg.mouse_pitch && gp.pitch.is_finite() {
             gp.pitch.clamp(-1.4, 1.4)
@@ -3788,7 +3839,7 @@ impl Frame {
         }
         self.back = back;
         lookback::set_beside(
-            back && !flies && self.target.is_some_and(|t| !t.on_foot && t.cabin),
+            back && !flies && !self.third && self.target.is_some_and(|t| !t.on_foot && t.cabin),
             now_us,
         );
         let make = |off: f32| {
@@ -3831,8 +3882,14 @@ impl Frame {
             };
             (vf, by, rot)
         };
+        // From behind a vehicle (third.rs) the view is straight behind it: no heading is kept
+        // from getting in.
+        let behind = self.third && veh_frame.is_some();
+        if behind {
+            self.car_off = 0.0;
+        }
         let (mut vf, mut by, mut rot) = make(self.car_off);
-        if switched && cfg.veh_keep_view && !cfg.veh_fade {
+        if switched && cfg.veh_keep_view && !cfg.veh_fade && !behind {
             if let Some(v) = self.view_yaw {
                 // Getting in or out: the view keeps looking where it looked.
                 let d = wrap_angle(v - rot.yaw);
@@ -3937,8 +3994,6 @@ impl Frame {
                 return;
             }
         }
-        // From behind the character or from its eyes (third.rs): decided here for the whole call.
-        self.third_decide(now_us);
         self.turn_body_tick(now_us);
         self.follow_head(cam, now_us);
         self.lead_tick(now_us, body_yaw, body_pitch, pose, turned.then_some(rot));
@@ -3959,6 +4014,7 @@ impl Frame {
             self.duck_until_us = now_us + DUCK_UP_US;
         }
         let seated_gun = self.config.veh_hold_body
+            && !self.third
             && !self.car.following(now_us)
             && now_us >= self.duck_until_us
             && self.target.is_some_and(|t| {
@@ -4789,7 +4845,7 @@ impl Frame {
             self.eye_head = head.filter(|h| t.on_foot && h.is_finite());
             if following {
                 if let Some(h) = head {
-                    let s = self.car.follow_head(h, edt);
+                    let s = self.car.follow_head(h, edt, now_us);
                     self.car_follow_eye = Some(lead::eye_point(s, eye_forward, eye_up));
                 }
             }
@@ -4830,7 +4886,8 @@ impl Frame {
                 } else if ducks && self.duck.holds() {
                     self.eye.anchor
                 } else {
-                    self.eye.step(head, edt, now_us)
+                    // Seated: a stance that changed is gone to in a moment, not jumped to.
+                    self.eye.seated(head, edt, now_us)
                 }
             };
             // (0.9.177) Hanging from the parachute too: the body swings well away from where
@@ -4850,12 +4907,29 @@ impl Frame {
             pose::set_crouched(crouched);
             ride::set_ducked(crouched && !pedask::SWIMMING.yes(now_us), now_us);
             if self.eye.relevels != before {
-                self.lead_note = Some(alloc::format!(
-                    "vr lead: the stance changed: the eye point goes to the head bone's new height {:.2} (change {})",
-                    anchor.map_or(0.0, |a| a.z),
-                    self.eye.relevels
-                ));
+                self.lead_note = Some(if t.on_foot {
+                    alloc::format!(
+                        "vr lead: the stance changed: the eye point goes to the head bone's new height {:.2} (change {})",
+                        anchor.map_or(0.0, |a| a.z),
+                        self.eye.relevels
+                    )
+                } else {
+                    alloc::format!(
+                        "vr lead: seated, the stance changed: the eye point goes over from height {:.2} to the head bone's {:.2}, smoothly (change {})",
+                        anchor.map_or(0.0, |a| a.z),
+                        self.eye.smooth.map_or(0.0, |s| s.z),
+                        self.eye.relevels
+                    )
+                });
             }
+            // (`veh_lean_hide`) The character leans into the picture (an idle move of the game's):
+            // its trunk is not drawn meanwhile (the timer, pose.rs). The view stays where it is.
+            let seated = cfg.veh_lean_hide && !t.on_foot && !following && !self.ducking;
+            let leans = self.leans.step(
+                head.zip(anchor).filter(|_| seated).map(|(h, a)| h.y - a.y),
+                now_us,
+            );
+            car::set_leaning(leans, now_us);
             if done && !t.on_foot {
                 let v = |p: Option<Vec3>| {
                     p.map_or(String::from("-"), |p| {
@@ -4863,9 +4937,10 @@ impl Frame {
                     })
                 };
                 let line = alloc::format!(
-                    "seated: the eye point is taken from the head at {} (the head now {})",
+                    "seated: the eye point is taken from the head at {} (the head now {}), {} ms after getting in",
                     v(anchor),
-                    v(head)
+                    v(head),
+                    now_us.saturating_sub(self.car.changed_us) / 1000
                 );
                 self.car_say(line);
             }
@@ -5090,7 +5165,13 @@ impl Frame {
         }
         // SAFETY: a live vehicle the game just gave as the player's.
         let b = unsafe { viper_rt::engine::basis(veh?) };
-        car::cockpit(b, self.config.veh_tilt, self.ride == ride::Ride::Flying)
+        // From behind the vehicle (third.rs) the view turns with it and stays level.
+        let tilt = if self.third {
+            0.0
+        } else {
+            self.config.veh_tilt
+        };
+        car::cockpit(b, tilt, self.ride == ride::Ride::Flying)
     }
 
     /// The frame the picture is drawn from in a vehicle: `veh_frame`, turned to what is behind
@@ -5226,9 +5307,10 @@ impl Frame {
     fn car_line(&mut self) -> String {
         let l = self.car_lean;
         alloc::format!(
-            "{}; ducked {} times; cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
+            "{}; ducked {} times; trunk not drawn for a lean {} times; cockpit {}; view kept {:.1} deg{}; headset in the cabin ({:.2}, {:.2}, {:.2}){}",
             self.car.describe(),
             self.duck.times,
+            car::lean_times(),
             if self.veh_frame.is_some() {
                 "on"
             } else {
@@ -5254,13 +5336,33 @@ impl Frame {
     /// The line of the log for what the view is now (third.rs), for the timer to write.
     fn third_say(&mut self, now_us: u64) {
         let s = self.config.third_shape();
+        let cfg = self.config;
+        let seated = self.target.is_some_and(|t| !t.on_foot);
         self.third_note = Some(match self.third_state {
+            third::State::On if seated => alloc::format!(
+                "vr third: on, behind the vehicle (distance {:.2} m, height {:.2} m; the view turns with {})",
+                cfg.third_veh_distance,
+                cfg.third_veh_height,
+                if cfg.veh_cockpit {
+                    "the vehicle, level"
+                } else {
+                    "the game's own camera: veh_cockpit is off"
+                }
+            ),
             third::State::On => alloc::format!(
                 "vr third: on (distance {:.2} m, height {:.2} m, side {:.2} m)",
                 s.distance,
                 s.height,
                 s.side
             ),
+            // First person here, the other view there: said, so the log shows the change.
+            third::State::Off if self.target.is_some() && (cfg.third || cfg.veh_third) => {
+                alloc::format!(
+                    "vr third: off: first person {} ({} = \"first\")",
+                    if seated { "in a vehicle" } else { "on foot" },
+                    if seated { "veh_camera" } else { "camera" }
+                )
+            }
             third::State::Off => String::from("vr third: off"),
             third::State::Not(why) => {
                 alloc::format!("vr third: first person for now: {}", why.text())
@@ -5306,6 +5408,8 @@ impl Frame {
             self.third_moved = Vec3::new(0.0, 0.0, 0.0);
             self.third_z = third::Height::NEW;
             self.third_us = 0;
+            self.third_glide = third::Glide::NEW;
+            self.third_seated = self.target.is_some_and(|t| !t.on_foot);
             self.third_failing_us = 0;
             if !on {
                 viewport::set_arm(None);
@@ -5316,26 +5420,28 @@ impl Frame {
         }
     }
 
-    /// One hook call: whether the view is from behind the character (`camera = "third"`), with
-    /// all it needs: on foot, the camera attached to the character, and the picture's frames known
-    /// to be the camera's (lead.rs), where the arm goes. Else it is the first-person one.
+    /// One hook call: whether the view is from behind the character (`camera = "third"`, on foot)
+    /// or the vehicle (`veh_camera = "third"`, seated), with all it needs: the camera attached to
+    /// the character, and the picture's frames known to be the camera's (lead.rs), where the arm
+    /// goes. Else it is the first-person one. Getting in or out with both, it stays on.
     /// Once behind, a check that stops passing takes the view back only if it goes on failing
     /// (`third::held`); the arm still goes on no frame of another field of view meanwhile.
     fn third_decide(&mut self, now_us: u64) {
         use third::{State, Why};
         let cfg = self.config;
-        let state = if !cfg.third {
+        let state = if !cfg.third && !cfg.veh_third {
             State::Off
         } else {
             match self.target {
                 Some(t) if viper_rt::engine::local_ped() == t.ped => {
-                    if !t.on_foot {
-                        State::Not(Why::Vehicle)
+                    if !third::wanted(cfg.third, cfg.veh_third, t.on_foot) {
+                        State::Off
                     } else if cfg.larpvr_view {
                         State::Not(Why::LarpVr)
                     } else if !cfg.camera_lead || !cfg.head_position {
                         State::Not(Why::Settings)
-                    } else if cfg.head_move == HeadMove::Coord {
+                    } else if t.on_foot && cfg.head_move == HeadMove::Coord {
+                        // (In a vehicle the camera is attached whatever head_move says.)
                         State::Not(Why::Placed)
                     } else if !viewport::hooked() {
                         State::Not(Why::NoHook)
@@ -5367,6 +5473,8 @@ impl Frame {
         self.car_following = false;
         self.car_follow_eye = None;
         self.ducking = false;
+        self.leans = car::Lean::NEW;
+        car::set_leaning(false, now_us);
         self.follow_us = now_us;
         pose::set_crouched(false);
         let off = Vec3::new(0.0, 0.0, t.base.z);
@@ -5384,9 +5492,10 @@ impl Frame {
         self.note_offset(off);
     }
 
-    /// One hook call with the view from behind the character (third.rs): the arm from where the
-    /// camera is to the view, on the picture. `heading` is the view's without the head (the right
-    /// stick, the snap turn): the head's turn never takes the view round the character.
+    /// One hook call with the view from behind the character or the vehicle (third.rs): the arm
+    /// from where the camera is to the view, on the picture. `heading` is the view's without the
+    /// head (on foot the right stick and the snap turn; seated the vehicle's own, or the game's
+    /// camera with `veh_cockpit` off): the head's turn never takes the view round the character.
     fn third_tick(
         &mut self,
         now_us: u64,
@@ -5405,10 +5514,24 @@ impl Frame {
         self.eye_follow.forget();
         self.eye_follow_us = 0;
         self.eye_shift = Vec3::new(0.0, 0.0, 0.0);
-        // The head is the game's own, and drawn; the radar stays on the panel.
+        // The head is the game's own, and drawn; the radar stays on the panel; nothing of the
+        // headset's place in a cabin.
         lead::set_head(None, false, 0);
         seat::publish(None);
         viewport::set_offset(None);
+        self.seat_ref = None;
+        self.car_lean = Vec3::new(0.0, 0.0, 0.0);
+        // Looking back from a vehicle (the right stick pulled): the view is in front of it,
+        // looking at it; the headset's movement goes by the way the view looks.
+        let heading = if self.back && !t.on_foot {
+            wrap_angle(heading + core::f32::consts::PI)
+        } else {
+            heading
+        };
+        // Got in or out with the view behind both: a line for it (`third_set`, when one may go).
+        if core::mem::replace(&mut self.third_seated, !t.on_foot) == t.on_foot {
+            self.third_owed = true;
+        }
         // (Not with the weapon wheel open: the game's camera is not ours then.)
         if self.wheel == wheel::Phase::Off {
             // SAFETY: GET_FINAL_RENDERED_CAM_COORD takes no arguments and returns a Vec3.
@@ -5438,15 +5561,33 @@ impl Frame {
             )
         };
         let lift = self.third_z.step(at.z, dt);
+        let cfg = self.config;
+        // Where the view belongs, from the character's own place: behind the character on foot,
+        // behind the vehicle's place seated (the character's, if the vehicle does not read).
+        let veh = self.ride_veh;
         let arm = self.applied_off.and_then(|o| {
-            third::arm(
-                r * o.x + f * o.y + u * o.z,
-                heading,
-                o.z,
-                self.config.third_shape(),
-                lift,
-                self.third_moved,
-            )
+            let goal = if t.on_foot {
+                third::anchor(heading, o.z, cfg.third_shape())
+            } else {
+                let from = if veh != 0 && viper_rt::engine::plausible(veh) {
+                    // SAFETY: the vehicle the game gave as the player's on this call
+                    // (`cockpit_frame`), checked to read as an entity.
+                    unsafe { viper_rt::engine::position(veh) - at }
+                } else {
+                    Vec3::new(0.0, 0.0, 0.0)
+                };
+                // (Too far for the arm, a ship's wheel, or not the player's vehicle: the view is
+                // behind the character's own place then.)
+                let from = if from.is_finite() && from.length() < third::VEHICLE_MOST_M {
+                    from
+                } else {
+                    Vec3::new(0.0, 0.0, 0.0)
+                };
+                third::anchor_vehicle(from, heading, cfg.third_veh_distance, cfg.third_veh_height)
+            };
+            // Getting in or out, the anchor goes over in a moment (only its place).
+            let view = self.third_glide.step(!t.on_foot, goal, dt);
+            third::arm_to(view, r * o.x + f * o.y + u * o.z, lift, self.third_moved)
         });
         viewport::set_arm(arm.map(|v| ([v.x, v.y, v.z], self.applied_fov)));
         // Once each time the view goes behind: the first frame the arm is on, or that it is on
@@ -5564,6 +5705,12 @@ impl Frame {
             self.lead_off();
             return;
         };
+        // From behind the character or the vehicle (third.rs): the head is the game's and is
+        // drawn, and nothing of the room is the character's; no seat, no lean in the cabin.
+        if self.third {
+            self.third_tick(now_us, t, body_yaw, body_pitch, placed);
+            return;
+        }
         if !t.on_foot {
             self.room.cut(now_us);
             self.follow_room.cut();
@@ -5600,12 +5747,6 @@ impl Frame {
                 viewport::set_offset(None);
                 seat::publish(None);
             }
-            return;
-        }
-        // From behind the character (third.rs): the head is the game's and is drawn, and nothing
-        // of the room is the character's.
-        if self.third {
-            self.third_tick(now_us, t, body_yaw, body_pitch, placed);
             return;
         }
         // SAFETY: `t.ped` is the live local player ped (checked above).
@@ -6877,11 +7018,16 @@ fn register(m: &mut Mod) {
         config.alternate_eyes
     );
     viper::log!(
-        "vr: settings camera={} third_distance={} third_height={} third_side={}",
+        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={}",
         third::word(config.third),
         config.third_distance,
         config.third_height,
-        config.third_side
+        config.third_side,
+        third::word(config.veh_third),
+        config.third_veh_distance,
+        config.third_veh_height,
+        slowmo::word(config.crash_show),
+        config.veh_lean_hide
     );
     // How the game is played (control.rs): over every gesture's own setting below.
     let controls = m
@@ -7141,6 +7287,10 @@ fn register(m: &mut Mod) {
         cam: None,
         tick: None,
         attached: None,
+        clip_third: false,
+        clock: slowmo::Clock::NEW,
+        cine: false,
+        cancel: slowmo::Cancel::NEW,
         hidden: None,
         undress: undress::Undress::default(),
         seen_on_screen: false,
@@ -8219,6 +8369,9 @@ fn toggle(g: &Game<'_>, shared: &Shared) -> Result<()> {
         st.enabled = true;
         st.paused_for_cutscene = false;
         st.other_view = OtherView::default();
+        st.clock = slowmo::Clock::NEW;
+        st.cancel = slowmo::Cancel::NEW;
+        st.cine = false;
         st.turning = false;
         st.turn_us = 0;
         st.turns = 0;
@@ -8570,6 +8723,9 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
         st.pending_off = false;
         st.paused_for_cutscene = false;
         st.other_view = OtherView::default();
+        st.clock = slowmo::Clock::NEW;
+        st.cancel = slowmo::Cancel::NEW;
+        st.cine = false;
         st.attached = None;
         (st.cam.take(), st.tick.take())
     };
@@ -8804,6 +8960,59 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     let held = held || map;
     // 0.9.187: nor does the game show its big map while the view is ours: only the marks on it.
     let menu = viewport::paused();
+    // The game's slow motion after a crash (slowmo.rs): seen by the game's clock, seated in a
+    // vehicle and alive, with no menu and no weapon wheel (which slows the clock itself).
+    // `crash_cinematic` on: the view is given up while it lasts, as for the menu below. Off:
+    // first person stays and the game is asked for its normal speed meanwhile.
+    let cine = {
+        let seated = g.player().is_ok_and(|me| {
+            me.vehicle().ok().flatten().is_some() && !me.death_state().is_ok_and(|d| d.is_dead())
+        });
+        let show = shared.borrow().config.crash_show;
+        let (news, slow, (ask, say)) = {
+            let mut st = shared.borrow_mut();
+            let counts = seated && !menu && !held && (!st.wheel || st.cine);
+            let news = st.clock.step(now_us, game_timer(), counts);
+            let slow = st.clock.slow();
+            (news, slow, st.cancel.step(now_us, slow, counts && !show))
+        };
+        match news {
+            Some(slowmo::News::Began { rate, usual }) => viper::log!(
+                "vr slowmo: in a vehicle the game's clock runs at {rate:.2} of the real one (usually {usual:.2}): {} (script cameras kept on or taken back {} times so far)",
+                if show {
+                    "the game's own shot is shown, flat, until it is over (crash_cinematic = true)"
+                } else {
+                    "first person stays and the game is asked for its normal speed (crash_cinematic = false)"
+                },
+                screen::kept()
+            ),
+            Some(slowmo::News::Over { ms }) => viper::log!(
+                "vr slowmo: the game's clock runs as usual again, {ms} ms after it was seen slow"
+            ),
+            None => {}
+        }
+        // Normal speed, by VIper's own call for it (the script time scale back to 1.0; nothing
+        // is held by it). Only while the clock was just seen slow: never else.
+        let refused = ask && g.set_slow_motion(None).is_err();
+        match say {
+            Some(slowmo::Say::Asks) => viper::log!(
+                "vr slowmo: asking the game for normal speed{}",
+                if refused {
+                    ": refused, the game is controlling time itself right now (asked again every frame)"
+                } else {
+                    ""
+                }
+            ),
+            Some(slowmo::Say::Back { ms }) => viper::log!(
+                "vr slowmo: WORKS: the clock was back at its usual rate {ms} ms after asking; asked on for a moment, then left alone"
+            ),
+            Some(slowmo::Say::Still) => viper::log!(
+                "vr slowmo: DOES NOT WORK: the clock is still slow a second after asking: this slow motion is not the script's time scale (or the game refuses); nothing more is asked while it lasts"
+            ),
+            None => {}
+        }
+        show && slow
+    };
     let (long, was, cam, blocked) = {
         let mut st = shared.borrow_mut();
         if !held {
@@ -8818,8 +9027,8 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             st.other_view.on || st.paused_for_cutscene,
         )
     };
-    let wheel = if menu || was {
-        menu || long
+    let wheel = if menu || cine || was {
+        menu || cine || long
     } else {
         // `None`: a hook call holds the camera right now: on the next run.
         let Some(flat) = wheel_step(
@@ -8833,7 +9042,12 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         };
         flat
     };
-    shared.borrow_mut().wheel = wheel;
+    {
+        let mut st = shared.borrow_mut();
+        st.wheel = wheel;
+        // (Kept while it is why the view is flat: the clock goes on being looked at.)
+        st.cine = wheel && (cine || (st.cine && was));
+    }
     if wheel {
         if was {
             return Ok(Flow::Continue);
@@ -8850,7 +9064,9 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             }
             f.lost.take()
         }) else {
-            shared.borrow_mut().wheel = false;
+            let mut st = shared.borrow_mut();
+            st.wheel = false;
+            st.cine = false;
             return Ok(Flow::Continue);
         };
         if let Some(lost) = lost {
@@ -8867,6 +9083,8 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
                 "vr: {}: flat while it is open",
                 if menu {
                     "the game's menu"
+                } else if cine {
+                    "the game's slow-motion shot"
                 } else if map {
                     "the markers"
                 } else {
@@ -8945,11 +9163,17 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     let cfg = shared.borrow().config;
     let in_vehicle = me.vehicle().ok().flatten().is_some();
     let key = (me.entity().address(), me.entity().slot(), in_vehicle);
-    if shared.borrow().attached != Some(key) {
+    // (From behind a vehicle, third.rs, the camera is not in its cabin: the near plane on foot.)
+    let behind = third::active();
+    let rekey = shared.borrow().attached != Some(key);
+    if rekey || shared.borrow().clip_third != behind {
+        shared.borrow_mut().clip_third = behind;
         let _ = cam.set_clip(
-            cfg.near_clip_for(in_vehicle),
+            cfg.near_clip_for(in_vehicle && !behind),
             g.rendered_clip().1.max(MIN_FAR_CLIP),
         );
+    }
+    if rekey {
         if in_vehicle || cfg.head_move != HeadMove::Coord {
             let _ = cam.attach_to(&me.entity(), cfg.offset_for(in_vehicle));
         } else {
@@ -9184,9 +9408,17 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     let from_beside = in_vehicle && lookback::beside(viper_rt::sys::now_us());
     // (`body_shown`) A part of the body is drawn: the pose's own doing (pose.rs), asked for anew
     // every run while the view is the headset's.
+    // (`veh_lean_hide`) Seated, while the character leans into the picture (car.rs): only its
+    // arms and legs, if more than that is shown.
+    let leaning = cfg.veh_lean_hide
+        && in_vehicle
+        && cfg.body_shown >= pose::SHOW_TORSO
+        && car::leaning(viper_rt::sys::now_us());
     pose::set_body_shown(
         if lost_screen || third {
             pose::SHOW_FULL
+        } else if leaning {
+            pose::SHOW_LIMBS
         } else {
             cfg.body_shown
         },
