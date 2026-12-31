@@ -80,11 +80,27 @@ impl Why {
             Why::Vehicle => "in a vehicle (the view from behind is on foot only so far)",
             Why::NoPed => "the player's character is not the one the camera is on",
             Why::LarpVr => "larpvr_view is on: larp-vr moves the view itself",
-            Why::Settings => "it needs camera_lead and head_position on",
+            Why::Settings => "it needs camera_lead and head_position on (VR menu > Picture > Advanced: Camera leads, Crouch and lean)",
             Why::Placed => "it needs the camera attached to the character (head_move is coord)",
             Why::NoHook => "the picture's hook is not in",
             Why::Unchecked => "the picture's frames are not checked as the camera's (yet)",
         }
+    }
+}
+
+/// For the VR menu, when the view from behind is chosen (or a setting it needs is turned off
+/// while it is): what the player must turn on for it, by the rows' names. `None`: nothing.
+pub const fn menu_notice(
+    third: bool,
+    camera_lead: bool,
+    head_position: bool,
+) -> Option<&'static str> {
+    if !third || (camera_lead && head_position) {
+        None
+    } else if !head_position {
+        Some("VR: Third person needs Picture > Advanced > Crouch and lean on")
+    } else {
+        Some("VR: Third person needs Picture > Advanced > Camera leads on")
     }
 }
 
@@ -194,6 +210,23 @@ mod tests {
 
     fn near(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn the_menu_says_what_the_view_from_behind_needs() {
+        // First person, or all it needs is on: nothing to say.
+        assert_eq!(menu_notice(false, false, false), None);
+        assert_eq!(menu_notice(true, true, true), None);
+        // Else the row to turn on is named.
+        assert!(menu_notice(true, true, false)
+            .unwrap()
+            .contains("Crouch and lean"));
+        assert!(menu_notice(true, false, true)
+            .unwrap()
+            .contains("Camera leads"));
+        assert!(menu_notice(true, false, false)
+            .unwrap()
+            .contains("Crouch and lean"));
     }
 
     #[test]

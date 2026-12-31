@@ -313,6 +313,12 @@ fn torso_ease(from: f32, to: f32, now: u64) -> f32 {
 }
 /// The viewport hook was asked for (lead.rs).
 static LEAD_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// Whether the headset's movement goes on the picture's frames (lead.rs): only with both settings.
+/// The picture's hook itself is put in either way: it also stamps each frame with its head pose.
+const fn picture_moves(camera_lead: bool, head_position: bool) -> bool {
+    camera_lead && head_position
+}
 /// The hook of the view's shape was asked for (viewport.rs, 0.9.190).
 static SHAPE_HOOK: AtomicBool = AtomicBool::new(false);
 static LENS_HOOKS: AtomicBool = AtomicBool::new(false);
@@ -9076,11 +9082,24 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             Err(e) => viper::log!("vr screen: no hook ({e}): the screen is taken back a frame later"),
         }
     }
-    // The headset's movement goes on the game's viewport (lead.rs): its hook, once.
-    if cfg.camera_lead && cfg.head_position && !LEAD_HOOK.swap(true, Ordering::AcqRel) {
+    // The picture's hook (viewport.rs), once, whatever the settings say: every frame the game
+    // builds is stamped there with the head pose it was drawn with, and the host shows each
+    // picture by that pose. Without it the host guesses the pose by `delay_frames` and the picture
+    // shakes as the head turns (it was only put in with `camera_lead` and `head_position`, so
+    // "Crouch and lean" off shook the view from the next start). The headset's movement goes on
+    // the frames only with those two on (lead.rs, `set_offset`).
+    if !LEAD_HOOK.swap(true, Ordering::AcqRel) {
+        let moves = picture_moves(cfg.camera_lead, cfg.head_position);
         match viewport::ensure() {
-            Ok(how) => viper::log!("vr lead: viewport hook {how}: the headset's movement can go on the picture once the frame is checked"),
-            Err(e) => viper::log!("vr lead: no viewport hook ({e}): the camera stays at the eye point, without the headset's movement"),
+            Ok(how) => viper::log!(
+                "vr lead: viewport hook {how}: each frame carries its head pose for the host; {}",
+                if moves {
+                    "the headset's movement can go on the picture once the frame is checked"
+                } else {
+                    "the headset's movement does not go on the picture (camera_lead or head_position is off)"
+                }
+            ),
+            Err(e) => viper::log!("vr lead: no viewport hook ({e}): the frames carry no head pose (the host goes by delay_frames: the picture may shake as the head turns) and the camera stays at the eye point, without the headset's movement"),
         }
     }
     // The view as wide as the headset sees (viewport.rs): its hook, once the headset asks for it.

@@ -3426,12 +3426,22 @@ impl<'a> Session<'a> {
                 let all = (copies - s.copies).max(1);
                 let f = shm::game_frame();
                 log!(
-                    "stats: pose tags: {:.1}/s by the frame the game built (mod's viewport hook), the rest of {:.1} copied/s by delay_frames; last frame {} pose {} fov {:.1}",
+                    "stats: pose tags: {:.1}/s by the frame the game built (mod's viewport hook), the rest of {:.1} copied/s by delay_frames; last frame {} pose {} fov {:.1}{}",
                     n as f32 / secs,
                     all as f32 / secs,
                     f.map_or(0, |f| f.count),
                     f.map_or(0, |f| f.seq),
-                    f.map_or(0.0, |f| f.fov_deg)
+                    f.map_or(0.0, |f| f.fov_deg),
+                    // The mod turns the camera with the head but stamps no frame: each picture's
+                    // pose is a guess, and the picture shakes as the head turns.
+                    if n == 0
+                        && shm::game_state()
+                            .is_some_and(|g| g.flags & shm::GAME_HEAD_DRIVEN != 0)
+                    {
+                        " | NO FRAME CARRIES ITS HEAD POSE: the mod's viewport hook is not in (see `vr lead: viewport hook` in vivr.log): the picture may shake as the head turns"
+                    } else {
+                        ""
+                    }
                 );
                 // (0.5.116) Under the headset's refresh, this says where the frames were lost.
                 let ms = |t: [u64; 2]| {

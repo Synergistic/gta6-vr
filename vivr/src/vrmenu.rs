@@ -307,7 +307,7 @@ static ADVANCED: &[Item] = &[
     flag("Camera leads", "camera_lead", M, true,
         "The view is your head and the body follows it. Off: the camera rides the character's head, as it first did. Scenes in 3D need it on."),
     flag("Crouch and lean", "head_position", M, true,
-        "When you really crouch or lean, the view moves with you. Scenes in 3D need it on."),
+        "When you really crouch or lean, the view moves with you. Leave it on: off, the view stays at one point however you move, and Third person and scenes in 3D do not work."),
     flag("Hide the head", "head_hide", M, true, "The character's head shrinks so it doesn't block the view."),
 ];
 
@@ -1697,6 +1697,14 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         // body.rs keeps its own switch: the row takes effect now, not only at the next start.
         if item.key == "body_lean" {
             crate::body::set_follow(on);
+        }
+    }
+    // The view from behind (third.rs) cannot start without these: said here, not only in the log.
+    if matches!(item.key, "camera" | "camera_lead" | "head_position") {
+        let c = shared.borrow().config;
+        if let Some(text) = crate::third::menu_notice(c.third, c.camera_lead, c.head_position) {
+            let _ = g.notify(text);
+            viper::log!("vr menu: {text}");
         }
     }
     let word = match item.key {
