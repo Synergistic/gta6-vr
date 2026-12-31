@@ -215,8 +215,8 @@ Se abre apretando los **dos sticks** o con **Ctrl + Alt + M**. El stick izquierd
 | Picture | Campo de visión, tamaño de imagen, 3D y pantalla plana |
 | HUD | Panel del HUD, radar en la muñeca, ocultar la cruz de apuntar y brillo |
 | Controllers | Vibración, zona muerta, tipo de giro, mirar atrás, volante con la mano, rueda de armas en 3D, coger cosas y lanzar |
-| Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano, y solo las manos (**Hands only**: el cuerpo oculto pero no las manos) |
-| Body | Calibrar, altura, largo de brazos y jugar sentado |
+| Game | Imagen nítida, giro del cuerpo, pasos laterales, comida del pecho, inclinarse en la moto, giro con el paracaídas, puertas con la mano y escalar con las manos |
+| Body | Calibrar, altura, largo de brazos, jugar sentado, cuánto cuerpo se ve (**Body shown**: nada, solo las manos, solo los brazos, torso y brazos, o todo) y quitar la ropa (**Hide clothes**) |
 | Weapons | Culata virtual, mira telescópica y su aumento, punto de mira, retroceso, balas rectas, cuchillos y bates |
 | Weapons > Reloading | Todo lo de recargar: cargador, corredera, palanca, bomba, cartuchos de uno en uno, abrir los cañones y los anillos de ayuda |
 | Weapons > Holding them | Dos manos, dedos según el arma y arma larga a la espalda |
