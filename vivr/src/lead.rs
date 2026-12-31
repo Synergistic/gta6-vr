@@ -66,6 +66,20 @@ const REST_TAU_S: f32 = 0.35;
 /// it looks is the head's.
 const SEAT_TAU_S: f32 = 0.6;
 const SEAT_THERE_M: f32 = 0.01;
+/// Seated, the head bone (smoothed) this far (m) above the eye point for this long (us), still or
+/// not: the character sat up (after hot-wiring a car, bent under the wheel: seen 31-12-2026, the
+/// view stayed low for 2.4 and 3.0 s, waiting for a head that held still while driving off), and
+/// the eye point goes up to it, smoothly. A bump or a look back is over sooner; going down
+/// stays the slower way.
+const SEAT_RISE_M: f32 = 0.05;
+const SEAT_RISE_US: u64 = 450_000;
+/// The engine started ([`EyePoint::reseat`]): the eye point goes with the head for this long
+/// (us) at least, this smoothly (s): the character sits up from the wires in that time.
+const RESEAT_US: u64 = 2_500_000;
+const RESEAT_TAU_S: f32 = 0.35;
+/// A rise goes on for this long (us) at least: a head that went up and comes down again takes
+/// the eye point back down with it (it is not left where the two met).
+const SEAT_RISE_FOR_US: u64 = 2_000_000;
 /// Swimming: see [`EyePoint::swim`].
 pub const SWIM_SLACK_M: f32 = 0.12;
 const SWIM_TAU_S: f32 = 0.12;
@@ -337,6 +351,12 @@ pub struct EyePoint {
     /// Seated: a changed stance is gone to smoothly (`gentle`), and it is on its way there now.
     gentle: bool,
     gliding: bool,
+    /// Seated: since when (us) the head is above the eye point (`SEAT_RISE_M`), and until when the
+    /// eye point goes with the head whatever it does (`RESEAT_US`).
+    rise_since: u64,
+    reseat_until: u64,
+    /// ... and that quickly (the engine's start), not as a stance that changed.
+    quick: bool,
 }
 
 impl EyePoint {
@@ -351,7 +371,22 @@ impl EyePoint {
         resting: false,
         gentle: false,
         gliding: false,
+        rise_since: 0,
+        reseat_until: 0,
+        quick: false,
     };
+
+    /// Seated, the engine has just started (a car hot-wired, or its key turned): the character
+    /// sits up now, and the eye point goes with its head from here for a moment, smoothly. Only
+    /// the place of the view. Nothing without an eye point.
+    pub fn reseat(&mut self, now_us: u64) {
+        if self.anchor.is_some() {
+            self.gentle = true;
+            self.gliding = true;
+            self.quick = true;
+            self.reseat_until = now_us + RESEAT_US;
+        }
+    }
 
     /// One reading of the head bone as [`EyePoint::step`], seated in a vehicle: when the stance
     /// has changed (an eye point taken before the character sat as it then does), the eye point
@@ -403,6 +438,7 @@ impl EyePoint {
     /// the stance. Returns the anchor.
     pub fn follow(&mut self, head: Option<Vec3>, dt_s: f32, now_us: u64) -> Option<Vec3> {
         (self.gentle, self.gliding) = (false, false);
+        (self.rise_since, self.reseat_until) = (0, 0);
         let head = head.filter(|h| h.is_finite());
         let (Some(a), true) = (self.anchor, dt_s > 0.0) else {
             return self.step(head, dt_s, now_us);
@@ -454,19 +490,37 @@ impl EyePoint {
             match self.anchor {
                 None => self.anchor = Some(s),
                 Some(a) if self.gliding => {
+                    let held = now_us < self.reseat_until;
+                    self.quick &= held;
+                    let tau = if self.quick { RESEAT_TAU_S } else { SEAT_TAU_S };
                     let a = if dt_s > 0.0 {
-                        a + (s - a) * (1.0 - libm::expf(-dt_s / SEAT_TAU_S))
+                        a + (s - a) * (1.0 - libm::expf(-dt_s / tau))
                     } else {
                         a
                     };
                     self.anchor = Some(a);
                     self.away_since = 0;
-                    self.gliding = (s - a).length() > SEAT_THERE_M;
+                    self.rise_since = 0;
+                    self.gliding = held || (s - a).length() > SEAT_THERE_M;
                 }
                 Some(a) => {
                     let side = libm::sqrtf((s.x - a.x) * (s.x - a.x) + (s.y - a.y) * (s.y - a.y));
                     let steady = (h - s).length() <= STEADY_M;
-                    if !steady {
+                    // Seated, the head well above the eye point for a moment: it sat up.
+                    if !self.gentle || s.z - a.z <= SEAT_RISE_M {
+                        self.rise_since = 0;
+                    } else if self.rise_since == 0 {
+                        self.rise_since = now_us.max(1);
+                    } else if now_us.saturating_sub(self.rise_since) >= SEAT_RISE_US {
+                        self.rise_since = 0;
+                        self.away_since = 0;
+                        self.gliding = true;
+                        self.reseat_until = self.reseat_until.max(now_us + SEAT_RISE_FOR_US);
+                        self.relevels += 1;
+                    }
+                    if self.gliding {
+                        // (From the next reading on.)
+                    } else if !steady {
                         self.away_since = 0;
                     } else if (s.z - a.z).abs() > RELEVEL_M
                         || s.z - a.z > RELEVEL_UP_M
@@ -1696,6 +1750,105 @@ mod tests {
         // And on foot again after a seat, nothing of the seat's way is left.
         e.follow(Some(sat), 0.016, now);
         assert!(!e.gentle && !e.gliding);
+    }
+
+    /// Seated for `ms` in calls of 25 ms, the head where `at` says for each time (s) since the
+    /// start: the eye point at the end, and the longest step it took in a call (m).
+    fn sit(e: &mut EyePoint, now: &mut u64, ms: u64, at: impl Fn(f32) -> Vec3) -> (Vec3, f32) {
+        let (t0, mut most) = (*now, 0.0f32);
+        let mut last = e.anchor;
+        for _ in 0..ms / 25 {
+            *now += 25_000;
+            let a = e.seated(Some(at((*now - t0) as f32 / 1e6)), 0.025, *now);
+            if let (Some(a), Some(l)) = (a, last) {
+                most = most.max((a - l).length());
+            }
+            last = a;
+        }
+        (last.unwrap(), most)
+    }
+
+    /// The road's shake of the head: 8 cm up and down and ahead and back, too much to be "still".
+    fn shake(t: f32) -> Vec3 {
+        Vec3::new(
+            0.0,
+            0.08 * libm::sinf(t * 23.0),
+            0.08 * libm::sinf(t * 31.0),
+        )
+    }
+
+    #[test]
+    fn sitting_up_from_the_wires_while_driving_off_the_view_comes_up_soon() {
+        // As seen: the eye point taken bent under the wheel, the seat's head 14 cm higher.
+        let bent = Vec3::new(-0.116, 0.230, 0.557);
+        let sat = Vec3::new(-0.02, 0.04, 0.70);
+        let up = |t: f32| bent + (sat - bent) * (t / 0.8).min(1.0);
+        // Without the engine's word, the head never still (driving off): the rise alone does it,
+        // well inside 3 s (2.4 and 3.0 s went by before it even began), a few millimetres a call.
+        let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+        sit(&mut e, &mut now, 2000, |_| bent);
+        let before = e.relevels;
+        let (a, most) = sit(&mut e, &mut now, 3000, |t| up(t) + shake(t));
+        assert_eq!(e.relevels, before + 1);
+        assert!((a - sat).length() < 0.03, "{a:?}");
+        assert!(most < 0.010, "{most}");
+        let (half, _) = {
+            let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+            sit(&mut e, &mut now, 2000, |_| bent);
+            sit(&mut e, &mut now, 2000, |t| up(t) + shake(t))
+        };
+        assert!(half.z > 0.65, "{half:?}");
+        // With it (the engine starts while the body is still bent, and sits up 0.5 s later): the
+        // eye point is with the head as it comes up, without waiting to see a rise: most of the
+        // way 2 s after the engine, there at 3 s, as smoothly.
+        let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+        sit(&mut e, &mut now, 2000, |_| bent);
+        e.reseat(now);
+        let (a, most) = sit(&mut e, &mut now, 2000, |t| {
+            up((t - 0.5).max(0.0)) + shake(t)
+        });
+        assert!((a - sat).length() < 0.06 && a.z > 0.66, "{a:?}");
+        assert!(most < 0.012, "{most}");
+        let (a, _) = sit(&mut e, &mut now, 1000, |t| sat + shake(t + 2.0));
+        assert!((a - sat).length() < 0.03, "{a:?}");
+        // And it lets go: later the road's shake does not move the view.
+        let (b, _) = sit(&mut e, &mut now, 2000, |_| sat);
+        let (c, _) = sit(&mut e, &mut now, 10_000, |t| sat + shake(t));
+        assert!((c - b).length() < 0.01, "{b:?} {c:?}");
+        // No eye point yet: nothing to go anywhere.
+        let mut e = EyePoint::NEW;
+        e.reseat(5);
+        assert!(e.anchor.is_none() && !e.gliding);
+    }
+
+    #[test]
+    fn a_bumpy_road_a_lean_and_a_look_back_do_not_move_the_seat() {
+        let seat = Vec3::new(0.0, 0.05, 0.60);
+        let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+        sit(&mut e, &mut now, 1000, |_| seat);
+        // Twenty seconds of a bumpy road.
+        let (a, _) = sit(&mut e, &mut now, 20_000, |t| seat + shake(t));
+        assert_eq!(e.relevels, 0);
+        assert!((a - seat).length() < 1e-4);
+        // The character leans 15 cm ahead and a little down for a second and a half, and back.
+        let lean = |t: f32| {
+            let k = (t / 0.3).min(1.0).min(((1.8 - t) / 0.3).clamp(0.0, 1.0));
+            seat + Vec3::new(0.0, 0.15, -0.05) * k
+        };
+        let (a, _) = sit(&mut e, &mut now, 3000, lean);
+        assert_eq!(e.relevels, 0);
+        assert!((a - seat).length() < 1e-4);
+        // A bump, or the head up 8 cm for a third of a second (a look back): over too soon.
+        let up = |t: f32| seat + Vec3::new(0.0, 0.0, if t < 0.33 { 0.08 } else { 0.0 });
+        let (a, _) = sit(&mut e, &mut now, 3000, up);
+        assert_eq!(e.relevels, 0);
+        assert!((a - seat).length() < 1e-4);
+        // Up for a second and back down (a longer move of the game's): the eye point goes after
+        // it and comes back with it; it is not left up there.
+        let up = |t: f32| seat + Vec3::new(0.0, 0.0, if t < 1.0 { 0.10 } else { 0.0 });
+        let (a, most) = sit(&mut e, &mut now, 5000, up);
+        assert!((a - seat).length() < 0.012, "{a:?}");
+        assert!(most < 0.004);
     }
 
     #[test]

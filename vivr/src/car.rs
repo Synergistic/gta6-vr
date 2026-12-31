@@ -109,6 +109,46 @@ pub fn leaning(now_us: u64) -> bool {
     until != 0 && now_us < until + LEAN_HOLD_US
 }
 
+/// When (us) the timer last saw the engine of the player's vehicle go from off to on (0: taken).
+static ENGINE_US: AtomicU64 = AtomicU64::new(0);
+/// The engine's start counts for the seat this long (us) after it was seen.
+const ENGINE_FRESH_US: u64 = 1_000_000;
+
+/// The engine of one vehicle, as the timer sees it run after run: whether it has just started
+/// (off at the last run in the same vehicle, on now).
+#[derive(Clone, Copy, Debug)]
+pub struct Engine {
+    last: Option<(usize, bool)>,
+}
+
+impl Engine {
+    pub const NEW: Engine = Engine { last: None };
+
+    /// One run: the player's vehicle (0: none) and whether its engine is on (`None`: not read).
+    pub fn step(&mut self, vehicle: usize, on: Option<bool>) -> bool {
+        let now = on.filter(|_| vehicle != 0).map(|on| (vehicle, on));
+        let started = matches!(
+            (self.last, now),
+            (Some((was, false)), Some((veh, true))) if was == veh
+        );
+        self.last = now;
+        started
+    }
+}
+
+/// From the timer: the engine has just started with the player seated.
+pub fn engine_started(now_us: u64) {
+    ENGINE_US.store(now_us.max(1), Ordering::Relaxed);
+}
+
+/// For the per-call update, once: the engine started a moment ago.
+pub fn take_engine_start(now_us: u64) -> bool {
+    let at = ENGINE_US.load(Ordering::Relaxed);
+    at != 0
+        && ENGINE_US.swap(0, Ordering::Relaxed) != 0
+        && now_us.saturating_sub(at) < ENGINE_FRESH_US
+}
+
 /// For the report.
 pub fn lean_times() -> u32 {
     LEAN_TIMES.load(Ordering::Relaxed)
@@ -756,6 +796,34 @@ mod tests {
         assert!(l.step(Some(0.2), t));
         assert!(!l.step(None, t));
         assert!(!l.step(Some(f32::NAN), t));
+    }
+
+    #[test]
+    fn the_engine_starting_is_seen_once_and_only_in_the_same_vehicle() {
+        let mut e = Engine::NEW;
+        // Got into a car that is off, the wires, then it runs: once.
+        assert!(!e.step(0x1000, Some(false)));
+        assert!(!e.step(0x1000, Some(false)));
+        assert!(e.step(0x1000, Some(true)));
+        assert!(!e.step(0x1000, Some(true)));
+        // Got into one that runs already, or from a stopped one to a running one: not a start.
+        let mut e = Engine::NEW;
+        assert!(!e.step(0x1000, Some(true)));
+        assert!(!e.step(0x1000, Some(false)));
+        assert!(!e.step(0x2000, Some(true)));
+        // On foot in between, or the engine not read: nothing is carried over.
+        assert!(!e.step(0x2000, Some(false)));
+        assert!(!e.step(0, None));
+        assert!(!e.step(0x2000, Some(true)));
+        assert!(!e.step(0x2000, None));
+        // (The only test that uses this static.) Told to the per-call update once, and not late.
+        assert!(!take_engine_start(1_000_000));
+        engine_started(1_000_000);
+        assert!(take_engine_start(1_200_000));
+        assert!(!take_engine_start(1_200_001));
+        engine_started(2_000_000);
+        assert!(!take_engine_start(2_000_000 + ENGINE_FRESH_US));
+        assert!(!take_engine_start(2_000_000 + ENGINE_FRESH_US));
     }
 
     #[test]

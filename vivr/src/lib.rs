@@ -2272,6 +2272,8 @@ struct State {
     cancel: slowmo::Cancel,
     /// What the timer saw of the vehicle and the sticks lately, and what the slow clock that is
     /// on now was judged to be when it began (`None`: the clock is not slow).
+    /// The engine of the player's vehicle at the last run (car.rs): its start re-seats the view.
+    engine: car::Engine,
     evidence: slowmo::Evidence,
     slow_kind: Option<slowmo::Kind>,
     /// The ped drawn invisible (`hide_body`), to show again: kept by handle, so a ped the game
@@ -4902,6 +4904,13 @@ impl Frame {
                 } else if ducks && self.duck.holds() {
                     self.eye.anchor
                 } else {
+                    // The engine has just started (the timer's word): the character sits up.
+                    if car::take_engine_start(now_us) && !self.third && self.eye.anchor.is_some() {
+                        self.eye.reseat(now_us);
+                        self.car_say(String::from(
+                            "seated: the engine started: the eye point goes with the head for a moment, smoothly",
+                        ));
+                    }
                     // Seated: a stance that changed is gone to in a moment, not jumped to.
                     self.eye.seated(head, edt, now_us)
                 }
@@ -7307,6 +7316,7 @@ fn register(m: &mut Mod) {
         clock: slowmo::Clock::NEW,
         cine: false,
         cancel: slowmo::Cancel::NEW,
+        engine: car::Engine::NEW,
         evidence: slowmo::Evidence::NEW,
         slow_kind: None,
         hidden: None,
@@ -9359,6 +9369,16 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     let gp = gameplay_rotation();
     recoil::tick(now_us, gp.yaw, gp.pitch, pose::shots_mine());
     let vehicle = me.vehicle().ok().flatten();
+    // The engine starts with the player seated (a car hot-wired: the character sits up from
+    // under the wheel): the seat's eye point goes up with the head (`Frame::follow_head`).
+    {
+        let seen = vehicle
+            .as_ref()
+            .map_or((0, None), |v| (v.address(), v.is_engine_on().ok()));
+        if shared.borrow_mut().engine.step(seen.0, seen.1) {
+            car::engine_started(viper_rt::sys::now_us());
+        }
+    }
     let cabin = vehicle
         .as_ref()
         .is_some_and(|v| v.door_count().is_ok_and(|n| n > 0));
