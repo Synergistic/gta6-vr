@@ -9,8 +9,7 @@ It is not the official mod. For what the mod is, how it works, the full play gui
 and the roadmap, read [upstream's README](https://github.com/vilaherba-design/gta6-vr#readme).
 Nothing here has been sent upstream yet.
 
-The work is on the branch [`steam-frame-controllers`](../../tree/steam-frame-controllers), from
-upstream's release **v0.9.209**. `main` is upstream's, untouched.
+It starts from upstream's release **v0.9.209**; everything added since is this fork's.
 
 <img src="docs/guide/frame-controllers.svg" alt="The Steam Frame controllers as a plain gamepad: triggers LT and RT, bumpers LB and RB, sticks with L3 and R3, direction pad, A B X Y, View and Menu; the grips are not used" width="860">
 
