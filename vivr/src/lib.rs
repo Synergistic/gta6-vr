@@ -124,6 +124,7 @@ mod spread;
 mod stock;
 mod strafe;
 mod synced;
+mod third;
 mod throw;
 mod twohand;
 mod undress;
@@ -1051,8 +1052,9 @@ impl GameLink {
             } else {
                 0
             };
-        // Gamepad mode (control.rs): nothing a hand does is asked of the host.
-        let strafe = if control::gamepad() {
+        // Gamepad mode, or the view from behind (control.rs): nothing a hand does is asked of the
+        // host.
+        let strafe = if control::hands_off() {
             strafe & !GAME_GESTURES
         } else {
             strafe
@@ -1694,6 +1696,12 @@ struct Config {
     /// our camera keeps only the body's heading, the head's turn is larp-vr's; the recentre
     /// follows what larp-vr draws, and the viewport's place is not moved (larp-vr does 6DoF).
     larpvr_view: bool,
+    /// (`camera = "third"`, third.rs) The view from behind the character, on foot: this far behind
+    /// the point over its middle at the eyes' height, above it and to its right (m).
+    third: bool,
+    third_distance: f32,
+    third_height: f32,
+    third_side: f32,
     /// Snap turn (snap.rs): on foot with the headset, a flick of the right stick turns the view
     /// by this many degrees at once; 0 = the game's smooth turn.
     snap_turn: f32,
@@ -1783,6 +1791,14 @@ fn bool_setting(m: &Mod, key: &str, default: bool) -> bool {
     }
 }
 
+/// The view from behind (third.rs): after this many frames in a row without its arm, the log says so.
+const THIRD_REFUSED_SAID: u64 = 120;
+
+/// A distance of the view from behind (third.rs): (least, most, what it is with nothing said).
+fn third_setting(m: &Mod, key: &str, (least, most, default): (f32, f32, f32)) -> f32 {
+    f32_setting(m, key, default, least, most)
+}
+
 impl Config {
     const DEFAULT: Config = Config {
         fov: DEFAULT_FOV,
@@ -1849,6 +1865,10 @@ impl Config {
         synced_eyes: false,
         alternate_eyes: false,
         larpvr_view: false,
+        third: false,
+        third_distance: third::DISTANCE.2,
+        third_height: third::HEIGHT.2,
+        third_side: third::SIDE.2,
         snap_turn: 0.0,
         veh_cockpit: true,
         veh_tilt: 1.0,
@@ -2025,6 +2045,10 @@ impl Config {
             synced_eyes: bool_setting(m, "synced_eyes", false),
             alternate_eyes: bool_setting(m, "alternate_eyes", false),
             larpvr_view: bool_setting(m, "larpvr_view", false),
+            third: m.setting("camera").and_then(third::parse).unwrap_or(false),
+            third_distance: third_setting(m, "third_distance", third::DISTANCE),
+            third_height: third_setting(m, "third_height", third::HEIGHT),
+            third_side: third_setting(m, "third_side", third::SIDE),
             snap_turn: f32_setting(m, "snap_turn", 0.0, 0.0, 90.0),
             veh_cockpit: bool_setting(m, "veh_cockpit", true),
             veh_tilt: f32_setting(m, "veh_tilt", 1.0, 0.0, 1.0),
@@ -2037,6 +2061,15 @@ impl Config {
             aim_hold: bool_setting(m, "aim_hold", true),
             steady_view: bool_setting(m, "steady_view", true),
             back_on_respawn: bool_setting(m, "back_on_respawn", true),
+        }
+    }
+
+    /// Where the view from behind is from the camera's pivot (third.rs).
+    fn third_shape(&self) -> third::Shape {
+        third::Shape {
+            distance: self.third_distance,
+            height: self.third_height,
+            side: self.third_side,
         }
     }
 
@@ -2717,6 +2750,22 @@ struct Frame {
     aim_kept: f32,
     /// 0.9.188: the weapon wheel in the 3D view (wheel.rs): where that is.
     wheel: wheel::Phase,
+    /// The view from behind the character (third.rs): what the view is now (said in the log when
+    /// it changes) and whether this call's is from behind.
+    third_state: third::State,
+    third: bool,
+    /// Where the headset was (OpenXR LOCAL, m) when the view went behind or was last recentred:
+    /// its movement from there moves the view. And that movement as last put on it (world).
+    third_ref: Option<[f32; 3]>,
+    third_moved: Vec3,
+    /// The height the view takes from the character, eased, and the last call's time (us).
+    third_z: third::Height,
+    third_us: u64,
+    /// For the log, once each time the view goes behind: the frames the arm had been put on and
+    /// left off before, and whether the first one since was said.
+    third_from: (u64, u64),
+    third_said: bool,
+    third_note: Option<String>,
 }
 
 /// See [`Frame::mv`].
@@ -2957,6 +3006,15 @@ impl Frame {
             steady_at: None,
             aim_kept: 0.0,
             wheel: wheel::Phase::Off,
+            third_state: third::State::Off,
+            third: false,
+            third_ref: None,
+            third_moved: Vec3::new(0.0, 0.0, 0.0),
+            third_z: third::Height::NEW,
+            third_us: 0,
+            third_from: (0, 0),
+            third_said: false,
+            third_note: None,
         }
     }
 
@@ -3016,6 +3074,7 @@ impl Frame {
         }
         pose::set_goals(0, [None; 2], [None; 2]);
         self.lead_off();
+        self.third_set(third::State::Off);
         self.eye.forget();
         self.snap.off();
         self.turn_rx = None;
@@ -3111,6 +3170,11 @@ impl Frame {
             axes: dot_axes(rot).map(|v| [v.x, v.y, v.z]),
             off: [off.x, off.y, off.z],
             moved: viewport::offset(),
+            arm: if self.third {
+                viewport::arm()
+            } else {
+                [0.0; 3]
+            },
             origin: [from(o.x), from(o.y)],
             fov: self.applied_fov,
             near: self.config.near_clip_for(!t.on_foot),
@@ -3579,6 +3643,8 @@ impl Frame {
                 self.want_recenter = false;
                 self.center_yaw = heading_of(Vec3::new(h[1].x, h[1].y, 0.0));
                 self.seat_ref = None;
+                // The view from behind (third.rs): where the headset is now is at the anchor.
+                self.third_ref = None;
                 self.car_off = 0.0;
                 self.aligning_since = 0;
                 // Where the headset is now is "standing straight here", its height too (0.9.167:
@@ -3852,6 +3918,8 @@ impl Frame {
                 return;
             }
         }
+        // From behind the character or from its eyes (third.rs): decided here for the whole call.
+        self.third_decide();
         self.turn_body_tick(now_us);
         self.follow_head(cam, now_us);
         self.lead_tick(now_us, body_yaw, body_pitch, pose, turned.then_some(rot));
@@ -3931,15 +3999,18 @@ impl Frame {
             .target
             .filter(|t| t.on_foot && viper_rt::engine::local_ped() == t.ped);
         let was = self.strafing || self.sidestepping;
+        // Seen from behind (third.rs) the character walks as the game has it, turning to where
+        // the stick sends it: nothing here holds its body to the view.
+        let steps = me.filter(|_| !self.third);
         // A test walks the ped with the keys this reads as the stick: while one is on, neither
         // the aim nor the setting is asked for (the test does its own). And the stick is read
         // only where its answer is used.
         let testing = sidestep::active() || force::active();
         let stick =
-            (cfg.strafe && !testing && me.is_some_and(|t| t.armed || cfg.sidestep.is_some()))
+            (cfg.strafe && !testing && steps.is_some_and(|t| t.armed || cfg.sidestep.is_some()))
                 .then(stick_now);
         let want = stick.is_some_and(|(lr, ud)| strafe::wanted(was, lr, ud));
-        let armed = me.is_some_and(|t| t.armed);
+        let armed = steps.is_some_and(|t| t.armed);
         // With a weapon in the hands the mod does it itself (`own`), except while the player
         // holds the aim (`aiming`; an input that cannot be read counts as held).
         let own = armed && cfg.sidestep.is_some() && cfg.sidestep_armed;
@@ -3954,7 +4025,7 @@ impl Frame {
         let (mut side, mut standing) = (false, false);
         if let (Some(method), Some(t), Some((lr, ud))) = (
             cfg.sidestep,
-            me.filter(|t| !t.armed || (own && !aiming)),
+            steps.filter(|t| !t.armed || (own && !aiming)),
             stick,
         ) {
             if want {
@@ -4019,7 +4090,7 @@ impl Frame {
         // the ped moving (giro3b: walking with the pistol drawn it stayed 50 deg off and the first
         // shot swung it 100 deg), unless it steps to a side or the player aims (above / below).
         if !side && !standing && turned && cfg.aim_body_head && !aiming {
-            if let (Some(method), Some(t)) = (cfg.sidestep, me.filter(|t| t.armed && own)) {
+            if let (Some(method), Some(t)) = (cfg.sidestep, steps.filter(|t| t.armed && own)) {
                 if SHOT_HOLD_US > 0 {
                     // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
                     let from = self
@@ -4054,7 +4125,7 @@ impl Frame {
             // While the player aims the game itself says "strafing": the mod says so too
             // (nothing changes), so that the answer does not drop to "no" for the calls between
             // the end of the aim and the hold above.
-            if let (true, Some(method), Some(t)) = (aiming, cfg.sidestep, me) {
+            if let (true, Some(method), Some(t)) = (aiming, cfg.sidestep, steps) {
                 if turned && cfg.aim_body_head {
                     // giro2: the body to the head, strafing still said (the game's own answer);
                     // giro3: eased from where it stood.
@@ -4260,15 +4331,16 @@ impl Frame {
             return;
         };
         action::set_on_foot(t.on_foot);
-        // Gamepad mode (control.rs): the arms are the game's own, as in a vehicle, and no hand is
-        // looked at: no holster, nothing taken, thrown or reloaded. The skeleton is still learnt
-        // (the head is hidden, lead.rs).
-        if control::gamepad() {
+        // Gamepad mode, or the view from behind the character (control.rs, `hands_off`): the arms
+        // are the game's own, as in a vehicle, and no hand is looked at: no holster, nothing
+        // taken, thrown or reloaded. The skeleton is still learnt (the head is hidden, lead.rs),
+        // but not for the view from behind: the head is drawn there.
+        if control::hands_off() {
             holster::clear();
             self.climb_hands = [None; 2];
             pose::set_goals(now_us, [None; 2], [None; 2]);
             guide::publish(self.link.last_seq, core::iter::empty());
-            if self.config.camera_lead && self.config.head_hide {
+            if self.config.camera_lead && self.config.head_hide && !self.third {
                 // SAFETY: inside the hook (or the timer); `t.ped` is the local player's ped.
                 if let Some(line) = unsafe { pose::prepare(t.ped) } {
                     self.arm_note = Some(line);
@@ -4583,7 +4655,14 @@ impl Frame {
         // VEHICLE_REATTACH_US: the seat's posture (leaning over a bike's bars) holds still, and
         // each new attachment smears one picture.
         let rare = !place && cfg.head_move != HeadMove::Attach;
-        if viper_rt::engine::local_ped() != t.ped || !(cfg.follow_head || place) {
+        if viper_rt::engine::local_ped() != t.ped {
+            return;
+        }
+        if self.third {
+            self.third_camera(cam, t, now_us);
+            return;
+        }
+        if !(cfg.follow_head || place) {
             return;
         }
         self.follower.with_root = cfg.head_root;
@@ -5152,9 +5231,199 @@ impl Frame {
         )
     }
 
+    /// What the view is from now on (third.rs), said in the log when it changes. Going behind the
+    /// character or back, the camera is attached anew at its place and the headset's is taken anew.
+    fn third_set(&mut self, state: third::State) {
+        if state != self.third_state {
+            self.third_state = state;
+            let s = self.config.third_shape();
+            self.third_note = Some(match state {
+                third::State::On => alloc::format!(
+                    "vr third: on (distance {:.2} m, height {:.2} m, side {:.2} m)",
+                    s.distance,
+                    s.height,
+                    s.side
+                ),
+                third::State::Off => String::from("vr third: off"),
+                third::State::Not(why) => {
+                    alloc::format!("vr third: first person for now: {}", why.text())
+                }
+            });
+        }
+        let on = state == third::State::On;
+        if on != self.third {
+            self.third = on;
+            third::set_active(on);
+            control::set_third(on);
+            self.applied_off = None;
+            self.cam_off = None;
+            self.third_ref = None;
+            self.third_moved = Vec3::new(0.0, 0.0, 0.0);
+            self.third_z = third::Height::NEW;
+            self.third_us = 0;
+            self.third_from = viewport::arm_counts();
+            self.third_said = false;
+            if !on {
+                viewport::set_arm(None);
+                // Back in first person the place where the player stands is taken again from
+                // the headset's next one (as after it was taken off): they may have walked.
+                self.pos_lost_us = 1;
+            }
+        }
+    }
+
+    /// One hook call: whether the view is from behind the character (`camera = "third"`), with
+    /// all it needs: on foot, the camera attached to the character, and the picture's frames known
+    /// to be the camera's (lead.rs), where the arm goes. Else it is the first-person one.
+    fn third_decide(&mut self) {
+        use third::{State, Why};
+        let cfg = self.config;
+        let state = if !cfg.third {
+            State::Off
+        } else {
+            match self.target {
+                Some(t) if viper_rt::engine::local_ped() == t.ped => {
+                    if !t.on_foot {
+                        State::Not(Why::Vehicle)
+                    } else if cfg.larpvr_view {
+                        State::Not(Why::LarpVr)
+                    } else if !cfg.camera_lead || !cfg.head_position {
+                        State::Not(Why::Settings)
+                    } else if cfg.head_move == HeadMove::Coord {
+                        State::Not(Why::Placed)
+                    } else if !viewport::hooked() {
+                        State::Not(Why::NoHook)
+                    } else if !self.verify.ok() {
+                        State::Not(Why::Unchecked)
+                    } else {
+                        State::On
+                    }
+                }
+                _ => State::Not(Why::NoPed),
+            }
+        };
+        self.third_set(state);
+    }
+
+    /// The camera for the view from behind (third.rs): attached to the character once, over its
+    /// middle at the height of the settings' eye point, and left there (each new attachment smears
+    /// a picture). The view itself is taken out on the viewport ([`Self::third_tick`]).
+    fn third_camera(&mut self, cam: Camera, t: Target, now_us: u64) {
+        // Nothing follows the head bone meanwhile: all of it is taken anew back in first person.
+        self.eye.forget();
+        self.duck.forget();
+        self.eye_head = None;
+        self.car_following = false;
+        self.car_follow_eye = None;
+        self.ducking = false;
+        self.follow_us = now_us;
+        pose::set_crouched(false);
+        let off = Vec3::new(0.0, 0.0, t.base.z);
+        if !off.is_finite() || self.applied_off == Some(off) {
+            return;
+        }
+        self.attach_us = now_us;
+        let mut a = Args::new();
+        a.i32(cam.id()).handle(t.handle).vec3(off).bool(true);
+        // SAFETY: ATTACH_CAM_TO_ENTITY is `(i32 cam, Handle entity, Vec3 offset, bool relative)`;
+        // called inside the hook with VR live (the camera was just turned, so it exists).
+        unsafe { raw::call(&cmd::ATTACH_CAM_TO_ENTITY, &a, 0) };
+        self.applied_off = Some(off);
+        self.cam_off = Some(off);
+        self.note_offset(off);
+    }
+
+    /// One hook call with the view from behind the character (third.rs): the arm from where the
+    /// camera is to the view, on the picture. `heading` is the view's without the head (the right
+    /// stick, the snap turn): the head's turn never takes the view round the character.
+    fn third_tick(
+        &mut self,
+        now_us: u64,
+        t: Target,
+        heading: f32,
+        body_pitch: f32,
+        placed: Option<Pose>,
+    ) {
+        // As in a vehicle: no steps in the room, no lean of the body, no camera on the eyes.
+        self.room.cut(now_us);
+        self.follow_room.cut();
+        self.follow_ped = None;
+        self.game.step = None;
+        self.lean = Vec3::new(0.0, 0.0, 0.0);
+        self.lean_ped = Vec3::new(0.0, 0.0, 0.0);
+        self.eye_follow.forget();
+        self.eye_follow_us = 0;
+        self.eye_shift = Vec3::new(0.0, 0.0, 0.0);
+        // The head is the game's own, and drawn; the radar stays on the panel.
+        lead::set_head(None, false, 0);
+        seat::publish(None);
+        viewport::set_offset(None);
+        // (Not with the weapon wheel open: the game's camera is not ours then.)
+        if self.wheel == wheel::Phase::Off {
+            // SAFETY: GET_FINAL_RENDERED_CAM_COORD takes no arguments and returns a Vec3.
+            let drawn =
+                unsafe { raw::call(&cmd::GET_FINAL_RENDERED_CAM_COORD, &Args::new(), 2) }.vec3();
+            self.verify.sample(viewport::seen().0, drawn);
+        }
+        // The headset's movement from where it was, one to one (kept while it gives no place).
+        if let Some(p) = placed {
+            let r0 = *self.third_ref.get_or_insert(p.pos);
+            let raw = [p.pos[0] - r0[0], p.pos[1] - r0[1], p.pos[2] - r0[2]];
+            self.third_moved =
+                third::moved(headset_to_world(raw, heading, body_pitch, self.center_yaw));
+        }
+        let dt = if self.third_us == 0 {
+            0.0
+        } else {
+            (now_us.saturating_sub(self.third_us) as f32 / 1_000_000.0).min(MAX_DT)
+        };
+        self.third_us = now_us;
+        // SAFETY: `t.ped` is the live local player ped (checked by the caller).
+        let (at, [r, f, u]) = unsafe {
+            (
+                viper_rt::engine::position(t.ped),
+                viper_rt::engine::basis(t.ped),
+            )
+        };
+        let lift = self.third_z.step(at.z, dt);
+        let arm = self.applied_off.and_then(|o| {
+            third::arm(
+                r * o.x + f * o.y + u * o.z,
+                heading,
+                o.z,
+                self.config.third_shape(),
+                lift,
+                self.third_moved,
+            )
+        });
+        viewport::set_arm(arm.map(|v| ([v.x, v.y, v.z], self.applied_fov)));
+        // Once each time the view goes behind: the first frame the arm is on, or that it is on
+        // none (a log line the timer writes; nothing while the last one waits).
+        if !self.third_said && self.third_note.is_none() {
+            let (done, refused) = viewport::arm_counts();
+            let (done0, refused0) = self.third_from;
+            if let (Some(v), true) = (arm, done > done0) {
+                self.third_said = true;
+                self.third_note = Some(alloc::format!(
+                    "vr third: the arm is on the picture: ({:.2}, {:.2}, {:.2}) m from the camera, which is {:.2} m over the character's middle (frames moved {}, left alone {})",
+                    v.x, v.y, v.z, t.base.z, done - done0, refused - refused0
+                ));
+            } else if refused.saturating_sub(refused0) >= THIRD_REFUSED_SAID {
+                self.third_said = true;
+                self.third_note = Some(alloc::format!(
+                    "vr third: the arm is NOT on the picture: {} frames left alone and none moved (no camera's frame, or its field of view {:.1} is not ours, {:.1}): the view stays inside the character",
+                    refused - refused0,
+                    viewport::drawn_fov().0,
+                    self.applied_fov
+                ));
+            }
+        }
+    }
+
     /// The camera no longer leads: nothing on the viewport, the head back to the game.
     fn lead_off(&mut self) {
         viewport::set_offset(None);
+        viewport::set_arm(None);
         self.room.cut(viper_rt::sys::now_us());
         self.follow_room.cut();
         self.follow_ped = None;
@@ -5279,6 +5548,12 @@ impl Frame {
                 viewport::set_offset(None);
                 seat::publish(None);
             }
+            return;
+        }
+        // From behind the character (third.rs): the head is the game's and is drawn, and nothing
+        // of the room is the character's.
+        if self.third {
+            self.third_tick(now_us, t, body_yaw, body_pitch, placed);
             return;
         }
         // SAFETY: `t.ped` is the live local player ped (checked above).
@@ -5665,6 +5940,7 @@ impl Frame {
             && cfg.turn_smooth
             && ok != 0
             && now_us.saturating_sub(ok) < TURN_OK_FOR_US
+            && !self.third
             && !roomstep::walking_now();
         let target = self
             .target
@@ -6344,8 +6620,9 @@ fn pad_aim_line(g: &Game<'_>) -> Option<AimLine> {
 /// a second, green mark goes on the muzzle: it shows in the captures whether the places on screen
 /// are worked out right.
 fn dot_tick(g: &Game<'_>, pictures: &mut [DotPicture; 2]) -> Result<Flow> {
-    // Gamepad mode (control.rs): the dot is the game's own aim, where its camera looks.
-    let line = if control::gamepad() {
+    // Gamepad mode, or the view from behind (control.rs): the dot is the game's own aim, where
+    // its camera looks.
+    let line = if control::hands_off() {
         pad_aim_line(g)
     } else {
         pose::gun_line()
@@ -6539,6 +6816,13 @@ fn register(m: &mut Mod) {
         config.global_cam,
         config.synced_eyes,
         config.alternate_eyes
+    );
+    viper::log!(
+        "vr: settings camera={} third_distance={} third_height={} third_side={}",
+        third::word(config.third),
+        config.third_distance,
+        config.third_height,
+        config.third_side
     );
     // How the game is played (control.rs): over every gesture's own setting below.
     let controls = m
@@ -8716,7 +9000,9 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             if stayed { ", looking where it did" } else { "" }
         );
     }
-    if lost_screen {
+    // (Seen from behind, third.rs, the whole character is drawn, its head and clothes too.)
+    let third = third::active();
+    if lost_screen || third {
         show_player(g, shared);
     } else if cfg.hide_body {
         hide_player_now(g, shared);
@@ -8767,6 +9053,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
                 .or_else(|| f.snap_note.take())
                 .or_else(|| f.arm_note.take())
                 .or_else(|| f.lead_note.take())
+                .or_else(|| f.third_note.take())
                 .or_else(|| f.car_note.take()),
             f.view_yaw,
             f.follower.fallen(ARMS_FALL_STREAK)
@@ -8826,7 +9113,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // (`body_shown`) A part of the body is drawn: the pose's own doing (pose.rs), asked for anew
     // every run while the view is the headset's.
     pose::set_body_shown(
-        if lost_screen {
+        if lost_screen || third {
             pose::SHOW_FULL
         } else {
             cfg.body_shown
@@ -8839,7 +9126,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         let mut u = core::mem::take(&mut shared.borrow_mut().undress);
         u.tick(
             g,
-            cfg.hide_clothes && !g.cutscene_active(),
+            cfg.hide_clothes && !third && !g.cutscene_active(),
             viper_rt::sys::now_us(),
         );
         shared.borrow_mut().undress = u;
@@ -8867,12 +9154,14 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             FROM.store(calls, Ordering::Relaxed);
         }
     }
-    if should_hide_body(
-        cfg.hide_body || from_beside,
-        cfg.hide_on_fall,
-        lost_screen,
-        fallen,
-    ) {
+    if !third
+        && should_hide_body(
+            cfg.hide_body || from_beside,
+            cfg.hide_on_fall,
+            lost_screen,
+            fallen,
+        )
+    {
         hide_player_now(g, shared);
     } else {
         show_player(g, shared);
@@ -8881,7 +9170,8 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // stick turning the view, or the head): else the camera, ahead of the head in the view,
     // looks at the body from in front of it, or back over its shoulder.
     // Not while aiming: the game turns the body to the aim itself.
-    let may_follow = cfg.room_step && cfg.room_follow && !in_vehicle && !lost_screen && !fallen;
+    let may_follow =
+        cfg.room_step && cfg.room_follow && !in_vehicle && !lost_screen && !fallen && !third;
     follow::set_around(
         me.position()
             .ok()
@@ -8891,7 +9181,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // What is solid before the eyes (wall.rs).
     let now_us = viper_rt::sys::now_us();
     if wall::due(now_us) {
-        let on = wall::on() && !in_vehicle && !lost_screen && !fallen;
+        let on = wall::on() && !in_vehicle && !lost_screen && !fallen && !third;
         wall::set_walls(
             wall::eye(now_us)
                 .filter(|_| on)
@@ -8900,7 +9190,8 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             now_us,
         );
     }
-    let may_turn = cfg.turn_body && !in_vehicle && !lost_screen && !fallen && !g.is_aiming();
+    let may_turn =
+        cfg.turn_body && !in_vehicle && !lost_screen && !fallen && !third && !g.is_aiming();
     let by_frame = cfg.turn_smooth && cfg.every_call;
     if may_turn && by_frame {
         if let (Some(view), Ok(body), Ok(at)) = (view_yaw, me.heading(), me.position()) {

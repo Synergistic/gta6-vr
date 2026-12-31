@@ -426,6 +426,9 @@ pub struct Own {
     /// The headset's movement from there (world; [`set_offset`]), given with the rest so that a
     /// frame never has one call's place and another's turn.
     pub moved: [f32; 3],
+    /// The arm of the view from behind (world; [`set_arm`]), or nothing: given with the rest for
+    /// the same reason, and so that the wheel does not open on the first-person view.
+    pub arm: [f32; 3],
     /// What the frames' places are counted from (world, x and y; `lead::Verify`).
     pub origin: [f32; 2],
     /// Vertical field of view (degrees) and near plane (m).
@@ -435,7 +438,7 @@ pub struct Own {
     pub seq: u32,
 }
 
-const OWN_WORDS: usize = 20;
+const OWN_WORDS: usize = 23;
 const OWN_SLOTS: usize = 4;
 /// Written in turn by the per-call update (one writer: under `FRAME`), so that the game's render
 /// path never waits: `OWN_N` is the newest one's number, `OWN_PED` 0 while there is none.
@@ -467,6 +470,7 @@ pub fn set_own(own: Option<Own>) {
             .chain(&o.off)
             .chain(&o.origin)
             .chain(&o.moved)
+            .chain(&o.arm)
             .all(|v| v.is_finite())
             && (1.0..=170.0).contains(&o.fov)
             && (0.001..1.0).contains(&o.near)
@@ -479,6 +483,7 @@ pub fn set_own(own: Option<Own>) {
     let words = words
         .chain([&o.fov, &o.near])
         .chain(&o.moved)
+        .chain(&o.arm)
         .map(|v| v.to_bits());
     let slot = &OWN[n as usize % OWN_SLOTS];
     for (w, v) in slot.iter().zip(words.chain([o.seq])) {
@@ -510,10 +515,90 @@ fn own() -> Option<Own> {
             fov: f(14),
             near: f(15),
             moved: core::array::from_fn(|k| f(16 + k)),
-            seq: w[19],
+            arm: core::array::from_fn(|k| f(19 + k)),
+            seq: w[22],
         });
     }
     None
+}
+
+// --- The view from behind (third.rs) ---------------------------------------------------------------
+//
+// The script camera stays on the character and the view is taken out behind it here, on the
+// frame's place: the arm. It has its own way in, apart from the headset's movement ([`set_offset`],
+// under 2 m): it is metres long, and it must never go on a frame that is not our camera's.
+
+/// An arm longer than this (m) is not put on a frame: the settings' most, the headset's movement
+/// and the eased height together stay under it.
+pub const ARM_MOST_M: f32 = 10.0;
+const ARM_SLOTS: usize = 4;
+/// The arm (world, f32 bits) and the vertical field of view (degrees) of the frames it is for,
+/// written in turn by the per-call update (one writer: under `FRAME`) so that no frame has half of
+/// one arm and half of the next (a snap turn takes it round the character at once). `ARM_N` is
+/// the newest one's number; `ARM_ON` 0 while there is none.
+static ARM: [[AtomicU32; 4]; ARM_SLOTS] = [const { [const { AtomicU32::new(0) }; 4] }; ARM_SLOTS];
+static ARM_N: AtomicU32 = AtomicU32::new(0);
+static ARM_ON: AtomicU32 = AtomicU32::new(0);
+/// Frames it was put on, and frames it was not: no camera's frame or another field of view.
+static ARM_DONE: AtomicU64 = AtomicU64::new(0);
+static ARM_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// The arm of the view from behind to put on the frame's place every call (world metres), for the
+/// frames of the vertical field of view `fov` (degrees: our camera's; a frame with another is a
+/// cut to a camera of the game's, left alone). `None`: no arm.
+pub fn set_arm(arm: Option<([f32; 3], f32)>) {
+    let Some((v, fov)) = arm.filter(|(v, fov)| v.iter().all(|x| x.is_finite()) && fov.is_finite())
+    else {
+        ARM_ON.store(0, Ordering::Release);
+        return;
+    };
+    let n = ARM_N.load(Ordering::Relaxed).wrapping_add(1);
+    let slot = &ARM[n as usize % ARM_SLOTS];
+    for (w, x) in slot.iter().zip(v.into_iter().chain([fov])) {
+        w.store(x.to_bits(), Ordering::Release);
+    }
+    ARM_N.store(n, Ordering::Release);
+    ARM_ON.store(1, Ordering::Release);
+}
+
+/// The arm as last given to [`set_arm`], and the field of view it is for.
+fn arm_now() -> Option<([f32; 3], f32)> {
+    for _ in 0..4 {
+        if ARM_ON.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let n = ARM_N.load(Ordering::Acquire);
+        let slot = &ARM[n as usize % ARM_SLOTS];
+        let w: [f32; 4] = core::array::from_fn(|k| f32::from_bits(slot[k].load(Ordering::Acquire)));
+        // Its slot is written again only after all the others.
+        if ARM_N.load(Ordering::Acquire).wrapping_sub(n) >= ARM_SLOTS as u32 - 1 {
+            continue;
+        }
+        return Some(([w[0], w[1], w[2]], w[3]));
+    }
+    None
+}
+
+/// The arm as last given to [`set_arm`] (nothing: none), for the view of the weapon wheel.
+pub fn arm() -> [f32; 3] {
+    arm_now().map_or([0.0; 3], |(v, _)| v)
+}
+
+/// Frames the arm was put on so far, and frames it was not.
+pub fn arm_counts() -> (u64, u64) {
+    (
+        ARM_DONE.load(Ordering::Relaxed),
+        ARM_REFUSED.load(Ordering::Relaxed),
+    )
+}
+
+/// The frame with the arm on it, if it is our camera's: a camera's frame, of the field of view
+/// `drawn` (degrees) the arm is for. `None`: left as it is.
+fn armed(m: [f32; 16], drawn: f32, arm: ([f32; 3], f32)) -> Option<[f32; 16]> {
+    let (v, fov) = arm;
+    // (A field of view that does not read is not ours either.)
+    let ours = (drawn - fov).abs() <= SHAPE_FOV_OFF;
+    ours.then(|| moved_by(m, v, ARM_MOST_M)).flatten()
 }
 
 /// The headset's movement as last given to [`set_offset`].
@@ -652,6 +737,8 @@ unsafe fn put_own(frame: usize) -> Option<u32> {
         }
     }
     let out = offset_by(out, o.moved).unwrap_or(out);
+    // (The view from behind, third.rs: its arm is longer than the headset's movement may be.)
+    let out = moved_by(out, o.arm, ARM_MOST_M).unwrap_or(out);
     core::ptr::write_unaligned(frame as *mut [f32; 16], out);
     lens(frame, o.fov, o.near);
     OWN_DONE.fetch_add(1, Ordering::Relaxed);
@@ -844,6 +931,24 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
                 }
                 None => {
                     OFF_REFUSED.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        // The view from behind (third.rs): the arm, on our camera's frames only. (With the weapon
+        // wheel open it came with the view itself, `put_own`.)
+        if !external && own.is_none() {
+            if let Some(arm) = arm_now() {
+                // SAFETY: as above; only the place (m[12..15]) changes.
+                let m = core::ptr::read_unaligned(frame as *const [f32; 16]);
+                let drawn = f32::from_bits(DRAWN_FOV.load(Ordering::Relaxed));
+                match armed(m, drawn, arm) {
+                    Some(out) => {
+                        core::ptr::write_unaligned(frame as *mut [f32; 16], out);
+                        ARM_DONE.fetch_add(1, Ordering::Relaxed);
+                    }
+                    None => {
+                        ARM_REFUSED.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -1069,8 +1174,14 @@ fn basis_ok(m: &[f32; 16]) -> bool {
 /// The matrix with its place moved by `v` (world metres), if it reads as a camera frame and `v`
 /// is small (under 2 m).
 fn offset_by(m: [f32; 16], v: [f32; 3]) -> Option<[f32; 16]> {
+    moved_by(m, v, 2.0)
+}
+
+/// The matrix with its place moved by `v` (world metres), if it reads as a camera frame and `v`
+/// is no longer than `most`.
+fn moved_by(m: [f32; 16], v: [f32; 3], most: f32) -> Option<[f32; 16]> {
     let len = libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    if !basis_ok(&m) || !len.is_finite() || len > 2.0 {
+    if !basis_ok(&m) || !len.is_finite() || len > most {
         return None;
     }
     let mut out = m;
@@ -1388,6 +1499,7 @@ pub fn take_dump() -> Option<String> {
 pub fn unload() {
     TEST.store(TEST_OFF, Ordering::Relaxed);
     OFF_ON.store(0, Ordering::Release);
+    ARM_ON.store(0, Ordering::Release);
     set_own(None);
     global_cam([0.0; 3]);
     crate::synced::unload();
@@ -1460,6 +1572,7 @@ mod tests {
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             off: [0.1, 0.2, 0.7],
             moved: [0.3, 0.0, -0.2],
+            arm: [0.3, -2.5, 0.35],
             origin: [4096.0, -8192.0],
             fov: 99.0,
             near: 0.05,
@@ -1557,6 +1670,42 @@ mod tests {
         let mut bad = m;
         bad[0] = 2.0;
         assert!(offset_by(bad, [0.1, 0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn the_arm_goes_only_on_our_cameras_frames() {
+        let m = ident();
+        // Longer than the headset's movement may be, and only the place changes.
+        let arm = ([0.3, -2.5, 0.35], 99.0);
+        assert!(offset_by(m, arm.0).is_none());
+        let out = armed(m, 99.2, arm).unwrap();
+        assert_eq!(&out[..12], &m[..12]);
+        assert!((out[12] - 10.3).abs() < 1e-5 && (out[13] - 17.5).abs() < 1e-5);
+        assert!((out[14] - 30.35).abs() < 1e-4);
+        // A cut to a camera of the game's (another field of view, or one that does not read).
+        assert!(armed(m, 50.0, arm).is_none());
+        assert!(armed(m, f32::NAN, arm).is_none());
+        // No camera's frame; an arm that is too long.
+        let mut bad = m;
+        bad[0] = 2.0;
+        assert!(armed(bad, 99.0, arm).is_none());
+        assert!(armed(m, 99.0, ([0.0, -ARM_MOST_M - 0.1, 0.0], 99.0)).is_none());
+    }
+
+    #[test]
+    fn the_arm_is_read_as_it_was_given() {
+        for k in 0..9 {
+            let v = [k as f32, -2.5, 0.35];
+            set_arm(Some((v, 99.0)));
+            assert_eq!(arm_now(), Some((v, 99.0)));
+            assert_eq!(arm(), v);
+        }
+        // An arm with a number that is none is no arm.
+        set_arm(Some(([f32::NAN, 0.0, 0.0], 99.0)));
+        assert_eq!(arm_now(), None);
+        set_arm(Some(([1.0, 0.0, 0.0], 99.0)));
+        set_arm(None);
+        assert_eq!(arm(), [0.0; 3]);
     }
 
     #[test]

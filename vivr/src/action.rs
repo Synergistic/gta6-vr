@@ -420,8 +420,8 @@ pub fn shown(hash: u32, now_us: u64) -> Option<f32> {
 
 /// VRG1 flags.
 pub fn flags(now_us: u64) -> u32 {
-    // Gamepad mode (control.rs): the trigger is the game's own.
-    if crate::control::gamepad() {
+    // Gamepad mode, or the view from behind (control.rs): the trigger is the game's own.
+    if crate::control::hands_off() {
         return 0;
     }
     let gun = GUN.load(Ordering::Acquire);

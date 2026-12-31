@@ -15,6 +15,23 @@
 # The mod writes the same line into vivr_host.toml when the game starts, so set it here.
 control_mode = "motion"
 
+# Where you see the game from (VR menu: Camera).
+# "first" = from the character's eyes, as ever.
+# "third" = from behind the character, as on a flat screen, on foot: the whole character is drawn
+#           (its head too, whatever body_shown and hide_clothes say). The right stick and the snap
+#           turn take the view round it; turning your head looks round from where the view is, and
+#           moving your head moves the view (up to 1.5 m; recenter puts it back). You play with the
+#           buttons: the arms are the game's own and every hand gesture reads as off, as in
+#           "gamepad" above. No steps in the room, no crouching or leaning of the body.
+#           In a vehicle the view is the first-person one for now. Walls do not stop the view yet.
+#           It needs camera_lead and head_position on (they are, unless changed).
+camera = "first"
+# With "third": how far behind the character the view is (1.0 to 6.0 m), how far above its eyes
+# (-0.5 to 2.0 m) and how far to its right (-1.0 to 1.0 m; negative = to its left).
+third_distance = 2.5
+third_height = 0.35
+third_side = 0.30
+
 # The body crouches and leans with the headset (false = only the view moves).
 body_lean = true
 # The body pose is also written into the secondary animation layers.

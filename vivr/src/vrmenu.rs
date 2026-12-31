@@ -159,6 +159,11 @@ const fn act(label: &'static str, a: Act, desc: &'static str) -> Item {
 
 /// The page of the weapon in the hand.
 const PAGE_ADJUST: u8 = 8;
+/// The page of the view from behind the character (third.rs).
+const PAGE_CAMERA: u8 = 14;
+/// How many pages there are (the first is 0).
+#[cfg(test)]
+const PAGES: u8 = 15;
 
 const H: Src = Src::Host;
 const M: Src = Src::Mod;
@@ -192,6 +197,11 @@ static MAIN: &[Item] = &[
         "Body",
         5,
         "Calibrate your height and arms, play seated, how much of the body you see.",
+    ),
+    page(
+        "Camera",
+        PAGE_CAMERA,
+        "From the character's eyes, or from behind it as on a flat screen; how far behind.",
     ),
     page(
         "HUD",
@@ -633,8 +643,31 @@ static ADJUST: &[Item] = &[
     ),
 ];
 
+/// From the character's eyes or from behind it (third.rs), and where behind.
+static CAMERA: &[Item] = &[
+    Item {
+        label: "Camera",
+        key: "camera",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("First person", 0.0, "first"), ("Third person", 1.0, "third")]),
+        def: 0.0,
+        desc: "Third person: you see your character from behind, on foot, and play with the buttons (the hands do nothing). In a vehicle the view is first person.",
+    },
+    num("Distance", "third_distance", M,
+        (crate::third::DISTANCE.0, crate::third::DISTANCE.1, 0.1, 1), "m", crate::third::DISTANCE.2,
+        "Third person: how far behind the character the view is."),
+    num("Height", "third_height", M,
+        (crate::third::HEIGHT.0, crate::third::HEIGHT.1, 0.05, 2), "m", crate::third::HEIGHT.2,
+        "Third person: how far above the character's eyes the view is (negative = below them)."),
+    num("To the side", "third_side", M,
+        (crate::third::SIDE.0, crate::third::SIDE.1, 0.05, 2), "m", crate::third::SIDE.2,
+        "Third person: how far to the right of the character the view is (negative = to the left)."),
+];
+
 fn page_items(n: u8) -> &'static [Item] {
     match n {
+        PAGE_CAMERA => CAMERA,
         5 => BODY,
         6 => WEAPONS,
         7 => RELOADING,
@@ -654,6 +687,7 @@ fn page_items(n: u8) -> &'static [Item] {
 
 fn page_title(n: u8) -> &'static str {
     match n {
+        PAGE_CAMERA => "Camera",
         1 => "Picture",
         2 => "HUD",
         3 => "Controllers",
@@ -1419,6 +1453,10 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
     let b = |x: bool| if x { 1.0 } else { 0.0 };
     Some(match key {
         "control_mode" => b(crate::control::gamepad()),
+        "camera" => b(c.third),
+        "third_distance" => c.third_distance,
+        "third_height" => c.third_height,
+        "third_side" => c.third_side,
         "snap_turn" => c.snap_turn,
         "sharp" => b(c.sharp),
         "body_shown" => f32::from(c.body_shown),
@@ -1535,6 +1573,11 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
     }
     let on = v > 0.5;
     let change = |c: &mut crate::Config| match item.key {
+        // (The view goes behind the character, or back, at the next call: lib.rs, `third_decide`.)
+        "camera" => c.third = on,
+        "third_distance" => c.third_distance = v,
+        "third_height" => c.third_height = v,
+        "third_side" => c.third_side = v,
         "snap_turn" => c.snap_turn = v,
         "sharp" => c.sharp = on,
         "body_shown" => {
@@ -1739,7 +1782,8 @@ impl Menu {
     }
 
     fn value(&self, item: &Item) -> Option<f32> {
-        // Gamepad mode (control.rs): a gesture reads as off, whatever its own setting says.
+        // Gamepad mode, or the view from behind (control.rs): a gesture reads as off, whatever its
+        // own setting says.
         if crate::control::locks(item.key) {
             return Some(0.0);
         }
@@ -1757,9 +1801,10 @@ impl Menu {
     }
 
     fn set(&mut self, g: &Game<'_>, item: &Item, v: f32) {
-        // Gamepad mode (control.rs): a gesture stays off and its own setting as the player left it.
+        // Gamepad mode, or the view from behind (control.rs): a gesture stays off and its own
+        // setting as the player left it.
         if crate::control::locks(item.key) {
-            let _ = g.notify("VR: off while Controls is Gamepad");
+            let _ = g.notify(crate::control::locked_note());
             return;
         }
         match item.src {
@@ -2450,7 +2495,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..14 {
+        for p in 0..PAGES {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {
@@ -2466,8 +2511,8 @@ mod tests {
     #[test]
     fn nothing_is_in_the_menu_twice() {
         let mut keys: Vec<&str> = Vec::new();
-        let mut ways_in = [0u8; 14];
-        for p in 0..14 {
+        let mut ways_in = [0u8; PAGES as usize];
+        for p in 0..PAGES {
             for it in page_items(p) {
                 match it.kind {
                     Kind::Page(n) => ways_in[n as usize] += 1,
@@ -2489,6 +2534,20 @@ mod tests {
         assert_eq!(CONTROLS[0].key, "control_mode");
         assert_eq!(CONTROLS[1].key, "vibration");
         assert_eq!(CONTROLS[3].key, "snap_turn");
+        // Every page is counted: the one after the last is the first again.
+        assert_eq!(page_title(PAGES), page_title(0));
+        assert!((1..PAGES).all(|p| page_title(p) != page_title(0)));
+        // The camera's page: its rows are the settings of third.rs, with its ranges.
+        let rows: Vec<&str> = page_items(PAGE_CAMERA).iter().map(|i| i.key).collect();
+        assert_eq!(
+            rows,
+            ["camera", "third_distance", "third_height", "third_side"]
+        );
+        let camera = &page_items(PAGE_CAMERA)[0];
+        for third in [false, true] {
+            let v = if third { 1.0 } else { 0.0 };
+            assert_eq!(crate::third::parse(&file_word(camera, v)), Some(third));
+        }
     }
 
     #[test]
@@ -2515,7 +2574,7 @@ mod tests {
     fn gamepad_mode_holds_only_rows_that_are_on_or_off() {
         // A gesture held off by the mode is shown as "Off": its row must be one that can say so.
         let mut held = 0;
-        for p in 0..14 {
+        for p in 0..PAGES {
             for it in page_items(p) {
                 if crate::control::is_gesture(it.key) {
                     assert_eq!(it.kind, Kind::Bool, "{}", it.key);

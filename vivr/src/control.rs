@@ -10,6 +10,10 @@
 //! The view still follows the head. The gestures' own settings are not touched: back in Motion each
 //! is as the player left it.
 //!
+//! The view from behind the character (`camera = "third"`, third.rs) holds the hands off the same
+//! way while it is on, in either mode: the hands are not in that picture. [`hands_off`] is the one
+//! question for both.
+//!
 //! The mode is over the gestures, not in them: each gesture's switch asks [`gesture`] with its own
 //! setting, and that is the one place the mode is looked at. The host has the same setting in its
 //! own file (`control_mode` in `vivr_host.toml`, config.rs there); the VR menu writes both.
@@ -56,6 +60,9 @@ pub const GESTURES: &[&str] = &[
 ];
 
 static GAMEPAD: AtomicBool = AtomicBool::new(false);
+/// The view is from behind the character now (third.rs): the hands are not in the picture, so
+/// they do nothing either, as in Gamepad mode. Not a setting: lib.rs says it while it is so.
+static THIRD: AtomicBool = AtomicBool::new(false);
 
 /// The word of the settings files for a mode (any case; Spanish too, as the host reads it).
 pub fn parse(word: &str) -> Option<Mode> {
@@ -96,14 +103,27 @@ pub fn set(mode: Mode) -> bool {
     GAMEPAD.swap(mode == Mode::Gamepad, Ordering::Relaxed) != (mode == Mode::Gamepad)
 }
 
-/// Whether a gesture whose own setting says `own` counts in `mode`.
-pub const fn counts(own: bool, mode: Mode) -> bool {
-    own && matches!(mode, Mode::Motion)
+/// The view is from behind the character (third.rs), or no longer.
+pub fn set_third(on: bool) {
+    THIRD.store(on, Ordering::Relaxed);
 }
 
-/// Whether a gesture whose own setting says `own` counts now. One load: fit for every call.
+/// The hands do nothing now: Gamepad mode, or the view from behind the character. The one place
+/// both are looked at: the arms are the game's own, no gesture counts, nothing a hand does is asked
+/// of the host.
+pub fn hands_off() -> bool {
+    gamepad() || THIRD.load(Ordering::Relaxed)
+}
+
+/// Whether a gesture whose own setting says `own` counts in `mode`, with the view from behind the
+/// character or not (`third`).
+pub const fn counts(own: bool, mode: Mode, third: bool) -> bool {
+    own && matches!(mode, Mode::Motion) && !third
+}
+
+/// Whether a gesture whose own setting says `own` counts now. Two loads: fit for every call.
 pub fn gesture(own: bool) -> bool {
-    counts(own, mode())
+    counts(own, mode(), THIRD.load(Ordering::Relaxed))
 }
 
 /// Whether `key` is a gesture's setting.
@@ -111,9 +131,19 @@ pub fn is_gesture(key: &str) -> bool {
     GESTURES.contains(&key)
 }
 
-/// Whether the mode holds `key` off now: the VR menu shows it off and leaves its setting alone.
+/// Whether `key` is held off now (Gamepad mode, or the view from behind the character): the VR
+/// menu shows it off and leaves its setting alone.
 pub fn locks(key: &str) -> bool {
-    gamepad() && is_gesture(key)
+    hands_off() && is_gesture(key)
+}
+
+/// For the VR menu: why a gesture's row is held off now.
+pub fn locked_note() -> &'static str {
+    if gamepad() {
+        "VR: off while Controls is Gamepad"
+    } else {
+        "VR: off while the camera is Third person"
+    }
 }
 
 /// For the log, when the mode is read or changed.
@@ -144,17 +174,26 @@ mod tests {
     #[test]
     fn gamepad_is_over_the_gestures_and_changes_none() {
         // Motion: each gesture is as its own setting says.
-        assert!(counts(true, Mode::Motion));
-        assert!(!counts(false, Mode::Motion));
+        assert!(counts(true, Mode::Motion, false));
+        assert!(!counts(false, Mode::Motion, false));
         // Gamepad: off whatever it says.
-        assert!(!counts(true, Mode::Gamepad));
-        assert!(!counts(false, Mode::Gamepad));
+        assert!(!counts(true, Mode::Gamepad, false));
+        assert!(!counts(false, Mode::Gamepad, false));
         // The setting itself is only read: what it said is there again in Motion.
         let own = [true, false, true];
-        let in_pad = own.map(|o| counts(o, Mode::Gamepad));
-        let back = own.map(|o| counts(o, Mode::Motion));
+        let in_pad = own.map(|o| counts(o, Mode::Gamepad, false));
+        let back = own.map(|o| counts(o, Mode::Motion, false));
         assert_eq!(in_pad, [false; 3]);
         assert_eq!(back, own);
+    }
+
+    #[test]
+    fn the_view_from_behind_holds_the_hands_off_as_gamepad_does() {
+        // In either mode, and nothing is changed: back in first person each is as it was.
+        let own = [true, false, true];
+        assert_eq!(own.map(|o| counts(o, Mode::Motion, true)), [false; 3]);
+        assert_eq!(own.map(|o| counts(o, Mode::Gamepad, true)), [false; 3]);
+        assert_eq!(own.map(|o| counts(o, Mode::Motion, false)), own);
     }
 
     #[test]
