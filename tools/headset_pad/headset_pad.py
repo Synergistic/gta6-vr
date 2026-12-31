@@ -3,10 +3,11 @@
 """Sends a Bluetooth gamepad paired to a Linux VR headset (Steam Frame) to the PC that runs the game.
 
 It reads the gamepad from /dev/input/event* and sends its state in small UDP packets to
-vivr_host.dll on the PC (setting `net_pad`), which gives it to the game as an Xbox pad. Python 3 and
-its standard library only; no root. See README.md beside this file.
+vivr_host.dll on the PC (setting `net_pad`), which gives it to the game as an Xbox pad, and plays the
+rumble that comes back. Python 3 and its standard library only; no root. See README.md beside this
+file.
 
-The packet is described in vivr_host/src/netpad.rs. It is signed with a key both sides have
+The packets are described in vivr_host/src/netpad.rs. They are signed with a key both sides have
 (HMAC-SHA256), not encrypted.
 """
 
@@ -37,6 +38,8 @@ KEY_LEAST = 16
 MAGIC = b"GVNP"
 VERSION = 1
 BODY = struct.Struct("<4sBBHQHBB4h")
+RUMBLE_MAGIC = b"GVNR"
+RUMBLE_BODY = struct.Struct("<4sB3sQIHH")
 
 # The buttons of XINPUT_GAMEPAD.
 BITS = {
@@ -56,13 +59,31 @@ def encode(key, seq, state):
     return body + hmac.new(key, body, hashlib.sha256).digest()
 
 
+def decode_rumble(key, packet):
+    """(the counter of ours it answers, its number, low motor, high motor) of a packet from the PC.
+    ValueError: it is not one."""
+    if len(packet) != RUMBLE_BODY.size + 32 or packet[:4] != RUMBLE_MAGIC:
+        raise ValueError("not a rumble packet")
+    body, tag = packet[:RUMBLE_BODY.size], packet[RUMBLE_BODY.size:]
+    if not hmac.compare_digest(hmac.new(key, body, hashlib.sha256).digest(), tag):
+        raise ValueError("made with another key")
+    _, version, zeros, answers, number, low, high = RUMBLE_BODY.unpack(body)
+    if version != VERSION or any(zeros):
+        raise ValueError("of another version")
+    return answers, number, low, high
+
+
 class Sender:
-    """Sends states to the PC, each with a counter that only goes up, also after a restart."""
+    """Sends states to the PC, each with a counter that only goes up, also after a restart, and
+    takes the rumble that comes back."""
 
     def __init__(self, address, port, key):
         self.to = (address, port)
         self.key = key
         self.seq = 0
+        self.first = None
+        self.heard = (0, 0)
+        self.refused = set()
         self.failing = False
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.setblocking(False)
@@ -74,6 +95,8 @@ class Sender:
 
     def send(self, state):
         self.seq = max(self.seq + 1, time.time_ns() // 1000)
+        if self.first is None:
+            self.first = self.seq
         try:
             self.sock.sendto(encode(self.key, self.seq, state), self.to)
         except OSError as e:
@@ -86,6 +109,36 @@ class Sender:
                 say("the network takes the packets again")
             self.failing = False
 
+    def refuse(self, why):
+        if why not in self.refused:
+            self.refused.add(why)
+            say(f"a packet from the network is not used: {why} (said once)")
+
+    def rumble(self):
+        """The newest (low, high) the PC has sent since the last call; None: none."""
+        newest = None
+        for _ in range(100):
+            try:
+                packet = self.sock.recv(2048)
+            except BlockingIOError:
+                break
+            except OSError as e:
+                self.refuse(e.strerror or str(e))
+                break
+            try:
+                answers, number, low, high = decode_rumble(self.key, packet)
+            except ValueError as e:
+                self.refuse(str(e))
+                continue
+            # It must answer a packet of this run, and be newer than the last: never a recording.
+            # (One that comes twice or late is the network's doing, and nothing to tell.)
+            if self.first is None or not self.first <= answers <= self.seq:
+                self.refuse("it answers no packet of ours")
+            elif (answers, number) > self.heard:
+                self.heard = (answers, number)
+                newest = (low, high)
+        return newest
+
 
 def say(text):
     print(text, flush=True)
@@ -94,7 +147,7 @@ def say(text):
 # --- Linux input devices (linux/input.h, linux/input-event-codes.h) ----------------------------------
 
 EVENT = struct.Struct("<qqHHi")  # input_event on 64-bit: two longs of time, type, code, value
-EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
+EV_SYN, EV_KEY, EV_ABS, EV_FF = 0, 1, 3, 0x15
 SYN_REPORT, SYN_DROPPED = 0, 3
 
 BTN_SOUTH, BTN_EAST, BTN_C, BTN_NORTH, BTN_WEST, BTN_Z = range(0x130, 0x136)
@@ -117,6 +170,19 @@ def ior(nr, size, write=False):
 
 
 EVIOCGRAB = ior(0x90, 4, write=True)
+
+FF_RUMBLE = 0x50
+# struct ff_effect on 64-bit, 48 bytes: type, id, direction, trigger (button, interval), replay
+# (length and delay, ms), 2 bytes of padding, and a union of 32 bytes that has a pointer in it (so it
+# is aligned to 8), here ff_rumble_effect: the strong (low) and the weak (high) motor.
+EFFECT = struct.Struct("<HhHHHHHxxHH28x")
+EVIOCSFF = ior(0x80, EFFECT.size, write=True)
+EVIOCRMFF = ior(0x81, 4, write=True)
+RUMBLE_STOP = 0.5  # without a word from the PC. The kernel stops by itself then too.
+
+
+def effect(number, low, high):
+    return bytearray(EFFECT.pack(FF_RUMBLE, number, 0, 0, 0, round(RUMBLE_STOP * 1000), 0, low, high))
 
 
 def bits(data):
@@ -298,9 +364,23 @@ def show(state):
 
 
 class Pad:
+    # Why it cannot rumble ("": it can), the effect the kernel keeps for us (-1: none yet), what it
+    # is set to, and when it ends (None: it is not playing).
+    no_rumble = "not opened"
+    effect = -1
+    motors = None
+    until = None
+
     def __init__(self, path, layout):
         self.path = path
-        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+            self.no_rumble = ""
+        except OSError as e:
+            if e.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                raise
+            self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            self.no_rumble = f"this user may only read the pad ({e.strerror})"
         try:
             self.name = read_ioctl(self.fd, 0x06, 256).split(b"\0")[0].decode("utf-8", "replace")
             _, vendor, _, _ = struct.unpack("<4H", read_ioctl(self.fd, 0x02, 8))
@@ -314,6 +394,9 @@ class Pad:
             self.dropped = False
             self.events = 0
             self.resync()
+            if not self.no_rumble and FF_RUMBLE not in bits(
+                    read_ioctl(self.fd, 0x20 + EV_FF, 16)):
+                self.no_rumble = "the headset's driver for this pad has none"
         except BaseException:
             os.close(self.fd)
             raise
@@ -362,8 +445,49 @@ class Pad:
                 self.moved.add(code)
                 self.map.axis(code, value)
 
+    def shake(self, low, high, now):
+        """Rumbles for RUMBLE_STOP from now; (0, 0): stops. OSError: the pad has gone."""
+        if self.no_rumble:
+            return
+        try:
+            if low or high:
+                if self.motors != (low, high):
+                    # The kernel writes the number it gave to the effect into it.
+                    data = effect(self.effect, low, high)
+                    fcntl.ioctl(self.fd, EVIOCSFF, data)
+                    self.effect = EFFECT.unpack(data)[1]
+                    self.motors = (low, high)
+                self.play(1)
+                self.until = now + RUMBLE_STOP
+            elif self.until is not None:
+                self.until = None
+                self.play(0)
+        except OSError as e:
+            if e.errno == errno.ENODEV:
+                raise
+            self.until = None
+            self.no_rumble = f"the pad's driver refuses it ({e.strerror})"
+            say(f"rumble: off: {self.no_rumble}")
+
+    def play(self, times):
+        os.write(self.fd, EVENT.pack(0, 0, EV_FF, self.effect, times))
+
+    def rumble_over(self, now):
+        """Stops a rumble the PC says nothing about any more."""
+        if self.until is not None and now >= self.until:
+            self.shake(0, 0, now)
+
     def close(self):
-        os.close(self.fd)
+        """(The kernel also takes our effects away when the file is closed, however we end.)"""
+        try:
+            if self.effect >= 0:
+                self.play(0)
+                fcntl.ioctl(self.fd, EVIOCRMFF, self.effect)
+        except OSError as e:
+            if e.errno != errno.ENODEV:  # gone: said already, and nothing left to stop
+                say(f"rumble: could not be stopped: {e.strerror}")
+        finally:
+            os.close(self.fd)
 
 
 class Finder:
@@ -399,6 +523,7 @@ class Finder:
                 continue
             self.said = None
             say(f"gamepad: {pad.name} ({path}, layout {pad.map.layout})")
+            say(f"rumble: none: {pad.no_rumble}" if pad.no_rumble else "rumble: this pad has it")
             if pad.grabbed():
                 say(GRABBED)
             return pad
@@ -470,6 +595,8 @@ def run(finder, sender):
         if not pad:
             time.sleep(1)
             continue
+        if sender:
+            sender.rumble()  # what came while there was no pad is over
         try:
             follow(pad, sender)
         except OSError as e:
@@ -488,6 +615,10 @@ def follow(pad, sender):
     shown = None
     while True:
         now = time.monotonic()
+        motors = sender.rumble() if sender else None
+        if motors:
+            pad.shake(*motors, now)
+        pad.rumble_over(now)
         state = pad.map.state()
         wait = pace.wait(state, now)
         if wait <= 0:
@@ -501,8 +632,35 @@ def follow(pad, sender):
         if not warned and not pad.events and now - opened > 15:
             warned = True
             say(GRABBED if pad.grabbed() else SILENT)
-        if select.select([pad.fd], [], [], wait)[0]:
+        if pad.until is not None:
+            wait = min(wait, max(0, pad.until - now))
+        if pad.fd in select.select([pad.fd, sender.sock] if sender else [pad.fd], [], [], wait)[0]:
             pad.read()
+
+
+def rumble_test(finder):
+    """Shakes the pad, each motor and both, without the PC."""
+    pad = finder.open()
+    if not pad:
+        sys.exit("no gamepad to shake")
+    try:
+        for name, low, high in (("the strong motor (left)", 0xFFFF, 0),
+                                ("the weak motor (right)", 0, 0xFFFF),
+                                ("both, at half strength", 0x8000, 0x8000)):
+            if pad.no_rumble:
+                sys.exit("this pad cannot rumble here: see the line above")
+            say(f"  {name}")
+            pad.shake(low, high, time.monotonic())
+            time.sleep(0.4)
+            pad.shake(0, 0, time.monotonic())
+            time.sleep(0.4)
+        if pad.no_rumble:
+            sys.exit("this pad cannot rumble here: see the line above")
+    except OSError as e:
+        sys.exit(f"the pad has gone: {e.strerror}")
+    finally:
+        pad.close()
+    say("Done. If you felt three shakes, the game's rumble can work too.")
 
 
 def goodbye(sender):
@@ -538,6 +696,7 @@ def fake(sender, delay, hold):
         while time.monotonic() < end:
             time.sleep(0.1)
             sender.send(REST)
+    told = None
     for name, state in fake_states():
         say(f"  {name}")
         for what, seconds in ((state, hold), (REST, hold / 2)):
@@ -545,6 +704,10 @@ def fake(sender, delay, hold):
             while time.monotonic() < end:
                 sender.send(what)
                 time.sleep(BUSY)
+                motors = sender.rumble()
+                if motors and motors != told:
+                    told = motors
+                    say("  rumble from the PC: low {} high {}".format(*motors))
 
 
 # --- Command line ------------------------------------------------------------------------------------
@@ -631,6 +794,8 @@ def main():
     what = p.add_mutually_exclusive_group()
     what.add_argument("--list", action="store_true", help="show the input devices")
     what.add_argument("--test", action="store_true", help="print what the pad does; send nothing")
+    what.add_argument("--rumble-test", action="store_true",
+                      help="shake the pad for a moment, without the PC")
     what.add_argument("--fake", action="store_true",
                       help="send every control once, without a pad (also from the PC itself)")
     what.add_argument("--new-key", action="store_true", help="make a key and show it")
@@ -645,6 +810,8 @@ def main():
         sys.exit("the port must be from 1024 to 65535")
     # systemd stops a service with SIGTERM: leave by the same way as Ctrl+C.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    if a.rumble_test:
+        return rumble_test(Finder(a.device, a.layout))
     sender = None if a.test else Sender(resolve(a.pc), a.port, read_key(a.key_file))
     try:
         if a.fake:

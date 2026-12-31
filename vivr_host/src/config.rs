@@ -290,6 +290,8 @@ pub(crate) struct Config {
     /// UDP port. Its key is [`net_pad_key`]. Read live.
     pub net_pad: bool,
     pub net_pad_port: u16,
+    /// How strong the game's rumble is on that pad, 0 (not sent) to 1. Read live.
+    pub net_pad_rumble: f32,
 }
 
 impl Config {
@@ -393,6 +395,7 @@ impl Config {
         ui_reticle_size: 0.03,
         net_pad: false,
         net_pad_port: 28771,
+        net_pad_rumble: 1.0,
     };
 }
 
@@ -817,6 +820,15 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .filter(|x| *x >= 1024)
                 .map(|x| c.net_pad_port = x)
                 .is_some(),
+            "net_pad_rumble" => match parse_bool(v) {
+                Some(x) => {
+                    c.net_pad_rumble = if x { 1.0 } else { 0.0 };
+                    true
+                }
+                None => parse_f32(v, 0.0, 1.0)
+                    .map(|x| c.net_pad_rumble = x)
+                    .is_some(),
+            },
             // Kept apart (`parse_net_pad_key`): not part of what is copied and logged.
             "net_pad_key" => true,
             "runtime_json" => {
@@ -978,9 +990,10 @@ pub(crate) fn load(first: bool) {
     );
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
     crate::log!(
-        "settings: net_pad={} net_pad_port={} net_pad_key {}",
+        "settings: net_pad={} net_pad_port={} net_pad_rumble={} net_pad_key {}",
         c.net_pad,
         c.net_pad_port,
+        c.net_pad_rumble,
         if net_pad_key().is_empty() {
             "empty"
         } else {
@@ -1128,6 +1141,12 @@ mod tests {
         assert_eq!(parse_net_pad_key(text), "some-secret-words");
         assert_eq!(parse_net_pad_key("net_pad = true\n#net_pad_key = x\n"), "");
         assert_eq!(parse("net_pad_port = 80\n").2.len(), 1);
+        let rumble = |v: &str| parse(&format!("net_pad_rumble = {v}\n")).0.net_pad_rumble;
+        assert_eq!(
+            [rumble("false"), rumble("0,5"), rumble("true"), rumble("9")],
+            [0.0, 0.5, 1.0, 1.0]
+        );
+        assert_eq!(parse("").0.net_pad_rumble, 1.0);
         for wrong in [
             "net_pad_kye = secret",
             "netpadkey = secret",

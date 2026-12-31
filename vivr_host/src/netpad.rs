@@ -21,9 +21,27 @@
 //!
 //! It is an input port on a PC, so: no key, no port; only private addresses; everything is checked
 //! before anything is used; an old or repeated packet is refused (the counter); nothing but a pad's
-//! state can be said; nothing is ever sent back. The state is not secret: it is not encrypted.
+//! state can be said. The state is not secret: it is not encrypted.
 //!
-//! The hook reads two atomics and never waits for the receiving thread.
+//! The game's rumble goes back (`net_pad_rumble`), 56 bytes, only to the address and port the last
+//! good packet came from, and only while they keep coming; no one else is ever answered:
+//!
+//! | At | Size | What                                                                       |
+//! |----|------|----------------------------------------------------------------------------|
+//! | 0  | 4    | `GVNR` (another word than the pad's, so neither can be taken for the other) |
+//! | 4  | 1    | version, 1                                                                 |
+//! | 5  | 3    | 0                                                                          |
+//! | 8  | 8    | the counter of the pad packet last taken                                   |
+//! | 16 | 4    | how many of these were sent before                                         |
+//! | 20 | 4    | left (low) and right (high) motor, u16                                     |
+//! | 24 | 32   | HMAC-SHA256 of bytes 0 to 23 with the same key                             |
+//!
+//! The sender takes one only with a counter of its own from this run, and only if the two numbers
+//! together are above the last ones: no recorded packet is good again, whatever the clocks say. A
+//! sender from before there was rumble never reads its socket, so these are lost on it, and a
+//! sender that knows them gets none from an older DLL: each goes on with the other as before.
+//!
+//! The hooks read and write atomics and never wait for the receiving thread.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,6 +53,7 @@ use crate::{config, log, DISABLED};
 
 const MAGIC: &[u8; 4] = b"GVNP";
 const VERSION: u8 = 1;
+const RUMBLE_MAGIC: &[u8; 4] = b"GVNR";
 const BODY: usize = 28;
 const PACKET: usize = BODY + 32;
 /// The buttons an XInput pad has (not the Guide button, nor the two bits nobody uses).
@@ -50,6 +69,11 @@ const GONE_MS: u32 = 3000;
 const CLOCK_US: u64 = 5 * 60 * 1_000_000;
 /// While one address sends good packets, another has to wait this long after its last one.
 const ONE_SENDER: Duration = Duration::from_secs(1);
+/// Rumble goes to a sender heard from this lately. It stops the pad itself after 0.5 s without.
+const ACTIVE: Duration = Duration::from_millis(500);
+/// Rumble packets are at least this far apart, and are repeated this often while a motor is on.
+const RUMBLE_CLOSEST: Duration = Duration::from_millis(15);
+const RUMBLE_AGAIN: Duration = Duration::from_millis(100);
 /// Lines in the log about the same thing are at least this far apart.
 const SAY_EVERY: Duration = Duration::from_secs(10);
 /// A key shorter than this could be guessed from a recorded packet.
@@ -360,6 +384,90 @@ pub(crate) fn put_for_test(pad: Option<Pad>, age_ms: u32) {
     LATEST.put(pad, clock_ms().wrapping_sub(age_ms));
 }
 
+// --- The rumble ------------------------------------------------------------------------------------------
+
+fn rumble_packet(key: &[u8], answers: u64, n: u32, motors: [u16; 2]) -> [u8; 56] {
+    let mut p = [0; 56];
+    p[..4].copy_from_slice(RUMBLE_MAGIC);
+    p[4] = VERSION;
+    p[8..16].copy_from_slice(&answers.to_le_bytes());
+    p[16..20].copy_from_slice(&n.to_le_bytes());
+    p[20..22].copy_from_slice(&motors[0].to_le_bytes());
+    p[22..24].copy_from_slice(&motors[1].to_le_bytes());
+    let tag = hmac_sha256(key, &p[..24]);
+    p[24..].copy_from_slice(&tag);
+    p
+}
+
+/// What the game asks of the motors now, as the settings have it (left, right).
+fn rumble_wanted() -> [u16; 2] {
+    let c = config::get();
+    let (low, high) = crate::pad::rumble();
+    [low, high].map(|v| (v * c.net_pad_rumble * 65535.0).round() as u16)
+}
+
+/// Silences an order that does not change at all: the emulator passes on only what the game says,
+/// and the game does not always take its last one back (rumble.rs, whose other limits are for the
+/// hands: a pad may rumble with the engine as long as it runs).
+#[derive(Default)]
+struct Still {
+    level: [u16; 2],
+    since: Option<Instant>,
+}
+
+impl Still {
+    const SAME_FOR: Duration = Duration::from_millis(1500);
+    /// Of 65535. A change smaller than this is none.
+    const LITTLE: u16 = 1300;
+
+    fn step(&mut self, asked: [u16; 2], now: Instant) -> [u16; 2] {
+        let since = *self.since.get_or_insert(now);
+        let other =
+            asked == [0; 2] || (0..2).any(|i| asked[i].abs_diff(self.level[i]) > Self::LITTLE);
+        if other {
+            self.level = asked;
+            self.since = Some(now);
+            return asked;
+        }
+        if now.saturating_duration_since(since) >= Self::SAME_FOR {
+            return [0; 2];
+        }
+        asked
+    }
+}
+
+/// When to send the motors: a change soon, a motor that is on again and again (the pad stops
+/// without), one that stopped three times in all, in case one is lost.
+#[derive(Default)]
+struct Shake {
+    sent: [u16; 2],
+    at: Option<Instant>,
+    again: u32,
+    n: u32,
+}
+
+impl Shake {
+    fn step(&mut self, motors: [u16; 2], now: Instant) -> bool {
+        let since = self
+            .at
+            .map_or(Duration::MAX, |t| now.saturating_duration_since(t));
+        let on = motors != [0; 2];
+        if motors != self.sent {
+            if since < RUMBLE_CLOSEST {
+                return false;
+            }
+            self.again = 2;
+        } else if since < RUMBLE_AGAIN || (!on && self.again == 0) {
+            return false;
+        } else if !on {
+            self.again -= 1;
+        }
+        self.sent = motors;
+        self.at = Some(now);
+        true
+    }
+}
+
 // --- The receiving thread --------------------------------------------------------------------------------
 
 /// What the settings ask for now: the port and the key; `None`: nothing.
@@ -431,9 +539,14 @@ fn run() {
         say(format!(
             "listening on UDP port {port} for the headset's pad (if nothing comes, look at the Windows firewall)"
         ));
-        receive(&socket, key.as_bytes(), &mut gate, &LATEST, || {
-            wanted().is_some_and(|(p, k)| p == port && k == key)
-        });
+        receive(
+            &socket,
+            key.as_bytes(),
+            &mut gate,
+            &LATEST,
+            rumble_wanted,
+            || wanted().is_some_and(|(p, k)| p == port && k == key),
+        );
         LATEST.put(None, 0);
         say("stopped listening (the settings changed)".into());
     }
@@ -482,15 +595,19 @@ fn due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= SAY_EVERY)
 }
 
-/// Takes packets into `latest` while `go_on` says so (asked four times a second).
+/// Takes packets into `latest`, and sends `rumble` to whom they come from, while `go_on` says so
+/// (asked four times a second).
 fn receive(
     socket: &UdpSocket,
     key: &[u8],
     gate: &mut Gate,
     latest: &Latest,
+    rumble: impl Fn() -> [u16; 2],
     mut go_on: impl FnMut() -> bool,
 ) {
     const ASK: Duration = Duration::from_millis(250);
+    // How soon a rumble is seen while a pad is there: its packets are fewer when it rests.
+    const LOOK: Duration = Duration::from_millis(10);
     if let Err(e) = socket.set_read_timeout(Some(ASK)) {
         log!("net pad: the socket cannot be used: {e}");
         std::thread::sleep(Duration::from_secs(5));
@@ -499,6 +616,24 @@ fn receive(
     let mut told = Told::NEW;
     let mut asked = Instant::now();
     let mut good: Option<(Instant, bool)> = None;
+    let mut to: Option<SocketAddr> = None;
+    let mut timeout = ASK;
+    let (mut still, mut shake) = (Still::default(), Shake::default());
+    let (mut rumbled, mut rumble_failed) = (false, false);
+    let mut send = |shake: &mut Shake, to: SocketAddr, answers: u64, motors: [u16; 2]| {
+        shake.n = shake.n.wrapping_add(1);
+        match socket.send_to(&rumble_packet(key, answers, shake.n, motors), to) {
+            Ok(_) if !rumbled && motors != [0; 2] => {
+                rumbled = true;
+                log!("net pad: the game's rumble goes to the headset's pad");
+            }
+            Err(e) if !rumble_failed => {
+                rumble_failed = true;
+                log!("net pad: the rumble could not be sent (said once): {e}");
+            }
+            _ => {}
+        }
+    };
     // A longer packet than ours does not fit, which Windows says as an error.
     let mut buf = [0u8; PACKET + 1];
     loop {
@@ -513,12 +648,15 @@ fn receive(
                     Ok(pad) => {
                         latest.put(pad, clock_ms());
                         good = Some((now, pad.is_some()));
+                        to = Some(from);
                     }
                     Err(why) => told.refused(why, now),
                 }
             }
             Err(e) => match (e.kind(), e.raw_os_error()) {
                 (std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut, _) => {}
+                // The sender has just ended, and a rumble found its port closed.
+                (std::io::ErrorKind::ConnectionReset, _) => {}
                 // WSAEMSGSIZE
                 (_, Some(10040)) => told.refused(Refused::Shape, now),
                 // Anything else: not in a tight loop.
@@ -537,9 +675,31 @@ fn receive(
         if now.saturating_duration_since(asked) >= ASK {
             asked = now;
             if !go_on() {
-                return;
+                break;
             }
         }
+        let active = to.filter(|_| {
+            good.is_some_and(|(at, pad)| pad && now.saturating_duration_since(at) < ACTIVE)
+        });
+        if let Some(to) = active {
+            let asked = rumble();
+            let motors = if config::get().vibration_limit {
+                still.step(asked, now)
+            } else {
+                asked
+            };
+            if shake.step(motors, now) {
+                send(&mut shake, to, gate.last, motors);
+            }
+        }
+        let want = if active.is_some() { LOOK } else { ASK };
+        if want != timeout && socket.set_read_timeout(Some(want)).is_ok() {
+            timeout = want;
+        }
+    }
+    // Switched off: the pad must not have to wait for the silence.
+    if let Some(to) = to.filter(|_| shake.sent != [0; 2]) {
+        send(&mut shake, to, gate.last, [0; 2]);
     }
 }
 

@@ -915,8 +915,8 @@ unsafe extern "system" fn hook_set_state(slot: u32, vibration: *const Vibration)
         let orig: SetState = std::mem::transmute(orig);
         orig(slot, vibration)
     };
-    // Without a real pad the rumble still went somewhere: the controllers. (The network's pad has
-    // none, but it is a pad: the game must not think it was pulled out.)
+    // Without a real pad the rumble still went somewhere: the controllers, or the headset's pad
+    // (netpad.rs sends it there).
     if slot == 0 && r != ERROR_SUCCESS && (crate::netpad::latest().is_some() || shared().active) {
         return ERROR_SUCCESS;
     }
@@ -968,9 +968,13 @@ mod tests {
         assert_eq!(read(), (ERROR_SUCCESS, net));
         assert!(real_right_stick().is_some_and(|s| s[0] > 0.99));
         assert_eq!(menu_nav(), NAV_BOTH | NAV_SELECT | NAV_UP);
-        // SAFETY: a vibration of our own; there is no original to call.
-        let shake = unsafe { hook_set_state(0, &Vibration::default()) };
-        assert_eq!(shake, ERROR_SUCCESS);
+        // The game's rumble is kept for the network's pad, and taken as if by a pad.
+        for (low, high) in [(65535, 0), (0, 0)] {
+            // SAFETY: a vibration of our own; there is no original to call.
+            let shake = unsafe { hook_set_state(0, &Vibration { low, high }) };
+            assert_eq!(shake, ERROR_SUCCESS);
+            assert_eq!(rumble(), (f32::from(low) / 65535.0, 0.0));
+        }
 
         // Beside an XInput pad.
         *XINPUT.lock().unwrap() = Some(Gamepad {
