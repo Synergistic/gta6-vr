@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 540" width="1160" height="540" role="img" aria-labelledby="t d" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <title id="t">Steam Frame controllers as a plain gamepad</title>
+  <desc id="d">A schematic of the two Steam Frame controllers and the Xbox pad control each one is with gamepad_plain: triggers are LT and RT, bumpers LB and RB, the sticks and their presses the sticks and L3 and R3, the direction pad, A B X Y, View and Menu themselves, and the grips are not used.</desc>
+  <rect width="1160" height="540" rx="18" fill="#0f1720"/>
+  <text x="580" y="52" text-anchor="middle" font-size="24" font-weight="600" fill="#e6edf3">Steam Frame controllers as a plain gamepad</text>
+  <text x="580" y="80" text-anchor="middle" font-size="15" fill="#9fb0c0">frame_controller = true and gamepad_plain = true in vivr_host.toml · schematic, not to scale</text>
+
+  <g stroke="#5b6b7c" stroke-width="2">
+    <!-- left controller -->
+    <rect x="380" y="320" width="80" height="150" rx="34" fill="#1b2530"/>
+    <rect x="375" y="138" width="90" height="16" rx="8" fill="#3b4a5a"/>
+    <rect x="365" y="160" width="110" height="14" rx="7" fill="#3b4a5a"/>
+    <circle cx="420" cy="280" r="105" fill="#26323f"/>
+    <rect x="370" y="380" width="10" height="50" rx="5" fill="#3b4a5a"/>
+    <circle cx="455" cy="245" r="30" fill="#1b2530"/>
+    <circle cx="455" cy="245" r="18" fill="#3b4a5a"/>
+    <path d="M371 273h18v18h18v18h-18v18h-18v-18h-18v-18h18z" fill="#3b4a5a" stroke-linejoin="round"/>
+    <circle cx="435" cy="318" r="8" fill="#3b4a5a"/>
+    <!-- right controller -->
+    <rect x="700" y="320" width="80" height="150" rx="34" fill="#1b2530"/>
+    <rect x="695" y="138" width="90" height="16" rx="8" fill="#3b4a5a"/>
+    <rect x="685" y="160" width="110" height="14" rx="7" fill="#3b4a5a"/>
+    <circle cx="740" cy="280" r="105" fill="#26323f"/>
+    <rect x="780" y="380" width="10" height="50" rx="5" fill="#3b4a5a"/>
+    <circle cx="705" cy="245" r="30" fill="#1b2530"/>
+    <circle cx="705" cy="245" r="18" fill="#3b4a5a"/>
+    <circle cx="780" cy="278" r="11" fill="#3b4a5a"/>
+    <circle cx="780" cy="322" r="11" fill="#3b4a5a"/>
+    <circle cx="758" cy="300" r="11" fill="#3b4a5a"/>
+    <circle cx="802" cy="300" r="11" fill="#3b4a5a"/>
+    <circle cx="720" cy="318" r="8" fill="#3b4a5a"/>
+  </g>
+  <g font-size="12" font-weight="600" fill="#e6edf3" text-anchor="middle">
+    <text x="780" y="282">Y</text>
+    <text x="780" y="326">A</text>
+    <text x="758" y="304">X</text>
+    <text x="802" y="304">B</text>
+  </g>
+  <text x="420" y="500" text-anchor="middle" font-size="14" fill="#9fb0c0">left hand</text>
+  <text x="740" y="500" text-anchor="middle" font-size="14" fill="#9fb0c0">right hand</text>
+
+  <g stroke="#7cc4ff" stroke-width="1.5" fill="none">
+    <path d="M305 146H375"/>
+    <path d="M305 176L365 167"/>
+    <path d="M305 235L425 245"/>
+    <path d="M305 300H353"/>
+    <path d="M305 345L428 322"/>
+    <path d="M305 405H370"/>
+    <path d="M855 146H785"/>
+    <path d="M855 176L795 167"/>
+    <path d="M855 235L735 245"/>
+    <path d="M855 300H814"/>
+    <path d="M855 352L727 324"/>
+    <path d="M855 405H790"/>
+  </g>
+
+  <g font-size="15" fill="#e6edf3" text-anchor="end">
+    <text x="295" y="151"><tspan fill="#9fb0c0">Left trigger · </tspan><tspan font-weight="600">LT</tspan></text>
+    <text x="295" y="181"><tspan fill="#9fb0c0">Left bumper · </tspan><tspan font-weight="600">LB</tspan></text>
+    <text x="295" y="240"><tspan fill="#9fb0c0">Left stick · press: </tspan><tspan font-weight="600">L3</tspan></text>
+    <text x="295" y="305"><tspan fill="#9fb0c0">also moves the VR menu · </tspan><tspan font-weight="600">D-pad</tspan></text>
+    <text x="295" y="350"><tspan fill="#9fb0c0">View · </tspan><tspan font-weight="600">Back</tspan></text>
+    <text x="295" y="410"><tspan fill="#9fb0c0">Left grip · </tspan><tspan font-weight="600">not used</tspan></text>
+  </g>
+  <g font-size="15" fill="#e6edf3">
+    <text x="865" y="151"><tspan font-weight="600">RT</tspan><tspan fill="#9fb0c0"> · Right trigger</tspan></text>
+    <text x="865" y="181"><tspan font-weight="600">RB</tspan><tspan fill="#9fb0c0"> · Right bumper</tspan></text>
+    <text x="865" y="240"><tspan font-weight="600">R3</tspan><tspan fill="#9fb0c0"> · Right stick, pressed</tspan></text>
+    <text x="865" y="305"><tspan font-weight="600">A B X Y</tspan><tspan fill="#9fb0c0"> · the same</tspan></text>
+    <text x="865" y="357"><tspan font-weight="600">Start</tspan><tspan fill="#9fb0c0"> · Menu</tspan></text>
+    <text x="865" y="410"><tspan font-weight="600">not used</tspan><tspan fill="#9fb0c0"> · Right grip</tspan></text>
+  </g>
+  <text x="580" y="526" text-anchor="middle" font-size="14" fill="#9fb0c0">Both sticks pressed in for half a second: the VR menu. A chooses, B goes back.</text>
+</svg>

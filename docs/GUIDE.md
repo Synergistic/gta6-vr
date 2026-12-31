@@ -118,7 +118,7 @@ menu > Controllers > "Weapon wheel in 3D".
 
 ### Steam Frame controllers (experimental)
 
-*Builds only so far: not yet tried on a headset.*
+*Played on a Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, game build 1.0.2.1).*
 
 The Steam Frame connects through SteamVR (Steam Link on the headset), with SteamVR as the active
 OpenXR runtime. Without any setting, SteamVR hands the Frame controllers to the mod as if they were
@@ -141,7 +141,9 @@ The grips stay your hands' (holsters, picking up, the steering wheel). `vivr_hos
 
 #### As a plain gamepad
 
-*Builds only so far: not yet tried on a headset.*
+*Played on a Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, game build 1.0.2.1).*
+
+<img src="guide/frame-controllers.svg" alt="The Steam Frame controllers as a plain gamepad" width="760">
 
 With `gamepad_plain = true` as well (`vivr_host.toml`), the controllers are an Xbox pad button for
 button and the layout above is left out: sticks and their presses are the sticks and L3 / R3, the

@@ -61,7 +61,7 @@ En las escenas estás dentro, en 3D: las ves desde donde se graban, miras alrede
 
 ## Mandos de Steam Frame (experimental)
 
-*De momento solo compila: aún no se ha probado en unas gafas.*
+*Jugado en unas Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, juego 1.0.2.1).*
 
 Las Steam Frame se conectan por SteamVR (Steam Link en las gafas), con SteamVR como runtime de
 OpenXR activo. Sin tocar nada, SteamVR entrega sus mandos al mod como si fueran los Touch de Quest,
@@ -83,7 +83,9 @@ Los agarres siguen siendo de tus manos (fundas, coger cosas, el volante). `vivr_
 
 ### Como un mando normal
 
-*De momento solo compila: aún no se ha probado en unas gafas.*
+*Jugado en unas Steam Frame (SteamVR 2.19.7, Vodka Continued 1.1.5, juego 1.0.2.1).*
+
+<img src="guide/frame-controllers.svg" alt="Los mandos de Steam Frame como un mando normal" width="760">
 
 Con `gamepad_plain = true` además (`vivr_host.toml`), los mandos son un mando de Xbox botón por
 botón y la disposición de arriba no se aplica: las palancas y sus pulsaciones son las palancas y

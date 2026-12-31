@@ -1,193 +1,98 @@
-# GTA VI VR: Steam Frame fork
+# GTA VI VR for the Steam Frame
 
-> **This is a fork** of [vilaherba-design/gta6-vr](https://github.com/vilaherba-design/gta6-vr),
-> branched from its release **v0.9.209**. It is one player's work to get the mod going on a
-> **Valve Steam Frame** streamed from a PC with **SteamVR** (Steam Link), where upstream is made for
-> a Quest 3 with Virtual Desktop. It is not the official mod: for downloads, the launcher and
-> support, go upstream. Nothing here has been sent upstream yet.
+A fork of [vilaherba-design/gta6-vr](https://github.com/vilaherba-design/gta6-vr), the virtual
+reality mod for GTA VI on the larp family of Xbox Series emulators. Upstream is made for a Quest 3
+with Virtual Desktop. This fork is one player's work to make it comfortable on a **Valve Steam
+Frame** streamed from a PC with **SteamVR** (Steam Link).
 
-## What this fork is
+It is not the official mod. For what the mod is, how it works, the full play guide, the launcher
+and the roadmap, read [upstream's README](https://github.com/vilaherba-design/gta6-vr#readme).
+Nothing here has been sent upstream yet.
 
-The work is on the branch
-[`steam-frame-controllers`](../../tree/steam-frame-controllers); `main` is upstream's, untouched.
+The work is on the branch [`steam-frame-controllers`](../../tree/steam-frame-controllers), from
+upstream's release **v0.9.209**. `main` is upstream's, untouched.
 
-### What it changes
+<img src="docs/guide/frame-controllers.svg" alt="The Steam Frame controllers as a plain gamepad: triggers LT and RT, bumpers LB and RB, sticks with L3 and R3, direction pad, A B X Y, View and Menu; the grips are not used" width="860">
 
-| Change | Where | State |
-|--------|-------|-------|
-| `frame_controller = true`: asks SteamVR for the Steam Frame controllers' own layout (`XR_VALVE_frame_controller_interaction`), so the real direction pad, the bumpers (LB / RB) and the View button reach the game. Never required: without the extension the mod carries on with the Touch layout. | `vivr_host/src/xr_input.rs`, `padmap.rs` | Starts on a Steam Frame: SteamVR enables the extension and loads the bindings. **How it plays is not confirmed yet.** |
-| `gamepad_plain = true`: the controllers as a plain Xbox pad, button for button, with the mod's own layout left out (no shift on the right stick, grips not kept for the hands, B is B, the left stick does not drive). | `vivr_host/src/padmap.rs`, `pad.rs` | Starts with the setting read. **How it plays is not confirmed yet.** |
-| English for the Spanish that was left on screen (HUD messages, the names SteamVR shows for the bindings) and in the host's log. | `vivr_hud/`, `vivr_host/`, `vivr/src/holster.rs` | Builds; the log lines are seen in English. |
+## What this fork adds
 
-Both settings are off by default and live in `vivr_host.toml`; both are described in the
-[play guide](docs/GUIDE.md#steam-frame-controllers-experimental). There are **no releases** in this
-fork: build it yourself (see [Building](#building)) and put `vivr_host.dll` and `vivr_hud.dll` over
-the ones from upstream's v0.9.209 zip.
+| Setting | What it does | State |
+|---------|--------------|-------|
+| `frame_controller = true` (`vivr_host.toml`) | Asks SteamVR for the Steam Frame controllers' own layout (`XR_VALVE_frame_controller_interaction`), so the real direction pad, the bumpers and the View button reach the game. Never required: without the extension the mod carries on with upstream's Touch layout. | Played on a Steam Frame. |
+| `gamepad_plain = true` (`vivr_host.toml`) | The controllers are an Xbox pad, button for button, as in the picture. Upstream's own layout (grips as bumpers, a shift on the right stick, the left stick as pedals) is left out. | Played on a Steam Frame; the player found it much easier than the VR layout. |
+| `ui_dash = true` (`vivr_host.toml`, or VR menu > HUD > Radar on the dash) | In a vehicle the radar leaves the floating HUD panel and sits on the dash like a GPS screen, fixed in the cabin. The same menu page moves and sizes it. | Builds only: not yet seen in a headset. |
+| The direction pad in the VR menu | With `frame_controller`, the direction pad moves the mod's VR menu, as the left stick does. | Builds only: not yet seen in a headset. |
+| English everywhere | The Spanish that was left on screen (HUD messages, "midiendo…" on calibration, the names SteamVR shows for the bindings) and in the host's log is English. | The HUD and log texts were seen; the calibration word is builds only. |
 
-### What was run on a Steam Frame
+All settings are off by default. "Played" means on one setup: Steam Frame over Steam Link on home
+Wi-Fi, SteamVR 2.19.7, Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
 
-Setup: Steam Frame over Steam Link on home Wi-Fi, SteamVR 2.19.7 as the OpenXR runtime, Windows 10,
-Vodka Continued 1.1.5, game build 1.0.2.1.
+## Install
 
-**Upstream v0.9.209, unchanged**, runs: the flat screen in the headset, VR on with the head-tracked
-camera and stereo from depth, the controllers as the game's pad (SteamVR maps the mod's Touch
-bindings onto the Frame controllers by itself), the VR menu and its calibration. About 36 pictures
-a second from the game at 2560x1440 with DLSS at 0.58 on that PC, so it is playable and not smooth.
+You need what upstream needs: GTA VI **build 1.0.2.1**, legally dumped by you, already running on
+an emulator the mod supports. **This repository does not and will not contain any game files,
+dumps, keys or emulator binaries.**
 
-What it took, and what a Steam Frame player should know:
+1. Set up upstream's release **v0.9.209** first, following
+   [its instructions](https://github.com/vilaherba-design/gta6-vr#install-players), and check
+   that it starts.
+2. Build this fork's three DLLs (see [Building](#building)) and put `vivr.dll`, `vivr_host.dll` and
+   `vivr_hud.dll` over the ones from upstream's zip. All three: they have to match each other.
+   There are no releases here.
+3. In `vivr_host.toml`, beside the DLLs:
 
-- **Set SteamVR as the OpenXR runtime** and connect the headset with Steam Link **before** starting
-  the game. The controllers reach the game only while the headset is worn and the Steam menu is
-  closed (the session has the focus).
+   ```toml
+   frame_controller = true
+   gamepad_plain = true     # the controllers as a plain Xbox pad
+   wheel_hand = false       # with gamepad_plain: steer with the stick
+   ui_dash = true           # the radar on the dash in vehicles
+   ```
+
+   and, to do everything by button as on a pad, in `vivr.toml`: `holster = false`,
+   `fists = false`, `hand_throw = false`, `reload_only_hand = false`.
+4. In SteamVR's settings, make **SteamVR the OpenXR runtime**.
+5. Put the headset on, connect to the PC with Steam Link, and only then start the game.
+6. In game, press **both sticks in for half a second**: the VR menu. Choose "VR on", look straight
+   ahead, choose "Recenter". Calibrate your height on the Body page.
+
+## Things to know on a Steam Frame
+
+- **The controllers reach the game only while the headset is worn and the Steam menu is closed.**
+  With the Steam menu open the game is shown but has no focus.
 - **No numeric keypad needed.** Every key of the mod can be changed in a `[keys]` section of
-  `vivr.toml` and `vivr_hud.toml`, for example `toggle = "Ctrl+Alt+V"`, `recenter = "Ctrl+Alt+R"`.
-  With the controllers working you rarely need them: both sticks pressed open the VR menu.
+  `vivr.toml` and `vivr_hud.toml`, for example `toggle = "Ctrl+Alt+V"` and
+  `recenter = "Ctrl+Alt+R"`. With the controllers working you rarely need a keyboard at all.
 - **The game closed with an access violation when VR came on** until `postfx = false` was set in
-  `vivr.toml` and motion blur was turned off in the emulator's own settings. With both, it stayed
-  up. Seen on Vodka Continued 1.1.5; the cause is likely, not proven.
-- **The VR menu could not save** ("can't create the mod's folder") until a `mods` folder existed
-  beside the emulator's program.
-- **Larp More Better (0.9.1) does not work with the mod.** It loads the DLLs, but that build has the
-  game baked into the emulator and none of the mod's hooks find what they look for, so nothing is
-  shown in the headset. Use an emulator the mod supports.
+  `vivr.toml` and motion blur was turned off in the emulator's own settings. With both it stays up.
+  Seen on Vodka Continued 1.1.5; the cause is likely, not proven.
+- **The VR menu saves into `mods\vivr` in the game's folder** and cannot make the `mods` folder
+  itself: if the log says "can't create the mod's folder", create an empty `mods` folder there.
+- **Larp More Better (0.9.1) does not work with the mod.** It loads the DLLs, but that build has
+  the game baked into the emulator and none of the mod's hooks find what they look for, so nothing
+  is shown in the headset.
 - **An add-on on the headset that adds hand-tracked "controllers"** kept the real controllers from
-  reaching the PC on this setup: the PC refused the add-on's devices and never took the real ones
-  after them. With the add-on removed and both machines restarted, the controllers came up. If the
-  log never says `the Quest controllers are in use`, look at what else on the headset announces
-  controllers.
-- **A blurry picture** is mostly the game's output size: 1440 rows are few for an eye this tall.
-  Upstream's "Smooth" shape (2880x1920) fits the eye better at the same cost.
+  reaching the PC on this setup. With it removed and both machines restarted, they came up. If
+  `vivr_host.log` never says `the Quest controllers are in use`, look at what else on the headset
+  announces controllers.
+- **Picture size.** The game's output is one picture per eye-shaped view, so a 16:9 size wastes
+  rows: 2560x1440 looked soft. A 3:2 size such as 2400x1600 or 2880x1920 (upstream's "Smooth")
+  fits better. On this PC the game gave about 36 pictures a second in VR at 2560x1440 with DLSS at
+  0.58, and about 27 at 2880x1920 with DLSS at 0.5: playable, not smooth.
 
-**This fork's build** has been started on the same setup and its log shows the lines below. Whether
-the direction pad, bumpers and View button do the right thing in the game, and whether the plain pad
-is comfortable to play with, is still to be confirmed with the headset on.
+Lines in `vivr_host.log` that show the fork's parts are on:
 
 ```
 settings: frame_controller=true gamepad_plain=true
 headset: XR_VALVE_frame_controller_interaction enabled (frame_controller)
-headset: the Steam Frame controllers' own bindings are suggested (direction pad, bumpers = LB / RB, View = Back, touches)
+headset: the Steam Frame controllers' own layout is in use: direction pad, bumpers = LB / RB, View = Back, Menu = Start
+pad: plain pad (gamepad_plain): sticks, triggers, bumpers, A B X Y, direction pad, View and Menu go to the game as they are
+hud: the radar is on the vehicle's dash (ui_dash)
 ```
-
-and, once the controllers are held, `headset: the Steam Frame controllers' own layout is in use`
-and `pad: plain pad (gamepad_plain)`.
-
-### To try it
-
-In `vivr_host.toml`:
-
-```toml
-frame_controller = true
-gamepad_plain = true     # optional: the controllers as a plain Xbox pad
-wheel_hand = false       # with gamepad_plain: steer with the stick
-```
-
-and, to do the rest by button as on a pad, in `vivr.toml`: `holster = false`, `fists = false`,
-`hand_throw = false`, `reload_only_hand = false`.
-
-Everything below is upstream's README, kept as it is apart from the controller notes.
-
----
-
-# GTA VI VR (upstream README)
-
-A virtual reality mod for GTA VI running on the [larp](https://github.com/larpcity/larp) Xbox Series
-emulator, made for the **Meta Quest 3** with **Virtual Desktop** (VDXR OpenXR runtime). Other
-OpenXR headsets may work but are untested. No other mod loader is needed: you copy the files into
-larp's `bin\mods` folder (or the `mods` folder of [VODKA](https://github.com/skuza-oss/vodka), a larp
-fork) and play.
-
-> **Status: alpha (mod 0.9.209, host 0.5.115, HUD 0.2.4, launcher 0.3.2).**
-> In the mod now (some parts still being tuned): head-tracked camera that leads the body (VRIK-style),
-> stereo 3D from the game's depth (larp + DLSS), Quest Touch controllers as the game's Xbox pad,
-> both arms and the fingers following the controllers, the body following your real crouch, lean
-> and steps in the room, shots from the gun in your hand with an aim dot, two-handed weapons,
-> holsters on the body, reloading by hand, knives and bats by swinging your arm, picking up and throwing things, climbing ladders with your
-> hands, a seated mode, punching with your fists, snap turn, first person in cars with both hands on the
-> steering wheel, the weapon wheel over the 3D view, an in-game VR settings menu (Ctrl+Alt+M or both
-> thumbsticks held), and the HUD on its own sharp panel in front of you.
-> Not yet: long sleeves that always follow the moved arm. It is an alpha: expect faults and the odd crash, and please report them.
-
-The long-term goal is something like VRIK for Skyrim: full body, arms that follow your hands (IK),
-aiming with your hands, holsters and gestures. See the [roadmap](#roadmap).
-
-*Issues and PRs are welcome in English or Spanish. Some developer docs in `docs/` are in Spanish.*
-
-## Install (players)
-
-Download the zip from [Releases](../../releases) and follow `INSTALL.txt` inside it. In short:
-
-**With VODKA, the easy way:** unzip the whole folder anywhere, open **`GTA6-VR.exe`**, check that it
-finds VODKA (or vodka-continued) and the game, choose the 3D (normal or alternate eyes) and press Play. Nothing is
-copied into VODKA.
-
-<img src="docs/launcher.png" alt="The launcher: checks, picture quality, 3D mode and Play" width="480">
-
-**By hand** (larp, or VODKA without the launcher):
-
-1. You need GTA VI **build 1.0.2.1**, legally dumped by you, already working on larp.
-2. Copy everything in the zip's `mods\` folder into `<larp folder>\bin\mods\` (create it if it
-   doesn't exist). With VODKA: into the `mods\` folder beside `vodka.exe` (or `vodka-continued.exe`).
-3. In larp (F10): **frame generation off**, HDR off. Connect the headset with Virtual Desktop
-   **before** starting the game, then start the game with larp as usual.
-4. In game, with NumLock on: **Numpad0** turns VR on/off, **Numpad5** recenters, **Ctrl+Alt+M** (or
-   both thumbsticks held in) opens the VR settings menu.
-
-To uninstall, delete those files from `bin\mods\`.
-
-**Upgrading from 0.9.128 or older** (the files were renamed to `vivr*`): delete the old
-`viper_vr.dll`, `viper_vr_hud.dll` and `viper_vr_host.dll` from `bin\mods\` (otherwise the mod
-runs twice), rename your `viper_vr*.toml` files to `vivr*.toml` to keep your settings, and rename
-the folder `<game>\mods\viper_vr\` to `vivr\` to keep the settings saved from the VR menu
-(calibration).
-
-**How to play**, with drawings (turning VR on, controls, weapons, car, VR menu):
-[play guide](docs/GUIDE.md) · [guía en español](docs/GUIA.md).
-
-[<img src="docs/guide/controllers.svg" alt="What each button of the two Quest controllers does on foot" width="640">](docs/GUIDE.md#controls)
-
-**Linux** (VODKA under Proton, WiVRn instead of Virtual Desktop): [Linux setup](docs/LINUX.md).
-
-**larp-vr**: vivr's body and arms can also run inside [larp-vr](https://github.com/egaliTechnology/larp-vr),
-with larp-vr showing the picture. Experimental; see [`larpvr/`](larpvr/README.md).
-
-## How it works
-
-The launcher (`launcher/`, Rust + Slint, VODKA only) sets the 3D mode, has a page for each group of settings, and starts the game. The mod is three parts that talk through shared memory:
-
-| Part | What it is | What it does |
-|------|------------|--------------|
-| `vivr_host/` | `vivr_host.dll`, loaded by larp from its mods folder (Rust + `windows` + `openxr-sys`) | Hooks DXGI `Present`, copies each finished frame, runs an OpenXR session on the emulator's D3D12 device, sends the picture to the headset with the head pose it was drawn with, publishes head and hand poses for the mod, feeds the Quest controllers to the game as an Xbox pad (XInput hook), and loads the two game mods below into the game (`loader.rs`). |
-| `vivr/` | `vivr.dll`, game mod (`no_std` Rust) | Inside the game: camera on your head, body and arms that follow you, walking sideways and backwards, shots from the gun in the hand, aim dot, holsters, reloading, car view, VR menu. |
-| `vivr_hud/` | `vivr_hud.dll`, game mod, optional | Shrinks the game's HUD towards the centre of the view so it is readable in the headset, and hides the centre reticle. |
-
-The shared-memory protocol (`Local\ViperVrPose` VRP1 and `Local\ViperVrGame` VRG1) is described in
-[`docs/PROTOCOLO_POSE.md`](docs/PROTOCOLO_POSE.md). The plan and the lessons learned from other VR
-mods are in [`docs/PLAN_VR.md`](docs/PLAN_VR.md) (both in Spanish for now).
-
-larp itself is **not** modified: it loads every DLL in its `bin\mods` folder. Game memory addresses
-in the code are for game build **1.0.2.1** only.
-
-## Requirements
-
-- A legally obtained copy of GTA VI (build 1.0.2.1) playable with larp. **This repository does
-  not and will not contain any game files, game dumps, keys, or emulator binaries.**
-- Windows 10/11, a D3D12 GPU, Meta Quest 3 + Virtual Desktop (with VDXR set as the active OpenXR
-  runtime). Linux (experimental): VODKA's Linux build and WiVRn, see [docs/LINUX.md](docs/LINUX.md).
-- To build: [Rust](https://rustup.rs) (stable, 1.85 or newer) with the MSVC toolchain
-  (Visual Studio Build Tools, "Desktop development with C++").
 
 ## Building
 
-```bat
-rem Point the scripts at your larp folder (the one with bin\larp.exe):
-set LARP_DIR=D:\Emulators\larp
-
-scripts\build_all.cmd            rem builds the three DLLs and copies them to %LARP_DIR%\bin\mods\
-scripts\play_vr_larp.cmd         rem starts the game with larp (set GTA6_DIR to your game folder too)
-scripts\play_vr_vodka.cmd        rem or with VODKA (set VODKA_DIR and GTA6_DIR)
-```
-
-Set `ONLY_BUILD=1` to build without copying anything. Or build by hand:
+[Rust](https://rustup.rs) (stable, 1.85 or newer) with the MSVC toolchain (Visual Studio Build
+Tools, "Desktop development with C++").
 
 ```bat
 cd vivr       && cargo build --release   & rem -> target\x86_64-pc-windows-msvc\release\vivr.dll
@@ -195,72 +100,15 @@ cd vivr_hud   && cargo build --release   & rem -> target\x86_64-pc-windows-msvc\
 cd vivr_host  && cargo build --release   & rem -> target\release\vivr_host.dll
 ```
 
-Tests: `cd vivr && cargo test --target x86_64-unknown-linux-gnu` on Linux; on Windows see
-[CLAUDE.md](CLAUDE.md#build-and-test) (the DLL link flags need `RUSTFLAGS=" "` for the test run).
-
-## Using it
-
-1. Turn **frame generation (DLSS MFG / FSR 3 FG) and HDR off**: generated frames have no head pose
-   and make the picture shake.
-2. Connect the headset with Virtual Desktop **before** starting the game. The host shows the game
-   on a flat screen in the headset until you turn VR on.
-3. With NumLock on, press **Numpad0** to turn VR on or off. **Numpad5** recenters.
-4. A long sleeve can still stretch for a moment when your arm is far from the game's own pose.
-   A short-sleeved top looks best for now.
-
-Mod keys (numpad, NumLock on):
-
-| Key | What it does |
-|-----|--------------|
-| Numpad0 | VR camera on / off |
-| Numpad5 | Recenter |
-| Ctrl+Alt+M | VR settings menu (or hold both thumbsticks in) |
-| Ctrl+Numpad0 | Aim dot on / off |
-| Ctrl+Numpad5 | Simulated head (test without a headset; Numpad 4/6, 8/2, 7/9 move it) |
-
-The other Ctrl/Shift+numpad keys are developer tests (see the table at the top of
-`vivr/src/lib.rs`).
-
-Controllers (with `controllers = true` in `vivr_host.toml`): sticks, triggers (LT/RT), grips
-(LB/RB), A B X Y, menu = Start; press the right stick in and tilt it = d-pad. The full map is in
-the example `vivr_host.toml`. Steam Frame controllers (through SteamVR) work with that same layout;
-`frame_controller = true` adds their own d-pad, bumpers and View button, and `gamepad_plain = true`
-makes them a plain Xbox pad button for button (both experimental, see the
-[play guide](docs/GUIDE.md#steam-frame-controllers-experimental)).
-
-The optional HUD mod (`vivr_hud.dll` + `vivr_hud.toml`): Ctrl+Alt+Num1 on/off, Num2/Num3
-smaller/bigger, Num8/Num5 up/down, Num4 reticle.
-
-Settings: the launcher's own pages, the in-game VR menu, or the files by hand: `vivr.toml`, `vivr_hud.toml` and `vivr_host.toml` beside the DLLs in
-`bin\mods\` (the host re-reads its file on save). Logs: `vivr_host.log` in `bin\mods\` and
-`vivr.log` (in `bin\mods\` or `<game>\mods\`). Please attach both to bug reports.
-
-Host hotkeys (game focused): Ctrl+Alt+PageUp/PageDown frame delay, Ctrl+Alt+Left/Right image
-scale, Ctrl+Alt+Home re-center the flat screen, Ctrl+Alt+End cycle mode.
-
-Known limits: Quest button icons in the game's prompts need a patched larp that is not published
-yet (the game shows Xbox icons). Some research features (camera search, bone
-dumps) write to a `vivr_pruebas\` folder in the game folder.
-
-## Roadmap
-
-1. **VR base**: smooth head-tracked camera ✅, picture in the headset ✅, depth-based stereo ✅
-   (larp + DLSS), HUD for the headset ✅, runs from larp's mods folder alone ✅.
-2. **Quest controllers** as the game's pad ✅.
-3. **Body and arm IK**: both arms and fingers ✅, crouch/lean/room steps ✅ (being tuned).
-4. **Hand aiming** ✅ (shots from the gun, aim dot, two-handed weapons), holsters ✅, reload by
-   hand ✅ (each gun its own way), rifle scopes ✅, doors by hand ✅, gestures.
-5. Driving in VR (first-person car camera ✅), steering wheel by hand ✅, calibration ✅.
-
-Good first contributions: testing on other headsets/runtimes, the sleeve/clothes that don't follow
-the moved arm, driving in first person. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Tests and the project's rules are in [CLAUDE.md](CLAUDE.md). The play guide, with this fork's
+controller notes, is in [docs/GUIDE.md](docs/GUIDE.md#steam-frame-controllers-experimental).
 
 ## License
 
-GPL-3.0-or-later (see [LICENSE](LICENSE)). Third-party code and where ideas came from:
-[THIRD_PARTY.md](THIRD_PARTY.md).
+GPL-3.0-or-later, as upstream (see [LICENSE](LICENSE)). Third-party code and where ideas came
+from: [THIRD_PARTY.md](THIRD_PARTY.md). The mod is the work of upstream's authors; this fork only
+adds what is listed above.
 
-This is an unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two
-Interactive. GTA and Grand Theft Auto are their trademarks.
-
-ViceMods author verification: `VM-RGKL9N`
+This is an unofficial fan project, not affiliated with or endorsed by Rockstar Games, Take-Two
+Interactive or Valve. GTA and Grand Theft Auto, and Steam and Steam Frame, are their owners'
+trademarks.
