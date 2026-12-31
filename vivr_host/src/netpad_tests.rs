@@ -197,9 +197,107 @@ fn an_old_state_lets_everything_go() {
     assert_eq!(l.read(|| 20), None);
 }
 
+#[test]
+fn a_rumble_packet_is_the_one_the_sender_expects() {
+    // The same bytes as RUMBLE_VECTOR in tools/headset_pad/test_headset_pad.py.
+    let p = rumble_packet(KEY, CLOCK, 7, [0x8000, 0xFFFF]);
+    assert_eq!(
+        hex(&p),
+        "47564e520100000000401e18240a0600070000000080ffff\
+         a1ec05c7d85f74cbf1d474cd23e470330d0b2d2d5a537e4f3d54fbaf639fe5e5"
+    );
+    // Sent back to this side it is nothing.
+    assert_eq!(parse(&p, KEY), Err(Refused::Shape));
+}
+
+#[test]
+fn a_motor_is_repeated_and_its_end_too() {
+    let (mut s, t) = (Shake::default(), Instant::now());
+    let at = |ms| t + Duration::from_millis(ms);
+    // Nothing to say while nothing was ever asked.
+    assert!(!s.step([0, 0], at(0)));
+    assert!(s.step([9, 9], at(10)));
+    // A change waits for its turn, and a motor that is on is said again.
+    assert!(!s.step([8, 9], at(20)));
+    assert!(s.step([8, 9], at(25)));
+    assert!(!s.step([8, 9], at(124)));
+    assert!(s.step([8, 9], at(125)));
+    // The end: three times, then silence.
+    let said = (0..100)
+        .filter(|i| s.step([0, 0], at(140 + i * 10)))
+        .count();
+    assert_eq!(said, 3);
+}
+
+#[test]
+fn an_order_never_taken_back_ends() {
+    let (mut s, t) = (Still::default(), Instant::now());
+    let at = |ms| t + Duration::from_millis(ms);
+    assert_eq!(s.step([30000, 0], at(0)), [30000, 0]);
+    assert_eq!(s.step([30100, 0], at(1400)), [30100, 0]);
+    assert_eq!(s.step([30000, 0], at(1500)), [0, 0]);
+    assert_eq!(s.step([30000, 0], at(9000)), [0, 0]);
+    assert_eq!(s.step([40000, 0], at(9100)), [40000, 0]);
+    // An engine, never quite the same, goes on.
+    for i in 0..100 {
+        let v = [20000 + (i % 2) * 3000, 0];
+        assert_eq!(s.step(v, at(9200 + u64::from(i) * 100)), v);
+    }
+}
+
+#[test]
+fn rumble_goes_only_to_the_accepted_sender() {
+    // The second motor says how the game's order changes while the test runs.
+    static HIGH: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1000);
+    let rumble = || [65535, HIGH.load(Ordering::SeqCst)];
+    over_loopback(rumble, |port| {
+        let to = (Ipv4Addr::LOCALHOST, port);
+        let open = || {
+            let s = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(150)))
+                .unwrap();
+            s
+        };
+        let (good, bad) = (open(), open());
+        let mut buf = [0; 100];
+        bad.send_to(&packet(unix_us(), None, b"another-key-0123456"), to)
+            .unwrap();
+        // One pad packet, from the good one: rumble for a while after it, and then none.
+        let seq = unix_us();
+        good.send_to(&packet(seq, Some(some_pad()), KEY), to)
+            .unwrap();
+        let mut got = Vec::new();
+        let begin = Instant::now();
+        let mut changed = None;
+        while let Ok((n, _)) = good.recv_from(&mut buf) {
+            got.push(buf[..n].to_vec());
+            if got.len() == 2 {
+                HIGH.store(50_000, Ordering::SeqCst);
+                changed = Some(Instant::now());
+            } else if let (3, Some(at)) = (got.len(), changed) {
+                println!("a change came after {} ms", at.elapsed().as_millis());
+                assert!(at.elapsed() < Duration::from_millis(80));
+            }
+        }
+        assert!(begin.elapsed() < Duration::from_millis(900));
+        assert!((4..=8).contains(&got.len()), "{}", got.len());
+        for (i, p) in got.iter().enumerate() {
+            let high = if i < 2 { 1000 } else { 50_000 };
+            assert_eq!(p[..], rumble_packet(KEY, seq, i as u32 + 1, [65535, high]));
+        }
+        assert!(bad.recv_from(&mut buf).is_err(), "no answer to anyone else");
+        // A pad that says goodbye gets none either.
+        good.send_to(&packet(unix_us(), None, KEY), to).unwrap();
+        assert!(good.recv_from(&mut buf).is_err());
+    });
+}
+
 /// Runs the receiver on a port of its own over loopback while `send` runs, and gives what the hook
 /// would have read, each state once, in order.
-fn over_loopback(send: impl FnOnce(u16) + Send) -> Vec<Option<Pad>> {
+fn over_loopback(
+    rumble: impl Fn() -> [u16; 2] + Send,
+    send: impl FnOnce(u16) + Send,
+) -> Vec<Option<Pad>> {
     let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = socket.local_addr().unwrap().port();
     let latest = Latest::new();
@@ -207,7 +305,7 @@ fn over_loopback(send: impl FnOnce(u16) + Send) -> Vec<Option<Pad>> {
     let mut seen = vec![None];
     std::thread::scope(|s| {
         s.spawn(|| {
-            receive(&socket, KEY, &mut Gate::default(), &latest, || {
+            receive(&socket, KEY, &mut Gate::default(), &latest, rumble, || {
                 !done.load(Ordering::SeqCst)
             })
         });
@@ -239,7 +337,8 @@ fn unix_us() -> u64 {
 
 #[test]
 fn a_pad_over_loopback() {
-    let seen = over_loopback(|port| {
+    let none = || [0; 2];
+    let seen = over_loopback(none, |port| {
         let s = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let to = (Ipv4Addr::LOCALHOST, port);
         // Rubbish, one too long, a wrong key: no answer, no state.
@@ -284,14 +383,29 @@ fn the_headsets_program_over_loopback() {
         env!("CARGO_MANIFEST_DIR"),
         "/../tools/headset_pad/headset_pad.py"
     );
-    let seen = over_loopback(|port| {
+    // The rumble is on for the first second and then off.
+    let begin = OnceLock::new();
+    let rumble = move || {
+        let on = begin.get_or_init(Instant::now).elapsed() < Duration::from_secs(1);
+        if on {
+            [0x8000, 0xFFFF]
+        } else {
+            [0; 2]
+        }
+    };
+    let seen = over_loopback(rumble, |port| {
         let out = std::process::Command::new(python)
             .args(["-I", script, "--fake", "--pc", "127.0.0.1", "--port"])
             .arg(port.to_string())
             .env("VIVR_PAD_KEY", std::str::from_utf8(KEY).unwrap())
             .output()
             .unwrap();
-        println!("{}", String::from_utf8_lossy(&out.stdout));
+        let text = String::from_utf8_lossy(&out.stdout);
+        println!("{text}");
+        let told: Vec<&str> = text.lines().filter(|l| l.contains("rumble")).collect();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert!(told[0].contains("low 32768 high 65535"));
+        assert!(told[1].contains("low 0 high 0"));
         assert!(
             out.status.success(),
             "{}",

@@ -4,9 +4,10 @@ A Bluetooth gamepad paired to a Steam Frame stays on the headset: Steam Link doe
 the PC while you play in VR. This small program runs on the headset, reads the gamepad and sends its
 buttons and sticks over your home network. `vivr_host.dll` on the PC gives them to the game as an
 Xbox pad, so it plays, and moves the VR menu (both sticks pressed for half a second), like a pad
-plugged into the PC. Rumble does not come back to the gamepad.
+plugged into the PC. The game's rumble comes back to it.
 
-**Not tried on a real headset yet.** What is tested is the PC side and the network packets.
+**Tried** on a Steam Frame with an 8BitDo SN30 Pro+ (X-input mode, Bluetooth), started over SSH: every
+button, stick and trigger works. **The rumble is new and has not been tried on a real pad yet.**
 
 It needs no root, installs nothing and changes nothing of the system. If you can pair the gamepad
 to the PC instead, do that: it is simpler.
@@ -57,6 +58,13 @@ python3 headset_pad.py --test
 prints what you press, and sends nothing. Ctrl+C ends it. If X and Y are the wrong way round, add
 `--layout nintendo` or `--layout xbox`.
 
+```
+python3 headset_pad.py --rumble-test
+```
+
+shakes the gamepad three times (left motor, right motor, both), without the PC. If it says that this
+pad has no rumble, everything else works without it.
+
 ## 3. The key
 
 Both sides need the same secret key, so that nothing else on your network can press buttons on your
@@ -77,6 +85,7 @@ In `vivr_host.toml`, beside `vivr_host.dll`:
 net_pad = true
 net_pad_port = 28771
 net_pad_key = "the key the headset showed"
+net_pad_rumble = true   # or false, or how strong: 0 to 1
 ```
 
 It is read while the game runs. Take the key out before you give that file to anyone. Set
@@ -130,6 +139,7 @@ switched off.
 |---|---|
 | `net pad: listening on UDP port ...` and nothing after it | nothing arrives: the address, the firewall, or the two are not on the same network |
 | `net pad: the headset's pad is connected` | it works |
+| `net pad: the game's rumble goes to the headset's pad` | the game has asked for rumble, and it was sent |
 | `... refused: made with another key` | the keys are not the same |
 | `... refused: the headset's clock and this PC's ...` | set the right time on both |
 | `net pad: net_pad is on but net_pad_key is empty` | as it says: it does not listen without a key |
@@ -143,6 +153,16 @@ python tools\headset_pad\headset_pad.py --fake --pc 127.0.0.1 --delay 5 --hold 0
 ```
 
 The same `--fake` on the headset tries the network without a gamepad.
+
+### No rumble
+
+- `--rumble-test` does nothing or says no: it is the headset. `this user may only read the pad` is a
+  matter of permission, `the headset's driver for this pad has none` one of the pad's mode.
+- `--rumble-test` works but the game does not shake it: both sides must be new enough (an older
+  `headset_pad.py` or `vivr_host.dll` goes on working, without rumble), and `net_pad_rumble` not `false`.
+- A rumble that does not change at all for 1.5 s is ended, as the game sometimes forgets its last one
+  (`vibration_limit = false` leaves it on).
+- It stops by itself half a second after the PC falls silent, and when the program ends.
 
 ### Nothing comes from the pad
 
@@ -159,6 +179,9 @@ The same `--fake` on the headset tries the network without a gamepad.
   held as they start. Try the X-input or the Switch mode.
 
 The headset's own menus may also react to the gamepad: this program only listens to it.
+
+**A new version**: copy `headset_pad.py` over the old one, in your home folder and (if you use the
+service) in `~/.local/share/vivr-headset-pad/`, and start it again. The key stays.
 
 ## 7. Remove it
 
@@ -177,6 +200,7 @@ On the PC: `net_pad = false` and an empty `net_pad_key` in `vivr_host.toml`, and
 
 The PC takes only packets of the exact size and version, signed with the key (HMAC-SHA256), from a
 private address, newer than the last one and not more than 5 minutes off the PC's clock. All they can
-say is the state of a gamepad. It never answers. 0.3 s without a packet lets every button go, and
+say is the state of a gamepad. It answers no one but the program whose packets it is taking, and only
+with the rumble, signed with the same key. 0.3 s without a packet lets every button go, and
 after 3 s there is no pad. The packets are signed, not encrypted: someone who already is on your
 network could see what you press on the gamepad, but not press anything.

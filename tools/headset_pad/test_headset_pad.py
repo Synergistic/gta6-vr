@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """python -I tools/headset_pad/test_headset_pad.py   (any system; no pad, no network)"""
 
+import ctypes
+import errno
 import importlib.util
 import os
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+sys.dont_write_bytecode = True  # its files would hold this computer's paths
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("headset_pad", os.path.join(HERE, "headset_pad.py"))
 hp = importlib.util.module_from_spec(spec)
@@ -54,6 +58,151 @@ class Packet(unittest.TestCase):
                 s.send(hp.REST)
             seen.append(s.seq)
         self.assertEqual(seen, [2000, 2001, 2002, 9000])
+
+
+RUMBLE_VECTOR = (
+    "47564e520100000000401e18240a0600070000000080ffff"
+    "a1ec05c7d85f74cbf1d474cd23e470330d0b2d2d5a537e4f3d54fbaf639fe5e5"
+)
+
+
+class FromThePC(unittest.TestCase):
+    def packet(self, answers, number, low=1, high=2, key=KEY, magic=b"GVNR"):
+        body = hp.RUMBLE_BODY.pack(magic, 1, bytes(3), answers, number, low, high)
+        return body + hp.hmac.new(key, body, hp.hashlib.sha256).digest()
+
+    def test_same_bytes_as_the_host_sends(self):
+        self.assertEqual(hp.decode_rumble(KEY, bytes.fromhex(RUMBLE_VECTOR)),
+                         (1_700_000_000_000_000, 7, 0x8000, 0xFFFF))
+
+    def test_what_is_taken(self):
+        s = hp.Sender("127.0.0.1", 9, KEY)
+        s.sock.close()
+        s.sock = mock.Mock()
+        s.first, s.seq = 100, 200
+
+        def got(*packets):
+            s.sock.recv.side_effect = [*packets, BlockingIOError()]
+            return s.rumble()
+
+        with mock.patch.object(hp, "say") as said:
+            self.assertIsNone(got())
+            # The newest of those that wait.
+            self.assertEqual(got(self.packet(150, 1, 5, 5), self.packet(150, 2, 6, 6)), (6, 6))
+            # Again, and older ones.
+            self.assertIsNone(got(self.packet(150, 2), self.packet(150, 1), self.packet(149, 9)))
+            # The PC's program was started again: it counts from 1, but answers a newer packet.
+            self.assertEqual(got(self.packet(160, 1, 7, 7)), (7, 7))
+            said.assert_not_called()
+            # From before this run; from the future; another key; one of our own; rubbish.
+            ours = hp.encode(KEY, 170, hp.REST)
+            self.assertIsNone(got(self.packet(99, 3), self.packet(201, 3), ours, b"", b"x" * 56,
+                                  self.packet(170, 3, key=b"another-key-0123456"),
+                                  self.packet(170, 3, magic=b"GVNP")))
+            self.assertEqual(said.call_count, 3)  # each kind once
+
+
+class Rumble(unittest.TestCase):
+    def test_the_effect_is_as_the_kernel_has_it(self):
+        """linux/input.h in ctypes. (On 64-bit Windows a pointer is aligned as on 64-bit Linux.)"""
+        u16, s16 = ctypes.c_uint16, ctypes.c_int16
+
+        class Envelope(ctypes.Structure):
+            _fields_ = [(n, u16) for n in ("al", "av", "fl", "fv")]
+
+        class Periodic(ctypes.Structure):
+            _fields_ = [("waveform", u16), ("period", u16), ("magnitude", s16), ("offset", s16),
+                        ("phase", u16), ("envelope", Envelope), ("custom_len", ctypes.c_uint32),
+                        ("custom_data", ctypes.c_void_p)]
+
+        class Motors(ctypes.Structure):
+            _fields_ = [("strong", u16), ("weak", u16)]
+
+        class Union(ctypes.Union):
+            _fields_ = [("periodic", Periodic), ("rumble", Motors)]
+
+        class Effect(ctypes.Structure):
+            _fields_ = [("type", u16), ("id", s16), ("direction", u16), ("button", u16),
+                        ("interval", u16), ("length", u16), ("delay", u16), ("u", Union)]
+
+        self.assertEqual((ctypes.sizeof(Effect), hp.EFFECT.size, Effect.u.offset), (48, 48, 16))
+        e = Effect.from_buffer(hp.effect(-1, 0x1234, 0x5678))
+        self.assertEqual((e.type, e.id, e.length, e.delay), (0x50, -1, 500, 0))
+        self.assertEqual((e.u.rumble.strong, e.u.rumble.weak), (0x1234, 0x5678))
+        self.assertEqual((hp.EVIOCSFF, hp.EVIOCRMFF), (0x40304580, 0x40044581))
+
+    def open(self, ioctl_error=None):
+        """An open pad; what it writes and the ioctls it makes are in `did`."""
+        pad, _ = ready_pad()
+        pad.no_rumble = ""
+        did = []
+
+        def ioctl(_, nr, data):
+            if ioctl_error:
+                raise OSError(ioctl_error, "refused")
+            if nr == hp.EVIOCSFF:
+                did.append(("set", *hp.EFFECT.unpack(data)[7:]))
+                data[2:4] = b"\x03\x00"  # the kernel's number for it
+            else:
+                did.append(("remove", nr, data))
+
+        fake = mock.Mock(ioctl=ioctl)
+        for p in (mock.patch.object(hp, "fcntl", fake), mock.patch.object(hp.os, "close"),
+                  mock.patch.object(hp.os, "write",
+                                    side_effect=lambda _, d: did.append(hp.EVENT.unpack(d)[2:]))):
+            p.start()
+            self.addCleanup(p.stop)
+        return pad, did
+
+    def test_it_plays_and_stops(self):
+        pad, did = self.open()
+        pad.shake(0, 0, 0)
+        self.assertEqual(did, [])
+        pad.shake(9, 8, 1)
+        pad.shake(9, 8, 1.1)  # the PC says it again: played on, not set anew
+        self.assertEqual(did, [("set", 9, 8), (0x15, 3, 1), (0x15, 3, 1)])
+        did.clear()
+        # The PC goes silent.
+        pad.rumble_over(1.59)
+        self.assertEqual(did, [])
+        pad.rumble_over(1.61)
+        pad.rumble_over(5)
+        self.assertEqual((did, pad.until), ([(0x15, 3, 0)], None))
+        did.clear()
+        pad.close()
+        self.assertEqual(did, [(0x15, 3, 0), ("remove", hp.EVIOCRMFF, 3)])
+
+    def test_a_driver_that_refuses_is_said_once_and_a_pad_that_went_is_told(self):
+        pad, _ = self.open(errno.EINVAL)
+        with mock.patch.object(hp, "say") as said:
+            pad.shake(1, 1, 0)
+            pad.shake(1, 1, 0)
+        said.assert_called_once()
+        pad, _ = self.open(errno.ENODEV)
+        with self.assertRaises(OSError):
+            pad.shake(1, 1, 0)
+
+    def test_opening(self):
+        """Read-write; read-only with the reason; and the driver's word on rumble."""
+        for refused, features, want in ((False, {0x50}, ""), (False, set(), "driver"),
+                                        (True, {0x50}, "only read")):
+            def fake_open(_, flags, refused=refused):
+                if refused and flags & hp.os.O_RDWR:
+                    raise PermissionError(errno.EACCES, "Permission denied")
+                return 5
+
+            def ioctl(_, nr, size, features=features):
+                have = {0x21: XBOX_KEYS, 0x23: {0, 1}, 0x20 + 0x15: features}.get(nr, set())
+                if nr >= 0x40:
+                    return hp.struct.pack("<6i", 0, *S16, 0, 0, 0)
+                return sum(1 << b for b in have).to_bytes(size, "little")
+
+            with mock.patch.object(hp.os, "open", fake_open), \
+                    mock.patch.object(hp.os, "O_NONBLOCK", 0, create=True), \
+                    mock.patch.object(hp, "read_ioctl", ioctl):
+                pad = hp.Pad("/dev/input/event4", "auto")
+            self.assertIn(want, pad.no_rumble)
+            self.assertEqual(bool(pad.no_rumble), bool(want))
 
 
 class Mapping(unittest.TestCase):
