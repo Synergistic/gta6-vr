@@ -173,9 +173,20 @@ pub struct Entry {
     released: u64,
     to_head: bool,
     head: Option<Vec3>,
-    /// Since when (us) the engine is seen running (0: it is not).
+    /// Since when (us) the engine is seen running (0: it is not), and whether it was seen off.
     engine_since: u64,
+    engine_off: bool,
+    /// Down at the wires: where the view is held meanwhile, since when (us) the head is low
+    /// (0: it is not) and, down there, since when it is up again.
+    dip: Option<Vec3>,
+    low_since: u64,
+    up_since: u64,
+    /// Let go with the engine running long enough and not down at the wires: where the head
+    /// sits then is the seat's.
+    upright: bool,
     moving: bool,
+    /// For the log: how many times it went down to the wires.
+    pub dips: u32,
     /// For the log: separate movements, the longest step of one call (m), the way gone (m).
     pub moves: u32,
     pub most_step: f32,
@@ -193,8 +204,16 @@ pub const ENTRY_MOST_US: u64 = 15_000_000;
 /// With no engine running by then (a parked car, a seat beside the driver's) a still head is
 /// let go after this long (us): the wires took 3.3 to 4.5 s in the rides seen.
 const ENTRY_OFF_US: u64 = 8_000_000;
-/// The engine has to run this long (us) before a still head counts as sitting.
+/// The engine has to run this long (us) before a still head counts as sitting; this long if it
+/// was seen off (the character sits up from the wires, or from turning the key).
 const ENTRY_ENGINE_US: u64 = 1_000_000;
+const ENTRY_STARTED_US: u64 = 2_500_000;
+/// Down at the wires: the head this far (m) under the seat's place, or this far ahead of it and
+/// 0.4 of the first under it, for this long (us). Up again: half of that, for this long.
+const ENTRY_LOW_M: f32 = 0.10;
+const ENTRY_AHEAD_M: f32 = 0.20;
+const ENTRY_DIP_US: u64 = 600_000;
+const ENTRY_UP_US: u64 = 400_000;
 /// Let go, a head nearer than this (m) to where the view rests moves nothing.
 const ENTRY_NEAR_M: f32 = 0.04;
 /// ... and from a learnt seat, only a head further than this (m), or this much (m) in height.
@@ -230,7 +249,13 @@ impl Entry {
             to_head: false,
             head: None,
             engine_since: 0,
+            engine_off: false,
+            dip: None,
+            low_since: 0,
+            up_since: 0,
+            upright: false,
             moving: false,
+            dips: 0,
             moves: 0,
             most_step: 0.0,
             path: 0.0,
@@ -263,19 +288,65 @@ impl Entry {
         let since = now_us.saturating_sub(self.began);
         if !engine {
             self.engine_since = 0;
+            self.engine_off = true;
         } else if self.engine_since == 0 {
             self.engine_since = now_us.max(1);
         }
+        // Bent down to the wires (the engine off, the head well under the seat's place, or
+        // ahead of it and lower, and staying there): the view goes down with it once, to where
+        // the head is then, and stays: looking at the character's own back from the upright
+        // seat was worse (seen 31-12-2026). It does not go after every nod. Up again as soon as
+        // the engine runs or the head is up. The dip of the head under the roof on the way in
+        // is over sooner than [`ENTRY_DIP_US`].
+        let low = |h: Vec3, k: f32| {
+            let (down, ahead) = (usual.z - h.z, h.y - usual.y);
+            down > ENTRY_LOW_M * k || (ahead > ENTRY_AHEAD_M * k && down > ENTRY_LOW_M * 0.4 * k)
+        };
+        match (self.dip, self.head) {
+            (None, Some(h)) if self.released == 0 && !engine && low(h, 1.0) => {
+                if self.low_since == 0 {
+                    self.low_since = now_us.max(1);
+                } else if now_us.saturating_sub(self.low_since) >= ENTRY_DIP_US {
+                    self.dip = Some(h);
+                    self.dips += 1;
+                    self.up_since = 0;
+                }
+            }
+            (None, _) => self.low_since = 0,
+            (Some(_), h) => {
+                let up = h.is_none_or(|h| !low(h, 0.5));
+                if !up {
+                    self.up_since = 0;
+                } else if self.up_since == 0 {
+                    self.up_since = now_us.max(1);
+                }
+                if engine
+                    || (up && now_us.saturating_sub(self.up_since) >= ENTRY_UP_US)
+                    || since >= ENTRY_MOST_US
+                {
+                    self.dip = None;
+                    self.low_since = 0;
+                }
+            }
+        }
         // (Still only counts with the engine running a moment: bent down to the wires the head
-        // is still too, and sits up as the engine starts.)
+        // is still too, and sits up as the engine starts. Longer if the engine was seen off: a
+        // seat was learnt 5 s in from a head still on its way up, 5 to 10 cm low.)
         let runs = self.engine_since != 0
-            && now_us.saturating_sub(self.engine_since.max(self.began)) >= ENTRY_ENGINE_US;
+            && now_us.saturating_sub(self.engine_since.max(self.began))
+                >= if self.engine_off {
+                    ENTRY_STARTED_US
+                } else {
+                    ENTRY_ENGINE_US
+                };
         if self.released == 0
+            && self.dip.is_none()
             && ((runs && still && since >= ENTRY_LEAST_US)
                 || (still && since >= ENTRY_OFF_US)
                 || since >= ENTRY_MOST_US)
         {
             self.released = now_us.max(1);
+            self.upright = runs;
             // (A learnt place is kept as it is, and nothing moves, unless the head is far from
             // it: from one ride to the next the same model's settled head was 11 cm to a side
             // and 1 cm in height from the learnt one, and going over to it was a second
@@ -286,8 +357,9 @@ impl Entry {
                     || (h.z - usual.z).abs() > ENTRY_FAR_UP_M
             });
         }
-        let to = match self.head {
-            Some(h) if self.to_head => h,
+        let to = match (self.dip, self.head) {
+            (Some(d), _) => d,
+            (None, Some(h)) if self.to_head => h,
             _ => usual,
         };
         if !to.is_finite() || !self.at.is_finite() {
@@ -370,7 +442,13 @@ impl Entry {
                     .is_none_or(|h| (h - self.at).length() < ENTRY_THERE_M))
     }
 
-    /// Whether the place it ended at is the head's own (to be learnt for the model).
+    /// The head it ended at sat upright: the engine had run long enough when it was let go, and
+    /// the place is no lower than a seat can be. Only such a place is learnt for the model.
+    pub fn may_learn(&self) -> bool {
+        self.upright && self.at_head()
+    }
+
+    /// Whether the place it ended at is the head's own.
     pub fn at_head(&self) -> bool {
         self.released != 0
             && self
@@ -396,6 +474,19 @@ pub fn entry_from(
         .unwrap_or(base)
 }
 
+/// A settled head this far (m) from the learnt seat does not improve it.
+const SEAT_IMPROVE_M: f32 = 0.15;
+/// A seat is learnt no lower than this much (m) under the typical one, nor this much higher.
+pub const SEAT_SANE_M: f32 = 0.12;
+
+/// Whether a place (the ped's axes) can be a seat's settled head: finite and near the typical
+/// height ([`SEAT_USUAL`]; a bus sits 12 cm higher).
+pub fn seat_sane(place: Vec3) -> bool {
+    place.is_finite()
+        && place.z > SEAT_USUAL.z - SEAT_SANE_M
+        && place.z < SEAT_USUAL.z + SEAT_SANE_M * 2.0
+}
+
 /// The seats learnt: where the settled head has the eye point (the ped's axes) by vehicle model.
 #[derive(Clone, Copy, Debug)]
 pub struct Seats {
@@ -415,6 +506,20 @@ impl Seats {
             .iter()
             .find(|(m, _)| *m == model && model != 0)
             .map(|(_, p)| *p)
+    }
+
+    /// Later in the ride, from a head that sits still with the engine running: the learnt place
+    /// goes a tenth of the way to it (for the next time of getting in; the view is not moved).
+    /// Not from one far from it (a look back, a lean out of the window).
+    pub fn improve(&mut self, model: usize, place: Vec3) {
+        if model == 0 || !place.is_finite() {
+            return;
+        }
+        if let Some(k) = self.known.iter_mut().find(|(m, _)| *m == model) {
+            if (place - k.1).length() < SEAT_IMPROVE_M {
+                k.1 = k.1 + (place - k.1) * 0.1;
+            }
+        }
     }
 
     /// The newest sixteen models are kept.
@@ -1694,8 +1799,13 @@ mod tests {
                 break;
             }
         }
-        // Never down to the wires: no lower than the lower of its two ends, but for a hair.
-        assert!(lowest > seat.z.min(usual.z) - 0.02, "{lowest}");
+        // Down only for the wires, and then no lower than they are.
+        let floor = seat.z.min(usual.z) - if wires { 0.24 } else { 0.02 };
+        assert!(lowest > floor, "{lowest}");
+        assert_eq!(e.dips, u32::from(wires), "{e:?}");
+        if wires {
+            assert!(lowest < seat.z - 0.12, "{lowest}");
+        }
         (e, t)
     }
 
@@ -1704,9 +1814,10 @@ mod tests {
         let seat = Vec3::new(0.01, -0.19, 0.56);
         // A van hotwired: the engine starts 4 s in. One movement, over once the head is up.
         let (e, t) = replay(seat, seat, true, true, 4.0);
-        assert_eq!(e.moves, 1, "{e:?}");
+        // (In, down to the wires, up: the last two may run into the first.)
+        assert!(e.moves <= 3, "{e:?}");
         assert!(
-            (e.at() - seat).length() < 0.03 && t > 4.0 && t < 7.0,
+            (e.at() - seat).length() < 0.03 && t > 4.0 && t < 8.5,
             "{t} {e:?}"
         );
         assert!(e.most_step < ENTRY_SPEED * 0.035 + 1e-4);
@@ -1736,9 +1847,9 @@ mod tests {
         let seat = Vec3::new(0.02, -0.24, 0.58);
         let usual = SEAT_USUAL;
         let (e, t) = replay(seat, usual, false, true, 4.0);
-        assert!(e.moves <= 2, "{e:?}");
+        assert!(e.moves <= 4 && e.may_learn(), "{e:?}");
         assert!(e.at_head() && (e.at() - seat).length() < 0.04, "{e:?}");
-        assert!(t < 8.0, "{t}");
+        assert!(t < 9.5, "{t}");
         // A bus not ridden yet: 12 cm low at first, then up, no more than that.
         let bus = Vec3::new(-0.01, 0.04, 0.70);
         let (e, _) = replay(bus, usual, false, false, 0.0);
@@ -1846,6 +1957,47 @@ mod tests {
         let mut e = Entry::begin(followed, false, 0, 1);
         let at = e.step(35_000, 0.035, attached, Some(head), false, false);
         assert!((at - followed).length() < ENTRY_ACCEL * 0.035 * 0.035 + 1e-6);
+    }
+
+    #[test]
+    fn the_same_car_ends_at_the_same_height_with_and_without_the_wires() {
+        let seat = Vec3::new(0.0, 0.0, 0.608);
+        // Ridden before, and not: hotwired, with the engine started by the key 3.5 s in, and
+        // with it running already.
+        for (usual, learnt) in [(seat, true), (SEAT_USUAL, false)] {
+            let (a, _) = replay(seat, usual, learnt, true, 4.0);
+            let (b, _) = replay(seat, usual, learnt, false, 3.5);
+            let (c, _) = replay(seat, usual, learnt, false, 0.0);
+            for e in [a, b, c] {
+                assert!((e.at().z - seat.z).abs() < 0.02, "{learnt} {e:?}");
+                // What is learnt from it is the upright head, never the one at the wires.
+                assert!(!e.at_head() || e.may_learn(), "{e:?}");
+            }
+        }
+        // Let go by the clock with the head still down (the engine never ran): nothing is
+        // learnt from that.
+        let low = seat + Vec3::new(0.2, 0.33, -0.22);
+        let mut e = Entry::begin(seat, false, 0, 1);
+        let mut now = 0u64;
+        while now < ENTRY_MOST_US + 3_000_000 && !e.over(now) {
+            now += 35_000;
+            e.step(now, 0.035, seat, Some(low), false, true);
+        }
+        assert!(e.over(now) && e.dips == 1 && !e.may_learn(), "{e:?}");
+        assert!(!seat_sane(low - Vec3::new(0.0, 0.0, 0.3)) && seat_sane(seat));
+        assert!(seat_sane(Vec3::new(0.0, 0.04, 0.70)) && !seat_sane(Vec3::new(0.0, 0.1, 0.44)));
+        // Later in the ride the learnt place goes towards a settled head by degrees, and not
+        // towards one far from it.
+        let mut s = Seats::NEW;
+        s.learn(5, Vec3::new(0.0, -0.13, 0.52));
+        for _ in 0..30 {
+            s.improve(5, Vec3::new(0.0, -0.13, 0.58));
+        }
+        assert!((s.of(5).unwrap().z - 0.58).abs() < 0.01);
+        s.improve(5, Vec3::new(0.0, 0.4, 0.3));
+        assert!((s.of(5).unwrap().z - 0.58).abs() < 0.01);
+        s.improve(9, Vec3::new(0.0, 0.0, 0.6));
+        assert!(s.of(9).is_none());
     }
 
     #[test]

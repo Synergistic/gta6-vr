@@ -182,7 +182,7 @@ look. An option changes that (menu > Controllers > "Look while running", off as 
 
 *The fast turn and the free look have only been built so far: not yet tried in a headset.*
 
-In either mode, "Body follows view" (menu > Controllers, off as it comes; built only, not yet tried in a headset) holds the body to where you look while you walk with empty hands, as it is with a weapon in your hands, so ahead goes that way at once; sprinting stays the game's own.
+"Body follows view" (menu > Controllers; as it comes, on in Gamepad mode, where it was tried in a headset and preferred, and off in Motion mode; "On" or "Off" set it for both) holds the body to where you look while you walk with empty hands, as it is with a weapon in your hands, so ahead goes that way at once; sprinting stays the game's own.
 
 **A gamepad paired to the headset:** Steam Link does not pass it on to the PC during VR. A small
 program on the Steam Frame sends it over your home network instead, and brings the game's rumble back.
@@ -415,7 +415,7 @@ The first page has VR on, Recenter and a row for each page, in this order:
 | Camera | First or third person on foot, its distance, height and side; the same for vehicles (vehicle camera, distance, height); crash cinematic |
 | HUD | The HUD panel: distance, size, height, follow your gaze, brightness. Radar on wrist, hide the crosshair, menu size |
 | HUD > Radar on the dash | Radar on the dash (on / off), to the right, height, ahead, size |
-| Picture | 3D depth and depth strength, no camera effects (no motion blur, depth of field, vignette, aberration), scenes in 3D, flat screen distance and width |
+| Picture | 3D depth and depth strength, more depth far away (people and streets get more, your hands about the same; built only so far), no camera effects (no motion blur, depth of field, vignette, aberration), scenes in 3D, flat screen distance and width |
 | Picture > Advanced | Mode (auto, screen, VR), HUD panel, picture size, delay, prediction, camera leads, crouch and lean, hide the head |
 | Controllers | Controls (Motion or Gamepad), vibration, vibration by gun, turn (smooth, or snap turns of 15° to 90°), look back, look while running, sidestep, weapon wheel in 3D, dead zone |
 

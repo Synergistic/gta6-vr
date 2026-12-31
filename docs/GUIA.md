@@ -112,7 +112,7 @@ A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el 
 
 *El giro rápido y la mirada libre de momento solo están compilados: aún no se han probado con unas gafas.*
 
-En los dos modos, **Body follows view** (menú VR > **Controllers**, apagada de fábrica; solo compilada, aún sin probar con unas gafas) mantiene el cuerpo hacia donde miras al andar sin arma, igual que con un arma en la mano, y así vas hacia allí desde el primer momento; al esprintar manda el juego.
+**Body follows view** (menú VR > **Controllers**; de fábrica, encendida con **Gamepad**, donde se probó con unas gafas y gustó más, y apagada con **Motion**; **On** u **Off** la fijan para los dos) mantiene el cuerpo hacia donde miras al andar sin arma, igual que con un arma en la mano, y así vas hacia allí desde el primer momento; al esprintar manda el juego.
 
 **Un mando emparejado con las gafas:** Steam Link no lo pasa al PC durante la VR. Un pequeño programa en las Steam Frame lo envía por la red de tu casa y trae de vuelta la vibración del juego. [Su página](../tools/headset_pad/README.md) (en inglés) cuenta cómo prepararlo. En el PC, en `vivr_host.toml`: `net_pad = true`, y en `net_pad_key` la clave que enseñan las gafas. Esa clave es secreta: quítala antes de dar el archivo a nadie. `net_pad_rumble` es la fuerza de la vibración (de 0 a 1). *Probado con un 8BitDo SN30 Pro+: funcionan todos los botones, sticks y gatillos, y también la prueba de vibración del programa. La vibración del propio juego está por confirmar.*
 
@@ -271,7 +271,7 @@ La primera página tiene VR on, Recenter y una fila para cada página, en este o
 | Camera | Primera o tercera persona a pie, con su distancia, altura y lado; lo mismo en vehículos (**Vehicle camera**, distancia y altura); la escena de los choques (**Crash cinematic**) |
 | HUD | El panel del HUD: distancia, tamaño, altura, seguir la mirada y brillo. Radar en la muñeca, ocultar la cruz de apuntar y tamaño del menú |
 | HUD > Radar on the dash | Radar en el salpicadero (sí / no), a la derecha, altura, adelante y tamaño |
-| Picture | Profundidad 3D y su fuerza, sin efectos de cámara (sin desenfoque de movimiento, profundidad de campo, viñeta ni aberración), escenas en 3D, distancia y ancho de la pantalla plana |
+| Picture | Profundidad 3D y su fuerza, más relieve a lo lejos (**More depth far away**: más en la gente y las calles, más o menos igual en tus manos; de momento solo compilado), sin efectos de cámara (sin desenfoque de movimiento, profundidad de campo, viñeta ni aberración), escenas en 3D, distancia y ancho de la pantalla plana |
 | Picture > Advanced | Modo (automático, pantalla, VR), panel del HUD, tamaño de imagen, retardo, predicción, la cámara manda, agacharse e inclinarse y ocultar la cabeza |
 | Controllers | Controles (**Controls**: Motion o Gamepad), vibración, vibración según el arma, giro (suave, o a saltos de 15° a 90°), mirar atrás, mirar alrededor al correr (**Look while running**), pasos laterales, rueda de armas en 3D y zona muerta |
 

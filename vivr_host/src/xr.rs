@@ -2137,10 +2137,11 @@ impl<'a> Session<'a> {
         // The picture as the game drew it (not as `image_scale` shows it).
         let (th, _) = math::fov_tangents(fov_deg, frame.aspect, cfg.fov_horizontal, 1.0);
         // (A part of a 16:9 picture's width: the same angle in a narrower view.)
-        let max_shift =
-            cfg.stereo_max * frame.width as f32 / (frame.height.max(1) as f32 * frame.aspect);
+        // (`stereo_far_depth`: what is in use, not what is set.)
+        let (strength, most, knee) = cfg.depth_in_use();
+        let max_shift = most * frame.width as f32 / (frame.height.max(1) as f32 * frame.aspect);
         Stereo {
-            k: math::stereo_shift(self.ipd * cfg.stereo_strength, cfg.stereo_near, th),
+            k: math::stereo_shift(self.ipd * strength, cfg.stereo_near, th),
             max_shift,
             steps: match &frame.depth {
                 Some(d) if cfg.stereo_steps_auto => {
@@ -2155,7 +2156,7 @@ impl<'a> Session<'a> {
             fill_margin_px: cfg.stereo_fill_margin,
             fill_blur_px: cfg.stereo_fill_blur,
             fill_wide: cfg.stereo_fill_wide,
-            knee: cfg.stereo_knee,
+            knee,
             alternate: cfg.stereo_alternate,
             pure: cfg.stereo_alternate && cfg.stereo_alternate_pure,
             aim: self.aim_shift,

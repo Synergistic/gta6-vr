@@ -214,6 +214,13 @@ stereo_steps_auto = false
 # Changes while playing. Builds only so far.
 stereo_quick = true
 
+# With 3D depth: more depth far away. The strength in use is twice stereo_strength (1 at most) and
+# stereo_max in use is 0.004 at most, with the knee on (stereo_knee, 1 if it is 0): people, cars
+# and streets get 1.6 to 2 times the depth while your hands stay about as they were. The lines of
+# stereo_strength, stereo_max and stereo_knee are not changed, and false gives exactly the picture
+# as it was. Changes while playing (VR menu > Picture > "More depth far away"). Builds only so far.
+stereo_far_depth = false
+
 # Writes in vivr_host.log (with stats = true) what this mod's own work takes on the card for each of
 # the game's pictures: its copy, the copy of its depth, the pictures of the two eyes ("stats:
 # host_timing: ..."). A few readings of the card's clock for each picture. Changes while playing.

@@ -242,6 +242,13 @@ static PICTURE: &[Item] = &[
         "How much depth the 3D gives (with 3D depth on).",
     ),
     flag(
+        "More depth far away",
+        "stereo_far_depth",
+        H,
+        false,
+        "More depth on people and streets, about the same on your hands. Depth strength keeps its meaning.",
+    ),
+    flag(
         "No camera effects",
         "sharp",
         M,
@@ -436,8 +443,15 @@ static CONTROLS: &[Item] = &[
     },
     flag("Look back", "look_back", M, true,
         "Right stick pulled back: on foot you turn round, and in a vehicle you see what is behind while you hold it."),
-    flag("Body follows view", "body_with_view", M, false,
-        "Walk where you look, also with empty hands: the push ahead goes that way at once and the body turns to it, as with a weapon in your hands. Not while sprinting. Off: the game turns the character round its own way."),
+    Item {
+        label: "Body follows view",
+        key: "body_with_view",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("Gamepad only", 0.0, "auto"), ("On", 1.0, "true"), ("Off", 2.0, "false")]),
+        def: 0.0,
+        desc: "Walk where you look, also with empty hands: the push ahead goes that way at once and the body turns to it, as with a weapon in your hands. Not while sprinting. Off: the game turns the character round its own way.",
+    },
     flag("Look while running", "pad_look", M, false,
         "Gamepad controls, on foot: while you hold the left stick you can look around and keep running the same way; the right stick turns. Standing still, the body turns to where you look. Off: the stick always goes where you look."),
     flag("Sidestep", "strafe", M, true, "On foot, the body keeps facing ahead when you walk sideways or backwards."),
@@ -1545,7 +1559,11 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "third_side" => c.third_side,
         "veh_lean_hide" => b(c.veh_lean_hide),
         "pad_look" => b(c.pad_look),
-        "body_with_view" => b(c.body_with_view),
+        "body_with_view" => match c.body_with_view {
+            None => 0.0,
+            Some(true) => 1.0,
+            Some(false) => 2.0,
+        },
         "veh_camera" => b(c.veh_third),
         "third_veh_distance" => c.third_veh_distance,
         "third_veh_height" => c.third_veh_height,
@@ -1673,7 +1691,15 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "third_side" => c.third_side = v,
         "veh_lean_hide" => c.veh_lean_hide = on,
         "pad_look" => c.pad_look = on,
-        "body_with_view" => c.body_with_view = on,
+        "body_with_view" => {
+            c.body_with_view = if v > 1.5 {
+                Some(false)
+            } else if v > 0.5 {
+                Some(true)
+            } else {
+                None
+            }
+        }
         "veh_camera" => c.veh_third = on,
         "third_veh_distance" => c.third_veh_distance = v,
         "third_veh_height" => c.third_veh_height = v,

@@ -188,6 +188,10 @@ pub(crate) struct Config {
     pub stereo_steps_auto: bool,
     /// (0.5.118) The same picture for each eye with fewer reads. render.rs, `Renderer::quicken`.
     pub stereo_quick: bool,
+    /// More depth far away ([`Config::depth_in_use`]): the strength in use is twice the set one
+    /// and the most a close thing moves is small, so people, cars and streets get more depth
+    /// and the hands about what they had. The set values are not changed.
+    pub stereo_far_depth: bool,
     /// The widest each eye's picture is made, pixels (0: as wide as the game's).
     pub stereo_width: u32,
     /// Show the depth instead of the picture (to check it).
@@ -359,6 +363,7 @@ impl Config {
         stereo_steps: 48,
         stereo_steps_auto: false,
         stereo_quick: true,
+        stereo_far_depth: false,
         stereo_width: 0,
         stereo_show_depth: false,
         puredark_near: 0.75,
@@ -406,7 +411,33 @@ impl Config {
     };
 }
 
+/// `stereo_far_depth`: the most a close thing moves (a part of the picture's width), and how
+/// softly it comes to that when `stereo_knee` is not set.
+pub(crate) const FAR_DEPTH_MAX: f32 = 0.004;
+pub(crate) const FAR_DEPTH_KNEE: f32 = 1.0;
+
 impl Config {
+    /// The depth's strength, the most a close thing moves and the knee, as the eyes' pictures
+    /// are made with them: the set ones, or with `stereo_far_depth` twice the strength (1 at
+    /// most, and never less than the set one), no more than [`FAR_DEPTH_MAX`], and the knee on.
+    /// A strength of 0 stays 0: no difference between the eyes.
+    pub(crate) fn depth_in_use(&self) -> (f32, f32, f32) {
+        if !self.stereo_far_depth {
+            return (self.stereo_strength, self.stereo_max, self.stereo_knee);
+        }
+        (
+            (self.stereo_strength * 2.0)
+                .min(1.0)
+                .max(self.stereo_strength),
+            self.stereo_max.min(FAR_DEPTH_MAX),
+            if self.stereo_knee > 0.0 {
+                self.stereo_knee
+            } else {
+                FAR_DEPTH_KNEE
+            },
+        )
+    }
+
     /// Gamepad mode is on.
     pub(crate) fn gamepad(&self) -> bool {
         self.control_mode == ControlMode::Gamepad
@@ -732,6 +763,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .is_some(),
             "stereo_steps_auto" => parse_bool(v).map(|x| c.stereo_steps_auto = x).is_some(),
             "stereo_quick" => parse_bool(v).map(|x| c.stereo_quick = x).is_some(),
+            "stereo_far_depth" => parse_bool(v).map(|x| c.stereo_far_depth = x).is_some(),
             "stereo_width" => v
                 .parse::<u32>()
                 .ok()
@@ -985,6 +1017,13 @@ pub(crate) fn load(first: bool) {
         c.stereo_quick,
         c.square_turn_need
     );
+    {
+        let (strength, max, knee) = c.depth_in_use();
+        crate::log!(
+            "settings: stereo_far_depth={} (in use: stereo_strength {strength}, stereo_max {max}, stereo_knee {knee})",
+            c.stereo_far_depth
+        );
+    }
     crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!(
         "settings: control_mode={}",
@@ -1096,6 +1135,32 @@ mod tests {
         );
         assert_eq!(parse("move_dir = mando").0.move_dir, MoveDir::Hand);
         assert_eq!(parse("move_dir = sideways").2.len(), 1);
+    }
+
+    #[test]
+    fn more_depth_far_away_changes_what_is_used_and_not_what_is_set() {
+        // Off, as it comes: exactly the set values.
+        let (c, _, bad) = parse("stereo_strength = 0.2\nstereo_max = 0.015\n");
+        assert!(bad.is_empty() && !c.stereo_far_depth);
+        assert_eq!(c.depth_in_use(), (0.2, 0.015, 0.0));
+        // On: twice the strength, a small most, the knee on. The lines stay as they were.
+        let (c, _, bad) =
+            parse("stereo_strength = 0.2\nstereo_max = 0.015\nstereo_far_depth = true\n");
+        assert!(bad.is_empty() && c.stereo_far_depth);
+        let (s, m, k) = c.depth_in_use();
+        assert!((s - 0.4).abs() < 1e-6 && m == FAR_DEPTH_MAX && k == FAR_DEPTH_KNEE);
+        assert!(c.stereo_strength == 0.2 && c.stereo_max == 0.015 && c.stereo_knee == 0.0);
+        // No more than 1, never less than set, a smaller most and a set knee kept; 0 stays 0.
+        let with = |text: &str| {
+            parse(&format!("stereo_far_depth = true\n{text}"))
+                .0
+                .depth_in_use()
+        };
+        assert_eq!(with("stereo_strength = 0.8").0, 1.0);
+        assert_eq!(with("stereo_strength = 1.5").0, 1.5);
+        assert_eq!(with("stereo_strength = 0").0, 0.0);
+        assert_eq!(with("stereo_max = 0.003").1, 0.003);
+        assert_eq!(with("stereo_knee = 0.5").2, 0.5);
     }
 
     #[test]

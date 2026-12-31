@@ -1800,8 +1800,10 @@ struct Config {
     /// stick turns it), and standing still the body turns to the view quickly.
     pad_look: bool,
     /// (`body_with_view`) On foot with empty hands, the body is held to the view while the
-    /// stick is pushed, as it is with a weapon in the hands (`aim_body_head`): in both modes.
-    body_with_view: bool,
+    /// stick is pushed, as it is with a weapon in the hands (`aim_body_head`). `None` ("auto",
+    /// as it comes): in Gamepad mode, where it was tried in a headset and liked better; not in
+    /// Motion mode. What the player sets is over that in both.
+    body_with_view: Option<bool>,
     /// (`veh_calm_entry`, car.rs `Entry`) Getting in, the view goes to the seat in one calm
     /// movement and does not follow the animated head.
     veh_calm_entry: bool,
@@ -1878,6 +1880,14 @@ fn body_shown_setting(m: &Mod) -> u8 {
         pose::SHOW_NONE
     } else {
         pose::SHOW_FULL
+    }
+}
+
+impl Config {
+    /// (`body_with_view`) Whether it is on in this control mode: what the player set, else on
+    /// in Gamepad mode and off in Motion mode.
+    fn body_with_view_in(&self, gamepad: bool) -> bool {
+        self.body_with_view.unwrap_or(gamepad)
     }
 }
 
@@ -1978,7 +1988,7 @@ impl Config {
         crash_show: true,
         veh_lean_hide: false,
         pad_look: false,
-        body_with_view: false,
+        body_with_view: None,
         veh_calm_entry: true,
         snap_turn: 0.0,
         veh_cockpit: true,
@@ -2172,7 +2182,15 @@ impl Config {
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             pad_look: bool_setting(m, "pad_look", false),
-            body_with_view: bool_setting(m, "body_with_view", false),
+            body_with_view: match m
+                .setting("body_with_view")
+                .map(|v| v.trim().trim_matches('"').to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("true" | "1" | "si" | "sí" | "yes" | "on" | "verdadero") => Some(true),
+                Some("false" | "0" | "no" | "off" | "falso") => Some(false),
+                _ => None,
+            },
             veh_calm_entry: bool_setting(m, "veh_calm_entry", true),
             snap_turn: f32_setting(m, "snap_turn", 0.0, 0.0, 90.0),
             veh_cockpit: bool_setting(m, "veh_cockpit", true),
@@ -2913,6 +2931,10 @@ struct Frame {
     /// it is for ([`car::Track::ins`]), and the seats learnt.
     entry: Option<car::Entry>,
     entry_for: u32,
+    /// The smoothed head two seconds ago, seated, and when it was taken: what the learnt seat
+    /// is put right from.
+    seat_sample: Option<Vec3>,
+    seat_sample_us: u64,
     entry_us: u64,
     /// Where it has the view on this call (the ped's axes), and the time of getting in whose
     /// movement came to its end.
@@ -3189,6 +3211,8 @@ impl Frame {
             walked: padwalk::Walked::NEW,
             entry: None,
             entry_for: u32::MAX,
+            seat_sample: None,
+            seat_sample_us: 0,
             entry_us: 0,
             entry_eye: None,
             entry_done_for: u32::MAX,
@@ -4363,10 +4387,10 @@ impl Frame {
         // parachute, using something, the phone out, a menu or the weapon wheel open. (Seen
         // from behind and in a vehicle `steps` is none.)
         let with_view = body_with_view_now(
-            cfg.body_with_view && cfg.aim_body_head,
+            cfg.body_with_view_in(control::gamepad()) && cfg.aim_body_head,
             armed,
             stick.is_some_and(|(lr, ud)| libm::sqrtf(lr * lr + ud * ud) >= STICK_REST * 2.0),
-            cfg.body_with_view && {
+            cfg.body_with_view_in(control::gamepad()) && {
                 let v = control_now(viper::controls::SPRINT);
                 v.is_nan() || v >= AIM_HELD
             },
@@ -4447,7 +4471,10 @@ impl Frame {
             let moves = vel.is_some_and(|v| libm::sqrtf(v.x * v.x + v.y * v.y) > 0.5);
             if let Some(l) = self.walked.note(
                 now_us,
-                (control::gamepad(), cfg.body_with_view),
+                (
+                    control::gamepad(),
+                    cfg.body_with_view_in(control::gamepad()),
+                ),
                 t.armed,
                 side,
                 standing || aiming,
@@ -5163,6 +5190,22 @@ impl Frame {
                             "seated: the engine started: the eye point goes with the head for a moment, smoothly",
                         ));
                     }
+                    // Later in the ride the seat learnt for this model is put right by degrees
+                    // (for the next time of getting in): every two seconds, from a smoothed head
+                    // that is where it was two seconds before, with the engine running.
+                    if now_us.saturating_sub(self.seat_sample_us) >= 2_000_000 {
+                        self.seat_sample_us = now_us;
+                        let now_at = self
+                            .eye
+                            .smooth
+                            .filter(|s| car::engine_on() && car::seat_sane(*s));
+                        if let (Some(a), Some(b)) = (self.seat_sample, now_at) {
+                            if (a - b).length() < 0.03 && self.ride != ride::Ride::Bike {
+                                self.seats.improve(ride::model(self.ride_veh), b);
+                            }
+                        }
+                        self.seat_sample = now_at;
+                    }
                     // Seated: a stance that changed is gone to in a moment, not jumped to.
                     self.eye.seated(head, edt, now_us)
                 }
@@ -5595,6 +5638,7 @@ impl Frame {
         );
         let (over, at_head, moves, most, path) =
             (e.over(now_us), e.at_head(), e.moves, e.most_step, e.path);
+        let (may_learn, dips) = (e.may_learn(), e.dips);
         let eye = to_ped(at);
         // The engine's start is this movement's: not a second one after it.
         let _ = car::take_engine_start(now_us);
@@ -5623,13 +5667,22 @@ impl Frame {
         self.entry = None;
         self.entry_eye = None;
         self.entry_done_for = self.car.ins();
-        if at_head {
+        // Learnt only from a head that sits upright (the engine had run long enough, not down
+        // at the wires) at a height a seat can have.
+        let learns = may_learn && car::seat_sane(anchor);
+        if learns {
             self.seats.learn(model, anchor);
         }
+        self.seat_sample = None;
         self.car_say(alloc::format!(
-            "seated: the view went to the seat in {} movement{}: {:.0} cm in all, {:.1} cm at most in one call, settled {} ms after getting in; the eye point is at ({:.3}, {:.3}, {:.3}), {}",
+            "seated: the view went to the seat in {} movement{}{}: {:.0} cm in all, {:.1} cm at most in one call, settled {} ms after getting in; the eye point is at ({:.3}, {:.3}, {:.3}), {}",
             moves,
             if moves == 1 { "" } else { "s" },
+            if dips > 0 {
+                " (down to the wires with the character and up again)"
+            } else {
+                ""
+            },
             path * 100.0,
             most * 100.0,
             now_us.saturating_sub(self.car.changed_us) / 1000,
@@ -5639,7 +5692,8 @@ impl Frame {
             match (learnt.is_some(), at_head) {
                 (true, true) => "a seat ridden before, and the head is there",
                 (true, false) => "a seat ridden before (the head is not there now)",
-                (false, true) => "the head's own place, learnt for this model",
+                (false, true) if learns => "the head's own place, learnt for this model",
+                (false, true) => "the head's own place (not learnt: not seen sitting upright with the engine running)",
                 (false, false) => "the usual place of a seat (the head is not there now)",
             }
         ));
@@ -7461,7 +7515,11 @@ fn register(m: &mut Mod) {
         config.veh_lean_hide,
         config.pad_look,
         config.veh_calm_entry,
-        config.body_with_view
+        match config.body_with_view {
+            None => "auto",
+            Some(true) => "true",
+            Some(false) => "false",
+        }
     );
     // How the game is played (control.rs): over every gesture's own setting below.
     let controls = m
@@ -10067,8 +10125,17 @@ mod tests {
 
     #[test]
     fn empty_hands_are_held_to_the_view_only_where_an_armed_body_would_be() {
-        // Off as it comes.
-        assert!(!Config::DEFAULT.body_with_view);
+        // As it comes: on in Gamepad mode, off in Motion mode. What the player set wins.
+        let cfg = Config::DEFAULT;
+        assert!(cfg.body_with_view.is_none());
+        assert!(cfg.body_with_view_in(true) && !cfg.body_with_view_in(false));
+        for set in [true, false] {
+            let cfg = Config {
+                body_with_view: Some(set),
+                ..Config::DEFAULT
+            };
+            assert!(cfg.body_with_view_in(true) == set && cfg.body_with_view_in(false) == set);
+        }
         assert!(!body_with_view_now(false, false, true, false, false));
         // On: empty hands, the stick pushed.
         assert!(body_with_view_now(true, false, true, false, false));
