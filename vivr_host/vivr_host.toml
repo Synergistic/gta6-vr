@@ -263,8 +263,9 @@ ui_width = 1.54
 ui_wrist = true
 # In a vehicle the radar leaves the panel and sits on the dash, like a GPS screen: fixed in the
 # cabin, it stays where it is as you move your head. Where: metres to the right of, above and
-# ahead of where your head was when you sat down, and how wide it is. Needs vivr.dll of this
-# fork (it tells the host where the seat is). Also in the VR menu: HUD > Radar on the dash.
+# ahead of where your head was when you sat down, and how wide it is. Needs the vivr.dll built
+# with this host (it tells the host where the seat is). Also in the VR menu: HUD > Radar on the
+# dash.
 ui_dash = false
 ui_dash_right = 0.30
 ui_dash_up = -0.32

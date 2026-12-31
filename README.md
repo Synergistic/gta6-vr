@@ -112,9 +112,8 @@ pad drives as it is (right trigger gas, left trigger brake, left stick steers), 
 on the wheel steers it by hand.
 
 How each of these is done, with drawings, is in the [play guide](docs/GUIDE.md)
-([guía en español](docs/GUIA.md)). The guide is the original's, written for Quest controllers and
-Virtual Desktop; its section on the
-[Steam Frame controllers](docs/GUIDE.md#steam-frame-controllers) says what differs.
+([guía en español](docs/GUIA.md)), starting with the
+[Steam Frame controllers](docs/GUIDE.md#steam-frame-controllers).
 
 ### The VR menu
 
@@ -169,7 +168,9 @@ To do by button what the mod does by hand, turn these off one by one in `vivr.to
 "Played" here means on one setup: a Steam Frame over Steam Link on home Wi-Fi, SteamVR 2.19.7,
 Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
 
-- **Played:** the Steam Frame layout as a pad, button for button.
+- **Played:** the Steam Frame layout as a pad, button for button; the direction pad in the VR
+  menu (right opens a page, left goes back); the seat height in a car; "Exit game", which closed
+  the game by itself (the two logs say so).
 - **Seen in the headset:** `body_shown = "hands"`. The body went but the clothes stayed and were
   in the way: the game does not draw clothes from those bones.
 - **Tried once, not working yet:** `hide_clothes`. Only 1 of 43 items came off.
@@ -177,8 +178,7 @@ Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
   90 frames a second while the game drew at 25 to 40; turned off in the same session it fell to
   about 75. `queue_high` was on as well and did not do this by itself.
 - **Builds only, not yet seen in a headset:** steering with a grip on the wheel in the Steam Frame
-  layout, `body_shown` as `"arms"` or `"torso"`, `ui_dash`, the direction pad in the VR menu,
-  `stereo_car_far`, the seat height and "Exit game" rows of the VR menu.
+  layout, `body_shown` as `"arms"` or `"torso"`, `ui_dash`, `stereo_car_far`.
 
 Nothing else on this page is a claim that it was tried in a headset.
 
@@ -218,8 +218,7 @@ Seen on the setup under [Status](#status):
   game gave about 36 pictures a second in VR at 2560x1440 with DLSS at 0.58, and about 27 at
   2880x1920 with DLSS at 0.5: playable, not smooth.
 
-The play guide has a table for [other problems](docs/GUIDE.md#if-something-goes-wrong); where it
-says Virtual Desktop, read Steam Link.
+The play guide has a table for [other problems](docs/GUIDE.md#if-something-goes-wrong).
 
 ## Building
 

@@ -1,18 +1,21 @@
-GTA VI VR - install
-===================
+GTA VI VR for the Steam Frame - install
+=======================================
 
-ALPHA VERSION.
+ALPHA VERSION. Not the official mod: it builds on the original GTA VI VR mod (see the end).
 
 You need:
-- GTA VI build 1.0.2.1, legally dumped by you, already working on larp (or VODKA, a larp fork).
-- Meta Quest 3 + Virtual Desktop (VDXR set as the OpenXR runtime). Other OpenXR headsets: untested.
+- GTA VI build 1.0.2.1, legally dumped by you, already working on larp, VODKA or Vodka Continued.
+- A Valve Steam Frame with its controllers, connected to the PC with Steam Link, and SteamVR set
+  as the OpenXR runtime (in SteamVR's settings). The original's layout for Quest Touch controllers
+  is still in the mod, for other controllers and OpenXR runtimes; this project has only been
+  played on a Steam Frame.
 
-THE EASY WAY (VODKA or vodka-continued)
+WITH THE LAUNCHER (VODKA or Vodka Continued)
 
 1. Unzip the whole folder anywhere (not inside VODKA). Keep GTA6-VR.exe and "mods" together.
-   If you copied an older version into VODKA\mods, delete the vivr files there.
-2. Connect the headset with Virtual Desktop, open GTA6-VR.exe, check that VODKA and the game are
-   found (Change picks the folder) and choose the 3D:
+   If an older copy of the mod is in VODKA\mods, delete the vivr files there.
+2. Put the headset on and connect it with Steam Link. Open GTA6-VR.exe, check that VODKA and the
+   game are found (Change picks the folder) and choose the 3D:
    - Normal: one picture for both eyes, with depth worked out from it.
    - Alternate eyes (experimental): the game draws one eye at a time, for truer depth. Smoother
      with PureDark's add-on: press Download PureDark (9 MB, from its author's GitHub page).
@@ -23,32 +26,42 @@ BY HAND (larp, or VODKA without the launcher)
 
 1. Copy every file in the "mods" folder of this zip into <larp folder>\bin\mods\
    (create bin\mods if it does not exist). Nothing else is needed.
-   With VODKA or vodka-continued: copy them into the "mods" folder beside its .exe instead.
+   With VODKA or Vodka Continued: copy them into the "mods" folder beside its .exe instead.
    - vivr_host.dll / .toml   picture in the headset, controllers, loads the mod
    - vivr.dll / .toml        the VR mod
    - vivr_hud.dll / .toml    HUD for the headset (optional)
-   Upgrading from 0.9.128 or older: delete the old viper_vr.dll, viper_vr_hud.dll and
-   viper_vr_host.dll first (otherwise the mod runs twice).
+   If an older copy of the mod is there, replace all three DLLs: they have to match each other.
+   Coming from the original mod 0.9.128 or older: delete the old viper_vr.dll, viper_vr_hud.dll
+   and viper_vr_host.dll first (otherwise the mod runs twice).
 
-2. In larp (F10): frame generation OFF, HDR OFF. With VODKA also turn off depth of field and
-   the aim vignette. play_vr_vodka.cmd in this zip starts VODKA with those set: run it from a
+2. In the emulator (F10): frame generation OFF, HDR OFF. With VODKA also turn off depth of field
+   and the aim vignette. play_vr_vodka.cmd in this zip starts VODKA with those set: run it from a
    command prompt after "set VODKA_DIR=<VODKA folder>" and "set GTA6_DIR=<game folder>".
 
-3. Connect the headset with Virtual Desktop BEFORE starting the game. Then start the game with
-   larp as usual.
+3. Put the headset on and connect it with Steam Link BEFORE starting the game. Then start the
+   game with the emulator as usual. You first see the game on a flat screen in the headset.
 
-4. In game, NumLock ON:
-   Numpad0 = VR on/off, Numpad5 = recenter,
-   Ctrl+Alt+M (or hold both thumbsticks in) = VR menu.
+4. In game: hold both sticks in for half a second to open the VR menu. Choose "VR on", look
+   straight ahead and choose "Recenter". The first time, calibrate on the menu's Body page.
+   On the keyboard, NumLock ON: Numpad0 = VR on/off, Numpad5 = recenter, Ctrl+Alt+M = VR menu.
+
+The Steam Frame controllers are the game's Xbox pad, button for button. The grips are never a
+button: they are your hands.
 
 How to play, with drawings (controls, VR menu, settings): GUIDE.html
 Guia en espanol, con dibujos: GUIA.html
-Linux (VODKA under Proton, WiVRn instead of Virtual Desktop): LINUX.md and play_vr_vodka.sh.
+Linux: LINUX.md and play_vr_vodka.sh are the original mod's notes, for a Quest 3 with WiVRn under
+Proton. They have not been tried with a Steam Frame.
 
-VODKA: if the Quest controllers do nothing, VODKA is using SDL3.dll. play_vr_vodka.cmd avoids it;
-otherwise set LARP_SDL=0 or move SDL3.dll out of the VODKA folder.
+If the controllers do nothing: keep the headset on and close the Steam menu. On VODKA the
+emulator may also be using SDL3.dll: play_vr_vodka.cmd and the launcher avoid it; otherwise set
+LARP_SDL=0 or move SDL3.dll out of the VODKA folder.
 
 Uninstall: delete those files from bin\mods\ (with VODKA: mods\).
-Logs for bug reports: <larp>\bin\mods\vivr_host.log and vivr.log (in bin\mods\ or <game>\mods\).
-Source, help and bug reports: https://github.com/vilaherba-design/gta6-vr
-License: GPL-3.0-or-later (LICENSE). Not affiliated with Rockstar Games or Take-Two Interactive.
+Logs for bug reports: vivr_host.log (in the mods folder) and vivr.log (in the mods folder or in
+<game>\mods\). Take your user name out of any paths in them first.
+Source and bug reports: this project's repository, where this zip came from. Do not send this
+project's problems to the original mod's issue tracker.
+The original mod, which this project builds on: https://github.com/vilaherba-design/gta6-vr
+License: GPL-3.0-or-later (LICENSE). Not affiliated with Rockstar Games, Take-Two Interactive or
+Valve.
