@@ -134,6 +134,9 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["square_margin"], G, Tipo::Numero(0.7, 1.5, 0.05, 0, "%"), 1.2,
                     ("Margen a los lados", "Room at the sides"),
                     ("Más alto quita el negro al girar rápido la cabeza; más bajo es más nítido.", "Higher keeps black out of fast head turns; lower is sharper.")),
+                op(&["square_turn_need"], G, SI, ON,
+                    ("Ensanchar solo si hace falta", "Widen only when needed"),
+                    ("Al mirar despacio la imagen sigue nítida; puede asomar algo de negro en el borde. Apagado, se ensancha en cada giro.", "Looking round slowly, the picture stays sharp; a little black may show at the edge. Off, it widens in every turn.")),
                 op(&["edge_fade", "borde_suave"], G, Tipo::Numero(0.0, 0.1, 0.01, 0, "%"), 0.0,
                     ("Bordes suaves", "Soft edges"),
                     ("Oscurece poco a poco el borde de la imagen.", "The picture's edge darkens little by little.")),
@@ -155,6 +158,18 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["stereo_strength"], G, Tipo::Numero(0.0, 3.0, 0.1, 0, "%"), 1.0,
                     ("Cantidad de relieve", "Amount of depth"),
                     ("100 % es la distancia real entre tus ojos.", "100% is the real distance between your eyes.")).con(Con::Normal),
+                op(&["stereo_knee"], G, Tipo::Numero(0.0, 1.0, 0.1, 0, "%"), 0.0,
+                    ("Relieve suave de cerca", "Softer depth up close"),
+                    ("En pruebas: lo muy cercano (la cabina de un coche) deja de verse plano. Prueba 100 %.", "Being tested: things very close (a car's cabin) no longer look flat. Try 100%.")).con(Con::Normal),
+                op(&["stereo_fill_wide"], G, Tipo::Numero(0.0, 4.0, 0.5, 1, "x"), 0.0,
+                    ("Estirar el fondo junto a lo cercano", "Stretch the background by near things"),
+                    ("En pruebas: rellena sin costura lo que un ojo ve detrás de algo cercano. 0 lo apaga; prueba 2.", "Being tested: fills what one eye sees behind something close, with no seam. 0 is off; try 2.")).con(Con::Normal),
+                op(&["stereo_thin", "estereo_fino"], G, Tipo::Numero(0.0, 8.0, 1.0, 0, ""), 0.0,
+                    ("Cables y cosas finas enteros", "Keep wires and thin things whole"),
+                    ("En pruebas: lo fino toma la profundidad de su fondo y no sale roto. 0 lo apaga; prueba 2.", "Being tested: thin things take the depth of what is behind them, so they do not break up. 0 is off; try 2.")).con(Con::Normal),
+                op(&["stereo_quick"], G, SI, ON,
+                    ("Relieve con menos trabajo", "Depth with less work"),
+                    ("La misma imagen con menos trabajo para la gráfica. Apágalo solo para comparar.", "The same picture with less work for the card. Turn it off only to compare.")).con(Con::Normal),
             ]},
             Grupo { nombre: ("3D de ojos alternos", "Alternate-eye 3D"), opciones: &[
                 op(&["dlss_per_eye", "dlss_por_ojo"], G, SI, OFF,
@@ -225,6 +240,15 @@ pub static PAGINAS: &[Pagina] = &[
         nombre: ("Mandos", "Controllers"),
         texto: ("Palancas, agarres y vibración.", "Sticks, grips and vibration."),
         grupos: &[
+            Grupo { nombre: ("Cómo juegas", "How you play"), opciones: &[
+                op(&["control_mode"], M, Tipo::Lista(&[
+                        (("Con las manos", "With your hands"), 0.0, "motion|movimiento|hands|manos"), (("Como un mando", "As a gamepad"), 1.0, "gamepad|pad|mando")]), 0.0,
+                    ("Controles", "Controls"),
+                    ("Con las manos: fundas, recarga y volante a mano. Como un mando: los botones del juego, también con un mando de Xbox, y ningún gesto.", "With your hands: holsters, reloading and steering by hand. As a gamepad: the game's own buttons, on an Xbox pad too, and no gestures.")),
+                op(&["pad_look"], M, SI, ON,
+                    ("Mirar alrededor al correr", "Look around while running"),
+                    ("Como un mando, a pie: miras a los lados y sigues recto. Parado, el cuerpo gira rápido hacia donde miras.", "As a gamepad, on foot: look to the sides and keep running straight. Standing, the body turns quickly to where you look.")),
+            ]},
             Grupo { nombre: ("Moverse y girar", "Moving and turning"), opciones: &[
                 op(&["snap_turn"], M, Tipo::Lista(&[
                         (("Suave", "Smooth"), 0.0, "0"), (("15°", "15°"), 15.0, "15"), (("30°", "30°"), 30.0, "30"),
@@ -264,6 +288,17 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["frame_controller", "mando_frame"], G, SI, ON,
                     ("Mandos de Steam Frame", "Steam Frame controllers"),
                     ("Con SteamVR: cada botón es el del mando de Xbox con su mismo nombre, y los agarres son tus manos (fundas, volante, coger cosas).", "With SteamVR: every button is the Xbox pad's button of the same name, and the grips are your hands (holsters, steering wheel, picking things up).")).si_falta(ON),
+            ]},
+            Grupo { nombre: ("Mando emparejado con las gafas", "Gamepad paired to the headset"), opciones: &[
+                op(&["net_pad"], G, SI, OFF,
+                    ("Recibir ese mando", "Take that gamepad"),
+                    ("Un programa en las gafas lo envía por tu red. Escribe tu clave en net_pad_key, en vivr_host.toml; sin ella no funciona. Guía: tools/headset_pad/README.md.", "A program on the headset sends it over your network. Write your key in net_pad_key, in vivr_host.toml; it does nothing without one. Guide: tools/headset_pad/README.md.")),
+                op(&["net_pad_rumble"], G, Tipo::Numero(0.0, 1.0, 0.1, 0, "%"), 1.0,
+                    ("Vibración de ese mando", "That gamepad's rumble"),
+                    ("La del juego. Con 0 % no vibra.", "The game's own. With 0% it does not shake.")),
+                op(&["net_pad_port"], G, Tipo::Numero(1024.0, 65535.0, 1.0, 0, ""), 28771.0,
+                    ("Puerto de red", "Network port"),
+                    ("El mismo que en las gafas. Cámbialo solo si otro programa lo usa.", "The same as on the headset. Change it only if another program uses it.")),
             ]},
             Grupo { nombre: ("Vibración", "Vibration"), opciones: &[
                 op(&["vibration"], G, Tipo::Numero(0.0, 1.0, 0.1, 0, "%"), 1.0,
@@ -309,6 +344,21 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["strafe"], M, SI, ON,
                     ("Andar de lado", "Sidestep"),
                     ("De lado y hacia atrás el cuerpo sigue mirando al frente.", "Sideways and backwards, the body keeps facing ahead.")),
+            ]},
+            Grupo { nombre: ("Cámara a pie", "Camera on foot"), opciones: &[
+                op(&["camera"], M, Tipo::Lista(&[
+                        (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
+                    ("Vista a pie", "View on foot"),
+                    ("En tercera persona ves a tu personaje desde atrás y juegas con los botones. Aún atraviesa las paredes.", "In third person you see your character from behind and play with the buttons. It still goes through walls.")),
+                op(&["third_distance"], M, Tipo::Numero(1.0, 6.0, 0.1, 1, "m"), 2.5,
+                    ("Distancia en tercera persona", "Third-person distance"),
+                    ("Cuánto queda detrás del personaje.", "How far behind the character.")),
+                op(&["third_height"], M, Tipo::Numero(-0.5, 2.0, 0.05, 2, "m"), 0.35,
+                    ("Altura en tercera persona", "Third-person height"),
+                    ("Desde los ojos del personaje: negativo, más abajo.", "From the character's eyes: negative is lower.")),
+                op(&["third_side"], M, Tipo::Numero(-1.0, 1.0, 0.05, 2, "m"), 0.3,
+                    ("A un lado en tercera persona", "Third-person side"),
+                    ("Hacia la derecha: negativo, a la izquierda.", "To the right: negative is to the left.")),
             ]},
             Grupo { nombre: ("Vista", "View"), opciones: &[
                 op(&["steady_view"], M, SI, ON,
@@ -455,6 +505,27 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["chute_turns"], M, SI, ON,
                     ("Girar con el paracaídas", "Turn with the parachute"),
                     ("Apagado, la vista no gira sola.", "Off, the view does not turn by itself.")),
+            ]},
+            Grupo { nombre: ("Cámara en vehículos", "Camera in vehicles"), opciones: &[
+                op(&["veh_camera"], M, Tipo::Lista(&[
+                        (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
+                    ("Vista en vehículos", "View in vehicles"),
+                    ("Aparte de la de a pie. En tercera persona ves el vehículo desde atrás. Aún atraviesa las paredes.", "Apart from the one on foot. In third person you see the vehicle from behind. It still goes through walls.")),
+                op(&["third_veh_distance"], M, Tipo::Numero(2.0, 12.0, 0.25, 2, "m"), 5.0,
+                    ("Distancia al vehículo", "Distance from the vehicle"),
+                    ("En tercera persona, cuánto queda detrás.", "In third person, how far behind.")),
+                op(&["third_veh_height"], M, Tipo::Numero(0.0, 4.0, 0.1, 1, "m"), 1.2,
+                    ("Altura sobre el vehículo", "Height over the vehicle"),
+                    ("En tercera persona, cuánto queda por encima.", "In third person, how far above.")),
+                op(&["crash_cinematic"], M, SI, ON,
+                    ("Escena de los choques", "Crash shot"),
+                    ("Tras un choque fuerte ves la cámara lenta del juego en la pantalla plana. Apagado, sigues en primera persona.", "After a hard crash you see the game's slow motion on the flat screen. Off, you stay in first person.")),
+                op(&["veh_calm_entry"], M, SI, ON,
+                    ("Subir con calma", "Calm way in"),
+                    ("Al subir, la vista va al asiento de una vez, sin seguir la cabeza del personaje.", "Getting in, the view goes to the seat in one movement, not after the character's head.")),
+                op(&["veh_lean_hide"], M, SI, OFF,
+                    ("Ocultar el torso si se inclina", "Hide the torso as it leans"),
+                    ("Cuando el personaje se echa adelante solo y tapa la vista.", "When the character leans ahead by itself and blocks the view.")),
             ]},
             Grupo { nombre: ("Partida", "Session"), opciones: &[
                 op(&["back_on_respawn"], M, SI, ON,
@@ -881,6 +952,12 @@ mod tests {
         }
     }
 
+    /// The key of the headset's gamepad is a secret: never one of the settings shown.
+    #[test]
+    fn la_clave_del_mando_no_se_muestra() {
+        assert!(todas().all(|(_, _, o)| !o.claves.contains(&"net_pad_key")));
+    }
+
     /// And without the files, to the defaults in the code.
     #[test]
     fn lo_que_falta_es_lo_del_codigo() {
@@ -938,6 +1015,13 @@ mod tests {
         // The in-game menu writes it in Spanish.
         assert_eq!(buscar("mode").entender("pantalla"), Some(1.0));
         assert_eq!(buscar("mode").palabra(1.0), "screen");
+        assert_eq!(buscar("camera").entender("tercera"), Some(1.0));
+        assert_eq!(buscar("control_mode").palabra(1.0), "gamepad");
+        // A port is written whole, and rumble may be a word or how strong.
+        let puerto = buscar("net_pad_port");
+        assert_eq!(puerto.palabra(puerto.ajustar(28771.0)), "28771");
+        assert_eq!(puerto.palabra(puerto.ajustar(65535.0)), "65535");
+        assert_eq!(buscar("net_pad_rumble").entender("false"), Some(0.0));
         assert_eq!(buscar("fps_lock").entender("half"), Some(2.0));
         assert_eq!(buscar("aim_dot").entender("0x1234"), Some(1.0));
         assert_eq!(buscar("sharp").entender("whatever"), None);
