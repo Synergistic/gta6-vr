@@ -14,9 +14,13 @@ veh_forward = 0.08
 # Hide the character's whole body while VR is on.
 hide_body = false
 # Hide the body but not the hands: only your two hands (and what they hold) are drawn. It goes
-# before hide_body. The clothes come off meanwhile (the game does not draw them from the bones
-# this moves) and go back on when it is turned off, VR goes off or a scene starts.
+# before hide_body. The game does not draw the clothes from the bones this moves, so they still
+# show unless hide_clothes is on too.
 hands_only = false
+# With hands_only: the character's clothes are taken off meanwhile and put back on when either
+# setting or VR goes off, or a scene starts. The game sees the character undressed meanwhile, so
+# turn it off where what you wear matters (changing outfit when wanted).
+hide_clothes = false
 # Turn the camera on every game call (true) or only from the timer.
 every_call = true
 # A "vr diag" line in vivr.log every 30 s.

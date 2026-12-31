@@ -1488,6 +1488,8 @@ struct Config {
     /// is put away at a wrist, shrunk to nearly nothing. It goes before `hide_body`, which hides
     /// the hands too.
     hands_only: bool,
+    /// (`hide_clothes`) With `hands_only`: the clothes are taken off meanwhile (undress.rs).
+    hide_clothes: bool,
     /// Hide the player's ped while fallen / ragdolling (`hide_on_fall`; on by default so the
     /// tumbling head, hair and torso do not clip into the camera when `hide_body = false`).
     hide_on_fall: bool,
@@ -1759,6 +1761,7 @@ impl Config {
         diag: true,
         hide_body: true,
         hands_only: false,
+        hide_clothes: false,
         hide_on_fall: true,
         follow_head: true,
         eye_forward: DEFAULT_EYE_FORWARD,
@@ -1865,6 +1868,7 @@ impl Config {
             diag: bool_setting(m, "diag", true),
             hide_body: bool_setting(m, "hide_body", true),
             hands_only: bool_setting(m, "hands_only", false),
+            hide_clothes: bool_setting(m, "hide_clothes", false),
             hide_on_fall: bool_setting(m, "hide_on_fall", true),
             follow_head: bool_setting(m, "follow_head", true),
             eye_forward: f32_setting(m, "eye_forward", DEFAULT_EYE_FORWARD, -0.1, 0.3),
@@ -8725,13 +8729,13 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // (`hands_only`) Only the hands are drawn: the pose's own doing (pose.rs), asked for anew
     // every run while the view is the headset's. Invisible, the hands would be too.
     pose::set_hands_only(cfg.hands_only && !lost_screen, viper_rt::sys::now_us());
-    // The clothes are not drawn from the bones: they come off meanwhile (undress.rs), and go back
-    // on for a scene.
+    // The clothes are not drawn from the bones: with `hide_clothes` they come off meanwhile
+    // (undress.rs), and go back on for a scene.
     {
         let mut u = core::mem::take(&mut shared.borrow_mut().undress);
         u.tick(
             g,
-            cfg.hands_only && !g.cutscene_active(),
+            cfg.hands_only && cfg.hide_clothes && !g.cutscene_active(),
             viper_rt::sys::now_us(),
         );
         shared.borrow_mut().undress = u;

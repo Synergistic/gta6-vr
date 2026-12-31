@@ -332,7 +332,7 @@ Enter, Backspace. You don't walk while the menu is open. Changes apply at once a
 | Picture | Field of view, image size, delay, prediction, 3D depth (stereo) and its strength, flat screen distance and width, scenes in 3D, menu size |
 | HUD | The HUD panel: distance, size, height, follow your gaze, radar on the wrist, hide the crosshair, brightness |
 | Controllers | Vibration, stick dead zone, turning (smooth or snap turn and its angle), look back, steer by hand, both hands on the wheel, weapon wheel in 3D, pick things up, throw by hand |
-| Game | Sharp picture (no blur, grain, vignette), hide the body, hands only (the body hidden but not the hands), body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand |
+| Game | Sharp picture (no blur, grain, vignette), hide the body, hands only (the body hidden but not the hands; "Hide clothes" there takes the clothes off meanwhile), body turn, side steps, food from the chest, lean on the bike, turn with the parachute, doors by hand |
 | Body | **Calibrate** (height and arms), height, arm length, camera leads the body, crouch and lean, body follows you, hide the head, play seated |
 | Weapons | Virtual stock, rifle scope and its zoom, aim dot, kick, straight bullets, knives and bats |
 | Weapons > Reloading | Magazine in the hand, empty one drops, reload sounds, reload only by hand, slide, bolt, pump, rounds one by one, open the barrels, guide lights |

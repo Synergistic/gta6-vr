@@ -258,6 +258,13 @@ static HUD: &[Item] = &[
     num("Brightness", "ui_brightness", H, (0.2, 3.0, 0.05, 2), "", 1.0, "The brightness of the panel."),
 ];
 
+static HANDS_ONLY: &[Item] = &[
+    flag("Hands only", "hands_only", M, false,
+        "Hides the body but not the hands: you see only your two hands. Clothes still show unless hidden below."),
+    flag("Hide clothes", "hide_clothes", M, false,
+        "With Hands only: takes the character's clothes off and puts them back on after. The game sees the character undressed meanwhile."),
+];
+
 static DASH: &[Item] = &[
     flag(
         "Radar on the dash",
@@ -343,8 +350,7 @@ static GAME: &[Item] = &[
     flag("Sharp picture", "sharp", M, true,
         "Removes motion blur, depth of field, vignette and aberration while VR is on."),
     flag("Hide the body", "hide_body", M, false, "Hides the character's whole body while VR is on."),
-    flag("Hands only", "hands_only", M, false,
-        "Hides the body but not the hands: you see only your two hands. The clothes come off meanwhile."),
+    page("Hands only", 11, "Hide the body but not the hands, and the clothes with it."),
     flag("Turn the body", "turn_body", M, true, "Standing still, the body turns to where you look past the angle below."),
     num("Turn angle", "turn_angle", M, (10.0, 150.0, 5.0, 0), "°", 45.0,
         "How far you must look to a side, standing still, for the body to turn."),
@@ -515,6 +521,7 @@ fn page_items(n: u8) -> &'static [Item] {
         8 => ADJUST,
         9 => HOLDING,
         10 => DASH,
+        11 => HANDS_ONLY,
         1 => PICTURE,
         2 => HUD,
         3 => CONTROLS,
@@ -535,6 +542,7 @@ fn page_title(n: u8) -> &'static str {
         8 => "Weapon in hand",
         9 => "Holding them",
         10 => "Radar on the dash",
+        11 => "Hands only",
         _ => "VR",
     }
 }
@@ -1275,6 +1283,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "sharp" => b(c.sharp),
         "hide_body" => b(c.hide_body),
         "hands_only" => b(c.hands_only),
+        "hide_clothes" => b(c.hide_clothes),
         "turn_body" => b(c.turn_body),
         "turn_angle" => c.turn_angle,
         "strafe" => b(c.strafe),
@@ -1369,6 +1378,7 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "sharp" => c.sharp = on,
         "hide_body" => c.hide_body = on,
         "hands_only" => c.hands_only = on,
+        "hide_clothes" => c.hide_clothes = on,
         "turn_body" => c.turn_body = on,
         "turn_angle" => c.turn_angle = v,
         "strafe" => c.strafe = on,
@@ -2184,7 +2194,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..11 {
+        for p in 0..12 {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {
