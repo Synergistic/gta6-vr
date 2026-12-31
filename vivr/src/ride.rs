@@ -47,6 +47,16 @@ fn can_read(at: usize, len: usize) -> bool {
 }
 
 /// What the vehicle is (`Other` when it cannot be read).
+/// What tells one vehicle model from another while it is loaded (the model the entity points to;
+/// 0: not read): seats learnt for a model are kept by it (car.rs).
+pub fn model(veh: usize) -> usize {
+    if veh == 0 || !can_read(veh + ENTITY_MODEL, 8) {
+        return 0;
+    }
+    // SAFETY: just checked readable.
+    unsafe { core::ptr::read_volatile((veh + ENTITY_MODEL) as *const usize) }
+}
+
 pub fn of(veh: usize) -> Ride {
     if veh == 0 || !can_read(veh + ENTITY_MODEL, 8) {
         return Ride::Other;

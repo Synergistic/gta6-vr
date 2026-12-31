@@ -19,7 +19,7 @@
 
 use alloc::format;
 use alloc::string::String;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use viper_rt::engine::{plausible, rd};
 use viper_rt::layout::game as g;
@@ -147,6 +147,247 @@ pub fn take_engine_start(now_us: u64) -> bool {
     at != 0
         && ENGINE_US.swap(0, Ordering::Relaxed) != 0
         && now_us.saturating_sub(at) < ENGINE_FRESH_US
+}
+
+/// Getting in: the view goes to the seat in one calm movement and does not follow the animated
+/// head (the way in, the bend down to the wires and the sitting up after were three moves of
+/// the picture and more, seen 31-12-2026). All places here are the eyes' in the vehicle's axes
+/// (the ped's own place moves while it gets in).
+///
+/// It goes to the seat's usual place (learnt from an earlier ride in the same model, or a
+/// typical one) and waits there: a wrong height for a few seconds is better than several moves.
+/// Once the engine has run for a moment and the head is still (or after [`ENTRY_MOST_US`]) it is
+/// let go: if the head is then away from where the view came to rest, the view goes over to it
+/// in the same calm way, and that place is learnt. Only the place moves, never the rotation.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    at: Vec3,
+    vel: Vec3,
+    began: u64,
+    /// The usual place is a learnt one.
+    learnt: bool,
+    /// Let go (us; 0: not yet), and whether it goes to the head since.
+    released: u64,
+    to_head: bool,
+    head: Option<Vec3>,
+    /// Since when (us) the engine is seen running (0: it is not).
+    engine_since: u64,
+    moving: bool,
+    /// For the log: separate movements, the longest step of one call (m), the way gone (m).
+    pub moves: u32,
+    pub most_step: f32,
+    pub path: f32,
+}
+
+/// The view moves no faster than this (m/s) and its speed changes no faster than this (m/s2).
+pub const ENTRY_SPEED: f32 = 1.2;
+pub const ENTRY_ACCEL: f32 = 3.0;
+/// How it eases in at the end: its speed is this (1/s) times what is left.
+const ENTRY_RATE: f32 = 3.0;
+/// It is held at the usual place at least this long (us), and at most this long.
+const ENTRY_LEAST_US: u64 = FOLLOW_US;
+pub const ENTRY_MOST_US: u64 = 15_000_000;
+/// With no engine running by then (a parked car, a seat beside the driver's) a still head is
+/// let go after this long (us): the wires took 3.3 to 4.5 s in the rides seen.
+const ENTRY_OFF_US: u64 = 8_000_000;
+/// The engine has to run this long (us) before a still head counts as sitting.
+const ENTRY_ENGINE_US: u64 = 1_000_000;
+/// Let go, a head nearer than this (m) to where the view rests moves nothing.
+const ENTRY_NEAR_M: f32 = 0.04;
+/// There: this near (m) and this slow (m/s), this long (us) after it was let go.
+const ENTRY_THERE_M: f32 = 0.03;
+const ENTRY_SLOW: f32 = 0.02;
+const ENTRY_AFTER_US: u64 = 300_000;
+/// The head it goes to is smoothed over this (s): a bumpy road does not shake the way there.
+const ENTRY_HEAD_TAU_S: f32 = 0.4;
+/// Faster than this (m/s) is a movement, for the count.
+const ENTRY_MOVING: f32 = 0.03;
+
+/// A typical seated head from the ped's own place (its axes, m), for a model not ridden yet: a
+/// car's or a van's seat (settled eye points of the rides of 30 and 31-12-2026: y -0.27 to 0.04,
+/// z 0.54 to 0.62).
+pub const SEAT_USUAL: Vec3 = Vec3::new(0.0, -0.12, 0.58);
+
+impl Entry {
+    /// Getting in begins: the view is at `from`.
+    pub fn begin(from: Vec3, learnt: bool, now_us: u64) -> Entry {
+        Entry {
+            at: from,
+            vel: Vec3::new(0.0, 0.0, 0.0),
+            began: now_us,
+            learnt,
+            released: 0,
+            to_head: false,
+            head: None,
+            engine_since: 0,
+            moving: false,
+            moves: 0,
+            most_step: 0.0,
+            path: 0.0,
+        }
+    }
+
+    /// One call of `dt` seconds. `usual`: the seat's usual place now; `head`: where the head
+    /// bone has the eyes (`None`: not read); `engine`: it runs; `still`: the head has been still
+    /// for a moment. Gives where the view is.
+    pub fn step(
+        &mut self,
+        now_us: u64,
+        dt: f32,
+        usual: Vec3,
+        head: Option<Vec3>,
+        engine: bool,
+        still: bool,
+    ) -> Vec3 {
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, 0.1)
+        } else {
+            0.0
+        };
+        let head = head.filter(|h| h.is_finite());
+        self.head = match (self.head, head) {
+            (Some(s), Some(h)) => Some(s + (h - s) * (1.0 - libm::expf(-dt / ENTRY_HEAD_TAU_S))),
+            (s, h) => h.or(s),
+        };
+        let since = now_us.saturating_sub(self.began);
+        if !engine {
+            self.engine_since = 0;
+        } else if self.engine_since == 0 {
+            self.engine_since = now_us.max(1);
+        }
+        // (Still only counts with the engine running a moment: bent down to the wires the head
+        // is still too, and sits up as the engine starts.)
+        let runs = self.engine_since != 0
+            && now_us.saturating_sub(self.engine_since.max(self.began)) >= ENTRY_ENGINE_US;
+        if self.released == 0
+            && ((runs && still && since >= ENTRY_LEAST_US)
+                || (still && since >= ENTRY_OFF_US)
+                || since >= ENTRY_MOST_US)
+        {
+            self.released = now_us.max(1);
+            // (A learnt place the head sits at is kept as it is: nothing moves.)
+            self.to_head = self
+                .head
+                .is_some_and(|h| !self.learnt || (h - usual).length() > ENTRY_NEAR_M);
+        }
+        let to = match self.head {
+            Some(h) if self.to_head => h,
+            _ => usual,
+        };
+        if !to.is_finite() || !self.at.is_finite() {
+            return self.at;
+        }
+        // The speed it should have from here: no more than the limit, than what still stops in
+        // time at well under the limit of its change, and than what eases in at the end. The
+        // speed it has goes to that one no faster than the limit.
+        let left = to - self.at;
+        let far = left.length();
+        let want = if far > 1e-5 {
+            let v = ENTRY_SPEED
+                .min(ENTRY_RATE * far)
+                .min(libm::sqrtf(2.0 * 0.6 * ENTRY_ACCEL * far));
+            left * (v / far)
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+        if dt > 0.0 {
+            let change = want - self.vel;
+            let most = ENTRY_ACCEL * dt;
+            let c = change.length();
+            self.vel = self.vel
+                + if c > most {
+                    change * (most / c)
+                } else {
+                    change
+                };
+        }
+        let step = self.vel * dt;
+        self.at = self.at + step;
+        let moving = self.vel.length()
+            > if self.moving {
+                ENTRY_MOVING * 0.5
+            } else {
+                ENTRY_MOVING
+            };
+        if moving && !self.moving {
+            self.moves += 1;
+        }
+        self.moving = moving;
+        self.most_step = self.most_step.max(step.length());
+        self.path += step.length();
+        self.at
+    }
+
+    /// Where the view is.
+    #[cfg(test)]
+    pub fn at(&self) -> Vec3 {
+        self.at
+    }
+
+    /// Over: let go and at rest where it goes. The seat's own rules take it from here.
+    pub fn over(&self, now_us: u64) -> bool {
+        self.released != 0
+            && now_us.saturating_sub(self.released) >= ENTRY_AFTER_US
+            && self.vel.length() < ENTRY_SLOW
+            && (!self.to_head
+                || self
+                    .head
+                    .is_none_or(|h| (h - self.at).length() < ENTRY_THERE_M))
+    }
+
+    /// Whether the place it ended at is the head's own (to be learnt for the model).
+    pub fn at_head(&self) -> bool {
+        self.released != 0
+            && self
+                .head
+                .is_some_and(|h| (h - self.at).length() < ENTRY_NEAR_M)
+    }
+}
+
+/// The seats learnt: where the settled head has the eye point (the ped's axes) by vehicle model.
+#[derive(Clone, Copy, Debug)]
+pub struct Seats {
+    known: [(usize, Vec3); Seats::N],
+    next: usize,
+}
+
+impl Seats {
+    const N: usize = 16;
+    pub const NEW: Seats = Seats {
+        known: [(0, Vec3::new(0.0, 0.0, 0.0)); Seats::N],
+        next: 0,
+    };
+
+    pub fn of(&self, model: usize) -> Option<Vec3> {
+        self.known
+            .iter()
+            .find(|(m, _)| *m == model && model != 0)
+            .map(|(_, p)| *p)
+    }
+
+    /// The newest sixteen models are kept.
+    pub fn learn(&mut self, model: usize, place: Vec3) {
+        if model == 0 || !place.is_finite() {
+            return;
+        }
+        if let Some(k) = self.known.iter_mut().find(|(m, _)| *m == model) {
+            k.1 = place;
+        } else {
+            self.known[self.next] = (model, place);
+            self.next = (self.next + 1) % Seats::N;
+        }
+    }
+}
+
+/// The engine runs (the timer's word), for the per-call update.
+static ENGINE_ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_engine_on(on: bool) {
+    ENGINE_ON.store(on, Ordering::Relaxed);
+}
+
+pub fn engine_on() -> bool {
+    ENGINE_ON.load(Ordering::Relaxed)
 }
 
 /// For the report.
@@ -560,6 +801,21 @@ impl Track {
                 && since < FOLLOW_MOST_US
                 && self.still_since != 0
                 && now_us.saturating_sub(self.still_since) < STILL_US)
+    }
+
+    /// How many times the ped got in, and whether it is in a vehicle now.
+    pub fn ins(&self) -> u32 {
+        self.ins
+    }
+
+    pub fn is_inside(&self) -> bool {
+        self.inside == Some(true)
+    }
+
+    /// The head bone has been still for a moment ([`STILL_M`], [`STILL_US`]; as
+    /// [`Track::follow_head`] saw it).
+    pub fn head_still(&self, now_us: u64) -> bool {
+        self.still_since != 0 && now_us.saturating_sub(self.still_since) >= STILL_US
     }
 
     /// The game has a seat for the ped to change to.
@@ -1318,6 +1574,163 @@ mod tests {
             }
         }
         assert!(last.is_none() && most < 0.08, "{most}");
+    }
+
+    /// One ride for the tests: the head's path in the vehicle's axes (m) at `t` seconds after
+    /// getting in, as the logs of 31-12-2026 have it. `wires`: bent to the wires from 2 s until
+    /// the engine starts at `engine_s`; `seat`: the settled head.
+    fn head_at(t: f32, seat: Vec3, wires: bool, engine_s: f32) -> Vec3 {
+        let door = seat + Vec3::new(-0.9, 0.1, 0.25);
+        let bent = seat + Vec3::new(0.2, 0.33, -0.22);
+        let mix = |a: Vec3, b: Vec3, k: f32| a + (b - a) * k.clamp(0.0, 1.0);
+        // In through the door, with the dip of the head under the roof.
+        let k = t / 2.0;
+        let mut h = mix(door, if wires { bent } else { seat }, k);
+        h.z -= 0.12 * libm::sinf(k.clamp(0.0, 1.0) * core::f32::consts::PI);
+        if wires && t > engine_s {
+            h = mix(bent, seat, (t - engine_s) / 0.8);
+        }
+        // Driving off: a bumpy road.
+        if t > engine_s + 1.0 {
+            h.z += 0.012 * libm::sinf(t * 23.0);
+            h.y += 0.008 * libm::sinf(t * 17.0);
+        }
+        h
+    }
+
+    /// Replays a ride and gives the entry at its end and how long it took (s); checks the
+    /// view's speed and how fast it changes on the way.
+    fn replay(seat: Vec3, usual: Vec3, learnt: bool, wires: bool, engine_s: f32) -> (Entry, f32) {
+        let dt = 0.035f32;
+        let mut e = Entry::begin(head_at(0.0, seat, wires, engine_s), learnt, 1_000_000);
+        let mut t = 0.0f32;
+        let (mut was, mut vel) = (e.at(), Vec3::new(0.0, 0.0, 0.0));
+        let mut still_since = 0.0f32;
+        let mut last_head = head_at(0.0, seat, wires, engine_s);
+        let mut lowest = f32::INFINITY;
+        while t < 30.0 {
+            t += dt;
+            let now = 1_000_000 + (t * 1e6) as u64;
+            let head = head_at(t, seat, wires, engine_s);
+            if (head - last_head).length() > STILL_M {
+                last_head = head;
+                still_since = t;
+            }
+            let at = e.step(
+                now,
+                dt,
+                usual,
+                Some(head),
+                t >= engine_s,
+                t - still_since >= 0.5,
+            );
+            let v = (at - was) * (1.0 / dt);
+            assert!(
+                v.length() <= ENTRY_SPEED + 1e-3,
+                "speed {} at {t}",
+                v.length()
+            );
+            let a = (v - vel) * (1.0 / dt);
+            assert!(
+                a.length() <= ENTRY_ACCEL + 1e-2,
+                "change {} at {t}",
+                a.length()
+            );
+            (was, vel) = (at, v);
+            lowest = lowest.min(at.z);
+            if e.over(now) {
+                break;
+            }
+        }
+        // Never down to the wires: no lower than the lower of its two ends, but for a hair.
+        assert!(lowest > seat.z.min(usual.z) - 0.02, "{lowest}");
+        (e, t)
+    }
+
+    #[test]
+    fn getting_in_is_one_calm_movement_to_a_seat_ridden_before() {
+        let seat = Vec3::new(0.01, -0.19, 0.56);
+        // A van hotwired: the engine starts 4 s in. One movement, over once the head is up.
+        let (e, t) = replay(seat, seat, true, true, 4.0);
+        assert_eq!(e.moves, 1, "{e:?}");
+        assert!(
+            (e.at() - seat).length() < 0.03 && t > 4.0 && t < 7.0,
+            "{t} {e:?}"
+        );
+        assert!(e.most_step < ENTRY_SPEED * 0.035 + 1e-4);
+        // The same with its engine running already: one movement, over a little after 2.5 s.
+        let (e, t) = replay(seat, seat, true, false, 0.0);
+        assert_eq!(e.moves, 1, "{e:?}");
+        assert!((e.at() - seat).length() < 0.03 && t < 4.5, "{t}");
+        // A bus (a tall seat, a long way in): the same.
+        let bus = Vec3::new(-0.01, 0.04, 0.70);
+        let (e, _) = replay(bus, bus, true, false, 0.0);
+        assert_eq!(e.moves, 1, "{e:?}");
+        assert!((e.at() - bus).length() < 0.03);
+    }
+
+    #[test]
+    fn a_model_not_ridden_yet_gets_one_movement_and_one_small_correction() {
+        // The typical seat is 11 cm off this one's.
+        let seat = Vec3::new(0.02, -0.24, 0.58);
+        let usual = SEAT_USUAL;
+        let (e, t) = replay(seat, usual, false, true, 4.0);
+        assert!(e.moves <= 2, "{e:?}");
+        assert!(e.at_head() && (e.at() - seat).length() < 0.04, "{e:?}");
+        assert!(t < 8.0, "{t}");
+        // A bus not ridden yet: 12 cm low at first, then up, no more than that.
+        let bus = Vec3::new(-0.01, 0.04, 0.70);
+        let (e, _) = replay(bus, usual, false, false, 0.0);
+        assert!(e.moves <= 2 && e.at_head(), "{e:?}");
+    }
+
+    #[test]
+    fn an_engine_that_never_starts_lets_go_in_the_end_and_a_bad_head_moves_nothing() {
+        let seat = Vec3::new(0.0, -0.1, 0.6);
+        let mut e = Entry::begin(seat + Vec3::new(-0.8, 0.0, 0.2), true, 0);
+        let mut now = 0u64;
+        while now < ENTRY_MOST_US + 2_000_000 && !e.over(now) {
+            now += 35_000;
+            e.step(now, 0.035, seat, None, false, false);
+        }
+        assert!(now > ENTRY_MOST_US && now < ENTRY_MOST_US + 1_000_000);
+        assert!((e.at() - seat).length() < 0.01 && e.moves == 1 && !e.at_head());
+        // A still head with no engine (a parked car): let go sooner, and nothing moves for it.
+        let mut e = Entry::begin(seat + Vec3::new(-0.8, 0.0, 0.2), true, 0);
+        let mut at = 0u64;
+        while at < ENTRY_MOST_US && !e.over(at) {
+            at += 35_000;
+            e.step(at, 0.035, seat, Some(seat), false, true);
+        }
+        assert!(at >= ENTRY_OFF_US && at < ENTRY_OFF_US + 500_000 && e.moves == 1);
+        // Numbers that are none: the view stays.
+        let at = e.at();
+        let nan = Vec3::new(f32::NAN, 0.0, 0.0);
+        assert!(near(
+            e.step(now + 35_000, 0.035, nan, Some(nan), true, true),
+            at
+        ));
+        assert!(near(
+            e.step(now + 70_000, f32::NAN, seat, None, true, true),
+            at
+        ));
+    }
+
+    #[test]
+    fn seats_are_learnt_by_model() {
+        let mut s = Seats::NEW;
+        assert!(s.of(7).is_none() && s.of(0).is_none());
+        s.learn(7, Vec3::new(0.0, -0.2, 0.6));
+        s.learn(0, Vec3::new(1.0, 1.0, 1.0));
+        s.learn(8, Vec3::new(f32::NAN, 0.0, 0.0));
+        assert!(near(s.of(7).unwrap(), Vec3::new(0.0, -0.2, 0.6)));
+        assert!(s.of(0).is_none() && s.of(8).is_none());
+        s.learn(7, Vec3::new(0.0, -0.1, 0.6));
+        assert!(near(s.of(7).unwrap(), Vec3::new(0.0, -0.1, 0.6)));
+        for m in 100..116 {
+            s.learn(m, Vec3::new(0.0, 0.0, 0.5));
+        }
+        assert!(s.of(7).is_none() && s.of(115).is_some());
     }
 
     #[test]

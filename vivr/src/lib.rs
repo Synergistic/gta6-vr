@@ -101,6 +101,7 @@ mod lookback;
 mod magazine;
 mod memok;
 mod offhand;
+mod padwalk;
 mod pedask;
 mod phone;
 mod pose;
@@ -876,6 +877,10 @@ const GAME_IN_VEHICLE: u32 = 1 << 8;
 const GAME_GESTURES: u32 =
     holster::GAME_HOLSTER_L | holster::GAME_HOLSTER_R | GAME_FISTS | action::GAME_NO_FIRE;
 const GAME_SEAT_TOLD: u32 = 1 << 25;
+/// (padwalk.rs; a host that writes version 2 in VRG1) On foot, the left stick the game sees is to
+/// be turned by the angle at [`GAME_WALK_TURN_AT`] (f32, radians, to the left positive): any pad's.
+const GAME_WALK_TURN: u32 = 1 << 16;
+const GAME_WALK_TURN_AT: usize = 52;
 /// 0.9.164 (host 0.5.32): the player has the phone out (phone.rs): the host makes the controllers'
 /// right stick the direction pad and leaves B as it is.
 const GAME_PHONE: u32 = 1 << 10;
@@ -902,6 +907,9 @@ struct GameLink {
     just_opened: bool,
     /// The room step's push for the host (roomstep.rs), XInput axes.
     step: Option<[i16; 2]>,
+    /// (padwalk.rs) How far the host is to turn the left stick the game sees (radians, to the
+    /// left positive).
+    walk_turn: Option<f32>,
 }
 
 impl GameLink {
@@ -912,7 +920,14 @@ impl GameLink {
             calls: 0,
             just_opened: false,
             step: None,
+            walk_turn: None,
         }
+    }
+
+    /// The host turns the left stick by [`GAME_WALK_TURN`]'s angle: it says so with the block's
+    /// version, 2 or later (it writes magic and version when it makes the block).
+    fn turns_stick(&self) -> bool {
+        self.base != 0 && self.rd32(0) == GAME_MAGIC && self.rd32(4) >= 2
     }
 
     fn try_open(&mut self, now: u64) {
@@ -1005,8 +1020,15 @@ impl GameLink {
         let [sx, sy] = step.unwrap_or([0, 0]);
         self.wr32(44, i32::from(sx) as u32);
         self.wr32(48, i32::from(sy) as u32);
-        if step.is_some() {
-            self.wr32(12, flags | GAME_ROOM_STEP);
+        let walk = self.walk_turn.filter(|d| flags != 0 && d.is_finite());
+        self.wr32(GAME_WALK_TURN_AT, walk.unwrap_or(0.0).to_bits());
+        if step.is_some() || walk.is_some() {
+            self.wr32(
+                12,
+                flags
+                    | if step.is_some() { GAME_ROOM_STEP } else { 0 }
+                    | if walk.is_some() { GAME_WALK_TURN } else { 0 },
+            );
         }
         core::sync::atomic::fence(Ordering::SeqCst);
         self.wr32(8, s.wrapping_add(1));
@@ -1461,6 +1483,19 @@ fn stand_direction(
     (face, wrap_angle(face - heading).abs() > STAND_ARRIVED)
 }
 
+/// Standing still, how far to a side the view is before the body turns to it, and how fast it
+/// turns (radians, radians a second): `turn_angle` and `turn_speed`; in Gamepad mode with
+/// `pad_look`, a small dead zone and quickly (padwalk.rs), so that the character faces where the
+/// player looks before the stick is pushed.
+fn stand_turn(cfg: &Config) -> (f32, f32) {
+    let (angle, speed) = (cfg.turn_angle.to_radians(), cfg.turn_speed.to_radians());
+    if cfg.pad_look && control::gamepad() {
+        (angle.min(padwalk::DEAD_ZONE), speed.max(padwalk::TURN))
+    } else {
+        (angle, speed)
+    }
+}
+
 /// One step of turning the body to the view while standing still: whether it is (still) turning,
 /// and by how much to turn it now (radians, signed). `diff`: the view's heading less the body's.
 fn body_turn(
@@ -1733,6 +1768,13 @@ struct Config {
     /// (`veh_lean_hide`, car.rs) In a vehicle, first person: while the character leans into the
     /// picture (an idle move of the game's), its trunk is not drawn; the arms and legs stay.
     veh_lean_hide: bool,
+    /// (`pad_look`, padwalk.rs) Gamepad mode on foot: while the left stick is held the path keeps
+    /// the heading it had when the stick left rest (the head looks around freely, the right
+    /// stick turns it), and standing still the body turns to the view quickly.
+    pad_look: bool,
+    /// (`veh_calm_entry`, car.rs `Entry`) Getting in, the view goes to the seat in one calm
+    /// movement and does not follow the animated head.
+    veh_calm_entry: bool,
     /// Snap turn (snap.rs): on foot with the headset, a flick of the right stick turns the view
     /// by this many degrees at once; 0 = the game's smooth turn.
     snap_turn: f32,
@@ -1905,6 +1947,8 @@ impl Config {
         third_veh_height: third::VEH_HEIGHT.2,
         crash_show: true,
         veh_lean_hide: false,
+        pad_look: true,
+        veh_calm_entry: true,
         snap_turn: 0.0,
         veh_cockpit: true,
         veh_tilt: 1.0,
@@ -2096,6 +2140,8 @@ impl Config {
                 .and_then(slowmo::parse)
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
+            pad_look: bool_setting(m, "pad_look", true),
+            veh_calm_entry: bool_setting(m, "veh_calm_entry", true),
             snap_turn: f32_setting(m, "snap_turn", 0.0, 0.0, 90.0),
             veh_cockpit: bool_setting(m, "veh_cockpit", true),
             veh_tilt: f32_setting(m, "veh_tilt", 1.0, 0.0, 1.0),
@@ -2827,6 +2873,21 @@ struct Frame {
     third_glide: third::Glide,
     /// (`veh_lean_hide`) The character leaned into the picture at the last call (car.rs).
     leans: car::Lean,
+    /// (`pad_look`) The heading the left stick walks from in Gamepad mode, a line for the log
+    /// when one ends, and what was last said of the host turning the stick.
+    walk: padwalk::Travel,
+    /// (`veh_calm_entry`) Getting in: the view on its way to the seat, which time of getting in
+    /// it is for ([`car::Track::ins`]), and the seats learnt.
+    entry: Option<car::Entry>,
+    entry_for: u32,
+    entry_us: u64,
+    /// Where it has the view on this call (the ped's axes), and the time of getting in whose
+    /// movement came to its end.
+    entry_eye: Option<Vec3>,
+    entry_done_for: u32,
+    seats: car::Seats,
+    walk_note: Option<String>,
+    walk_said: Option<bool>,
     /// Whether the view was behind a vehicle at the last call (the change gets a line in the log).
     third_seated: bool,
     /// For the log, once each time the view goes behind: the frames the arm had been put on and
@@ -3091,6 +3152,15 @@ impl Frame {
             third_glide: third::Glide::NEW,
             leans: car::Lean::NEW,
             third_seated: false,
+            walk: padwalk::Travel::NEW,
+            entry: None,
+            entry_for: u32::MAX,
+            entry_us: 0,
+            entry_eye: None,
+            entry_done_for: u32::MAX,
+            seats: car::Seats::NEW,
+            walk_note: None,
+            walk_said: None,
             third_from: (0, 0),
             third_said: false,
             third_note: None,
@@ -4099,9 +4169,66 @@ impl Frame {
         // the aim nor the setting is asked for (the test does its own). And the stick is read
         // only where its answer is used.
         let testing = sidestep::active() || force::active();
+        // Gamepad mode (padwalk.rs, `pad_look`): while the left stick is held its "ahead" is a
+        // heading taken when it left rest, so the head looks around without bending the path;
+        // the host turns the stick the game sees, the view is not touched. Not where the stick
+        // is not the view's or the body is the game's (there it is as it was): seen from behind,
+        // swimming, on a ladder, under the parachute, using something, the phone out, a menu or
+        // the weapon wheel open, a test, the mod's own push of the stick; nor with a host that
+        // does not turn the stick.
+        let pad_look = cfg.pad_look && control::gamepad() && !testing && steps.is_some();
+        let turns = pad_look && self.game.turns_stick();
+        if pad_look && self.walk_said != Some(turns) {
+            self.walk_said = Some(turns);
+            self.walk_note = Some(String::from(if turns {
+                "vr pad look: on (Gamepad mode): running, the path keeps its heading while the head looks around, and the right stick turns it; standing, the body turns to the view past 18 deg"
+            } else {
+                "vr pad look: the host does not turn the stick (an older host): running, the stick goes with the view as before; standing, the body turns to the view past 18 deg"
+            }));
+        }
+        let walk_may = turns
+            && turned
+            && head.is_some()
+            && self.game.step.is_none()
+            && !wheel
+            && !vrmenu::is_open()
+            && !phone::out(now_us)
+            && !pedask::SWIMMING.yes(now_us)
+            && !pedask::LADDER.yes(now_us)
+            && !pedask::ROAMING.no(now_us)
+            && !ride::chute(now_us);
+        let (walk_d, ran) = if walk_may {
+            let (lr, ud) = stick_now();
+            // Aiming or shooting the stick is the view's, as the game's aim is (an input that
+            // cannot be read counts as held).
+            let held = |v: f32| v.is_nan() || v >= AIM_HELD;
+            let free = held(control_now(viper::controls::AIM))
+                || held(control_now(viper::controls::ATTACK));
+            self.walk.step(
+                now_us,
+                libm::sqrtf(lr * lr + ud * ud),
+                wrap_angle(rot.yaw - by),
+                free,
+            )
+        } else {
+            (0.0, self.walk.off(now_us))
+        };
+        let walk_held = self.walk.held();
+        self.game.walk_turn = walk_held.then_some(walk_d);
+        // (Only a run the head looked away from: 5 degrees or more.)
+        if let Some(r) = ran.filter(|r| r.most > 0.09) {
+            self.walk_note = Some(alloc::format!(
+                "vr pad look: the stick was held for {} ms on its own heading; the head looked up to {:.0} deg away from it",
+                r.ms,
+                r.most.to_degrees()
+            ));
+        }
+        // (What the game reads is the stick as the host turned it: turned back, it is the
+        // player's, and "to a side" is from the path.)
         let stick =
             (cfg.strafe && !testing && steps.is_some_and(|t| t.armed || cfg.sidestep.is_some()))
-                .then(stick_now);
+                .then(stick_now)
+                .map(|(lr, ud)| padwalk::unturned(lr, ud, walk_d));
         let want = stick.is_some_and(|(lr, ud)| strafe::wanted(was, lr, ud));
         let armed = steps.is_some_and(|t| t.armed);
         // With a weapon in the hands the mod does it itself (`own`), except while the player
@@ -4114,7 +4241,14 @@ impl Frame {
         // takes the stick from the camera, which the head turns): with the stick's own direction
         // (0.8.5) a head turned to a side saw its own shoulder, and the step to the side became
         // a walk ahead.
-        let face = if turned { rot.yaw } else { body_yaw };
+        // (`pad_look`, the stick held: where the path goes.)
+        let face = if !turned {
+            body_yaw
+        } else if walk_held {
+            wrap_angle(rot.yaw + walk_d)
+        } else {
+            rot.yaw
+        };
         let (mut side, mut standing) = (false, false);
         if let (Some(method), Some(t), Some((lr, ud))) = (
             cfg.sidestep,
@@ -4148,7 +4282,7 @@ impl Frame {
                 let stopping =
                     self.stand.is_some() && now_us.saturating_sub(self.side_us) < STAND_GRACE_US;
                 if heading.is_finite() && (still || stopping) {
-                    let turn = cfg.turn_body.then(|| cfg.turn_angle.to_radians());
+                    let turn = cfg.turn_body.then(|| stand_turn(&cfg).0);
                     let (mut at, mut follow) =
                         stand_direction(self.stand, self.stand_follow, heading, face, turn);
                     // giro3: armed, the body comes round to the head (and gun hand) all the time.
@@ -4830,7 +4964,16 @@ impl Frame {
         // follows the head bone on the viewport while the eye point holds.
         let lead_on = cfg.camera_lead && (t.on_foot || cfg.veh_cockpit);
         let following = lead_on && cfg.veh_follow && self.car.following(now_us);
-        let done = self.car_following && !following;
+        // (`veh_calm_entry`) Getting in, the view goes to the seat by itself (car.rs `Entry`).
+        let entering = self.entry_tick(t, head, following, lead_on, now_us);
+        // The head is not followed (the way it was) for a getting in the view goes or went
+        // through by itself, nor is the eye point taken from the head at the end of it.
+        let following = following
+            && !entering
+            && !(self.car.is_inside()
+                && self.entry_done_for == self.car.ins()
+                && !self.car.seat_pending());
+        let done = self.car_following && !following && !entering;
         if done {
             // Done: the eye point is taken anew where the head is, and the camera put there now.
             self.eye.forget();
@@ -4861,11 +5004,17 @@ impl Frame {
             let head = head.map(|h| body::game_head(now_us).unwrap_or(h));
             // The camera on the eyes (eyes.rs) follows this head bone, on foot.
             self.eye_head = head.filter(|h| t.on_foot && h.is_finite());
-            if following {
+            if following || entering {
                 if let Some(h) = head {
+                    // (Entering: only for whether the head is still; the view is `entry`'s.)
                     let s = self.car.follow_head(h, edt, now_us);
-                    self.car_follow_eye = Some(lead::eye_point(s, eye_forward, eye_up));
+                    if !entering {
+                        self.car_follow_eye = Some(lead::eye_point(s, eye_forward, eye_up));
+                    }
                 }
+            }
+            if entering {
+                self.car_follow_eye = self.entry_eye;
             }
             let stances = body::stance_changes();
             if stances != self.stances {
@@ -4876,7 +5025,11 @@ impl Frame {
             }
             // Ducking in the seat: the eye point waits and the picture goes with the head. (On a
             // motorbike the eye point goes after the head as it is, below.)
-            let ducks = !t.on_foot && !following && cfg.veh_follow && self.ride != ride::Ride::Bike;
+            let ducks = !t.on_foot
+                && !following
+                && !entering
+                && cfg.veh_follow
+                && self.ride != ride::Ride::Bike;
             self.ducking = false;
             if let Some(a) = self.eye.anchor.filter(|_| ducks) {
                 let own = lead::eye_point(a, eye_forward, eye_up);
@@ -4890,7 +5043,7 @@ impl Frame {
             } else {
                 self.duck.forget();
             }
-            let anchor = if following && self.eye.anchor.is_some() {
+            let anchor = if (following || entering) && self.eye.anchor.is_some() {
                 self.eye.anchor
             } else {
                 // (escala2) Not from a body this mod bends or lowers: the head bone follows the
@@ -4921,7 +5074,7 @@ impl Frame {
             // took the body into the view.
             let riding = !t.on_foot && self.ride == ride::Ride::Bike;
             let loose = t.on_foot && (pedask::SWIMMING.yes(now_us) || ride::chute(now_us));
-            let anchor = if !following && (loose || riding) {
+            let anchor = if !following && !entering && (loose || riding) {
                 self.eye.swim(head, edt);
                 self.eye.anchor
             } else {
@@ -4949,7 +5102,8 @@ impl Frame {
             }
             // (`veh_lean_hide`) The character leans into the picture (an idle move of the game's):
             // its trunk is not drawn meanwhile (the timer, pose.rs). The view stays where it is.
-            let seated = cfg.veh_lean_hide && !t.on_foot && !following && !self.ducking;
+            let seated =
+                cfg.veh_lean_hide && !t.on_foot && !following && !entering && !self.ducking;
             let leans = self.leans.step(
                 head.zip(anchor).filter(|_| seated).map(|(h, a)| h.y - a.y),
                 now_us,
@@ -5242,6 +5396,143 @@ impl Frame {
                     && !pedask::ROAMING.no(now_us)
                     && !pedask::LADDER.yes(now_us)
             }
+    }
+
+    /// (`veh_calm_entry`) One call of getting in (car.rs `Entry`): whether the view is on its
+    /// way to the seat. It is then at `entry_eye` (the ped's axes), which the viewport gets as
+    /// the followed head was (`follow_world`); the camera stays attached where it was. Over, the
+    /// eye point is where the view came to rest (no eye point is taken from the head for this
+    /// getting in), and the seat's own rules go on from there. Not on a motorbike or a bicycle:
+    /// the eye point goes after the head all the time there.
+    fn entry_tick(
+        &mut self,
+        t: Target,
+        head: Option<Vec3>,
+        following: bool,
+        lead_on: bool,
+        now_us: u64,
+    ) -> bool {
+        let cfg = self.config;
+        let veh = self.ride_veh;
+        let may = cfg.veh_calm_entry
+            && lead_on
+            && cfg.veh_follow
+            && !self.third
+            && self.ride != ride::Ride::Bike
+            && self.car.is_inside()
+            && viper_rt::engine::plausible(veh)
+            && viper_rt::engine::plausible(t.ped);
+        if !may {
+            if self.entry.take().is_some() {
+                // Cut short (out again, the view from behind): the eye point is taken anew.
+                self.eye.forget();
+                self.applied_off = None;
+                self.car_say(String::from(
+                    "seated: getting in was cut short: the eye point is taken from the head",
+                ));
+            }
+            self.entry_eye = None;
+            return false;
+        }
+        // SAFETY: inside the hook; the local player's ped (checked by the caller) and the
+        // vehicle the game gave as its own on this call (`cockpit_frame`), both plausible.
+        let (pp, pb, vp, vb) = unsafe {
+            (
+                viper_rt::engine::position(t.ped),
+                viper_rt::engine::basis(t.ped),
+                viper_rt::engine::position(veh),
+                viper_rt::engine::basis(veh),
+            )
+        };
+        let into = |at: Vec3, b: [Vec3; 3], w: Vec3| {
+            let d = w - at;
+            Vec3::new(d.dot(b[0]), d.dot(b[1]), d.dot(b[2]))
+        };
+        // A place in the ped's axes, in the vehicle's, and back.
+        let to_veh = |q: Vec3| into(vp, vb, pp + car::in_frame(pb, q));
+        let to_ped = |p: Vec3| into(pp, pb, vp + car::in_frame(vb, p));
+        let (eye_forward, eye_up) = cfg.eye_offset_for(false);
+        let model = ride::model(veh);
+        let learnt = self.seats.of(model);
+        if self.entry.is_none() {
+            // Once for each time of getting in, while the head would be followed.
+            if !following || self.car.ins() == self.entry_for {
+                self.entry_eye = None;
+                return false;
+            }
+            self.entry_for = self.car.ins();
+            let from = self
+                .applied_off
+                .or(head.map(|h| lead::eye_point(h, eye_forward, eye_up)))
+                .unwrap_or(t.base);
+            self.entry = Some(car::Entry::begin(to_veh(from), learnt.is_some(), now_us));
+            self.entry_us = now_us;
+        }
+        let dt = (now_us.saturating_sub(self.entry_us) as f32 / 1_000_000.0).min(MAX_DT);
+        self.entry_us = now_us;
+        let usual = learnt.unwrap_or(car::SEAT_USUAL);
+        let Some(e) = self.entry.as_mut() else {
+            return false;
+        };
+        let at = e.step(
+            now_us,
+            dt,
+            to_veh(lead::eye_point(usual, eye_forward, eye_up)),
+            head.map(|h| to_veh(lead::eye_point(h, eye_forward, eye_up))),
+            car::engine_on(),
+            self.car.head_still(now_us),
+        );
+        let (over, at_head, moves, most, path) =
+            (e.over(now_us), e.at_head(), e.moves, e.most_step, e.path);
+        let eye = to_ped(at);
+        // The engine's start is this movement's: not a second one after it.
+        let _ = car::take_engine_start(now_us);
+        if !eye.is_finite() || eye.length() > 3.0 {
+            self.entry = None;
+            self.entry_eye = None;
+            self.eye.forget();
+            self.applied_off = None;
+            self.car_say(String::from(
+                "seated: getting in: the view's place did not read as one: the eye point is taken from the head",
+            ));
+            return false;
+        }
+        if !over {
+            self.entry_eye = Some(eye);
+            return true;
+        }
+        // Over: the eye point is where the view rests, and the camera is attached there now.
+        let anchor = eye - Vec3::new(0.0, eye_forward, eye_up);
+        let mut point = lead::EyePoint::NEW;
+        point.anchor = Some(anchor);
+        point.smooth = head;
+        point.relevels = self.eye.relevels;
+        self.eye = point;
+        self.applied_off = None;
+        self.entry = None;
+        self.entry_eye = None;
+        self.entry_done_for = self.car.ins();
+        if at_head {
+            self.seats.learn(model, anchor);
+        }
+        self.car_say(alloc::format!(
+            "seated: the view went to the seat in {} movement{}: {:.0} cm in all, {:.1} cm at most in one call, settled {} ms after getting in; the eye point is at ({:.3}, {:.3}, {:.3}), {}",
+            moves,
+            if moves == 1 { "" } else { "s" },
+            path * 100.0,
+            most * 100.0,
+            now_us.saturating_sub(self.car.changed_us) / 1000,
+            anchor.x,
+            anchor.y,
+            anchor.z,
+            match (learnt.is_some(), at_head) {
+                (true, true) => "a seat ridden before, and the head is there",
+                (true, false) => "a seat ridden before (the head is not there now)",
+                (false, true) => "the head's own place, learnt for this model",
+                (false, false) => "the usual place of a seat (the head is not there now)",
+            }
+        ));
+        false
     }
 
     /// Ducking in the seat: how far that has the picture from where the camera is attached (the
@@ -6008,6 +6299,7 @@ impl Frame {
             .filter(|_| {
                 wall::on()
                     && !self.car_following
+                    && self.entry.is_none()
                     && !ride::chute(now_us)
                     && !pedask::LADDER.yes(now_us)
             })
@@ -6192,12 +6484,12 @@ impl Frame {
             view - heading,
             speed,
             dt,
-            cfg.turn_angle.to_radians(),
+            stand_turn(&cfg).0,
             // Behind a view turned round the body comes at once, or the arms would reach back.
             if self.round_us != 0 && now_us.saturating_sub(self.round_us) < lookback::BODY_US {
-                lookback::body_rate(wrap_angle(view - heading), cfg.turn_speed.to_radians())
+                lookback::body_rate(wrap_angle(view - heading), stand_turn(&cfg).1)
             } else {
-                cfg.turn_speed.to_radians()
+                stand_turn(&cfg).1
             },
         );
         self.turning = turning;
@@ -7043,7 +7335,7 @@ fn register(m: &mut Mod) {
         config.alternate_eyes
     );
     viper::log!(
-        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={}",
+        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} pad_look={} veh_calm_entry={}",
         third::word(config.third),
         config.third_distance,
         config.third_height,
@@ -7052,7 +7344,9 @@ fn register(m: &mut Mod) {
         config.third_veh_distance,
         config.third_veh_height,
         slowmo::word(config.crash_show),
-        config.veh_lean_hide
+        config.veh_lean_hide,
+        config.pad_look,
+        config.veh_calm_entry
     );
     // How the game is played (control.rs): over every gesture's own setting below.
     let controls = m
@@ -9125,8 +9419,8 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         }
         let Some(lost) = FRAME.with(|f| {
             // (Not while getting in: the eye point is still the one on foot.)
-            let sat = f.ride_veh != 0 && !f.car_following;
-            let getting_in = f.ride_veh != 0 && f.car_following;
+            let sat = f.ride_veh != 0 && !f.car_following && f.entry.is_none();
+            let getting_in = f.ride_veh != 0 && (f.car_following || f.entry.is_some());
             let seat = f.eye.kept().filter(|_| sat).map(|e| (f.ride_veh, e));
             f.unpublish();
             f.seat_eye = seat;
@@ -9375,6 +9669,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         let seen = vehicle
             .as_ref()
             .map_or((0, None), |v| (v.address(), v.is_engine_on().ok()));
+        car::set_engine_on(seen.1 == Some(true));
         if shared.borrow_mut().engine.step(seen.0, seen.1) {
             car::engine_started(viper_rt::sys::now_us());
         }
@@ -9415,6 +9710,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             f.note
                 .take()
                 .or_else(|| f.snap_note.take())
+                .or_else(|| f.walk_note.take())
                 .or_else(|| f.arm_note.take())
                 .or_else(|| f.lead_note.take())
                 .or_else(|| f.third_note.take())
@@ -9581,7 +9877,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     if may_turn && by_frame {
         if let (Some(view), Ok(body), Ok(at)) = (view_yaw, me.heading(), me.position()) {
             // About to turn: whether there is room to do it round the eyes.
-            if wrap_angle(view - body).abs() > cfg.turn_angle.to_radians() * 0.5 {
+            if wrap_angle(view - body).abs() > stand_turn(&cfg).0 * 0.5 {
                 TURN_ROOM.store(room_to_turn(g, at, body), Ordering::Relaxed);
             }
         }

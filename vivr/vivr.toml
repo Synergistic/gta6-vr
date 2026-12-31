@@ -110,6 +110,17 @@ run_forward = 0.15
 # With "coord" only: lead by speed, in frames (0 to 6).
 lead_frames = 2.0
 
+# Gamepad mode (control_mode = "gamepad"), on foot. While you hold the left stick, "ahead" is
+# the way you looked when you pushed it: you can look left and right and keep running the same
+# way, and the right stick turns the path. With the stick at rest (a quarter of a second) that
+# is forgotten, and the body turns quickly to where you look (past 18 degrees, at 360 degrees a
+# second or turn_speed if that is more; needs turn_body), so the next push goes where you look.
+# Aiming or shooting, swimming, on a ladder, under the parachute and seen from behind, the stick
+# goes from the view as before. The view itself is never turned by this. It needs a host that
+# turns the stick (it says so in the log, "vr pad look"); with an older one only the standing turn
+# changes.
+# false: the stick always goes where you look, and the body turns as in Motion mode.
+pad_look = true
 # Standing still, the body turns to where you look once you look more than turn_angle degrees
 # to a side, at turn_speed degrees per second. It doesn't turn while aiming.
 turn_body = true
@@ -222,6 +233,13 @@ body_food = true
 # is more than 7 cm ahead of the seat's eye point its torso is not drawn (the arms and the legs
 # stay; needs body_shown = "torso" or "full"). The view never moves for it. Off until tried.
 veh_lean_hide = false
+# Getting into a vehicle, the view goes to the seat in one calm movement (no faster than 1.2 m a
+# second) and does not follow the character's head through the door, down to the wires and up
+# again. It goes to where the head sat the last time you rode that model (a typical seat the
+# first time, then put right once, slowly, when the engine runs and the character sits still).
+# Only the place moves, never where you look. false: the view follows the head for the first
+# seconds, as before.
+veh_calm_entry = true
 # Motorbikes: your body's lean moves the rider's weight. Parachute: the view turns with it.
 bike_lean = true
 chute_turns = true
