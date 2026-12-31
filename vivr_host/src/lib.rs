@@ -43,6 +43,7 @@ mod logger;
 mod manifest;
 mod marks;
 mod math;
+mod netpad;
 mod oob;
 mod othereye;
 mod pace;

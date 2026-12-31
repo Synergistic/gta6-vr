@@ -15,6 +15,9 @@
 //! push is the one the mod asks for (`turn_rx`), not the stick's own: the mod reads the stick in
 //! the hands block and pushes it itself, the whole step at once.
 //!
+//! A pad sent over the network by the headset (`net_pad`, netpad.rs) is a real pad here in every
+//! way: added to XInput's own, and alone when XInput has none.
+//!
 //! On foot (`GAME_ON_FOOT`, mod 0.9.87) with `move_dir = hand`, the controllers' left stick is
 //! turned by the left hand's heading from the head's: the game takes the stick from the camera,
 //! which the head turns, so pushing ahead walks where the left hand points.
@@ -480,25 +483,27 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         } else {
             (strafe, turn_rx, step)
         };
-        let real_pad = r == ERROR_SUCCESS;
+        // The real pad: XInput's, the one the headset sends over the network, or both together.
+        let net = crate::netpad::latest();
+        let plugged = (r == ERROR_SUCCESS).then(|| to_pad(&(*state).pad));
+        let seen = match (plugged, net) {
+            (Some(p), Some(n)) => Some(p.merged(n)),
+            (p, n) => p.or(n),
+        };
+        let real_pad = seen.is_some();
+        let seen = seen.unwrap_or_default();
         let cfg = crate::config::get();
         // Gamepad mode: the pad is a pad, the controllers' or a real one (config.rs `played`).
         let gamepad = cfg.gamepad();
         s.real_stick = real_pad.then(|| {
-            let g = &(*state).pad;
             (
-                crate::padmap::pad_stick(g.rx, g.ry, cfg.dead_zone),
+                crate::padmap::pad_stick(seen.rx, seen.ry, cfg.dead_zone),
                 Instant::now(),
             )
         });
         // A real pad moves the mod's menu as the controllers do: told to the mod as it is read
         // here (xr.rs), before anything is taken from the game.
-        s.real_nav = real_pad.then(|| {
-            (
-                crate::padmap::menu_nav(to_pad(&(*state).pad)),
-                Instant::now(),
-            )
-        });
+        s.real_nav = real_pad.then(|| (crate::padmap::menu_nav(seen), Instant::now()));
         // Both sticks pressed on it open and close that menu: kept from the game (its bullet time)
         // while held, and a short press is given when it ends (padmap.rs `BothSticks`). Only while
         // the mod is there (its hook calls go on, or its menu is open).
@@ -506,7 +511,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         let mod_there = menu_early
             || s.game_at
                 .is_some_and(|t| Instant::now().duration_since(t) < STRAFE_STALE);
-        let real_buttons = if real_pad { (*state).pad.buttons } else { 0 };
+        let real_buttons = seen.buttons;
         let now_ms = s
             .born
             .get_or_insert_with(Instant::now)
@@ -520,11 +525,12 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 log!("pad: both sticks held on the real pad: the mod's menu opens or closes, the game does not see them");
             }
         }
-        if s.real_said != Some(real_pad) {
-            s.real_said = Some(real_pad);
+        // (The network's pad says so itself, from its own thread.)
+        if s.real_said != Some(plugged.is_some()) {
+            s.real_said = Some(plugged.is_some());
             log!(
                 "pad: a real pad in slot 1: {}",
-                if real_pad {
+                if plugged.is_some() {
                     "yes (it plays together with the controllers: the buttons of either, the deeper trigger, the stick pushed further)"
                 } else {
                     "none"
@@ -536,16 +542,14 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             // room step's push (a test with the simulated head and no pad) is given as a pad.
             // (Nor while the mod's menu is open, when the game gets the pad at rest, or both
             // sticks pressed are kept from the game.)
-            let ours = strafe
+            let ours = net.is_some()
+                || strafe
                 || s.own_packets
                 || step.is_some()
                 || menu_early
                 || seen_buttons != real_buttons;
             if !((real_pad || step.is_some()) && ours) {
-                AIMING.store(
-                    on_foot && real_pad && (*state).pad.left_trigger > 128,
-                    Ordering::Relaxed,
-                );
+                AIMING.store(on_foot && real_pad && seen.lt > 128, Ordering::Relaxed);
                 s.last = None;
                 return;
             }
@@ -569,7 +573,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         let real = if real_pad {
             Pad {
                 buttons: seen_buttons,
-                ..to_pad(&(*state).pad)
+                ..seen
             }
         } else {
             Pad::default()
@@ -911,9 +915,96 @@ unsafe extern "system" fn hook_set_state(slot: u32, vibration: *const Vibration)
         let orig: SetState = std::mem::transmute(orig);
         orig(slot, vibration)
     };
-    // Without a real pad the rumble still went somewhere: the controllers.
-    if slot == 0 && r != ERROR_SUCCESS && shared().active {
+    // Without a real pad the rumble still went somewhere: the controllers. (The network's pad has
+    // none, but it is a pad: the game must not think it was pulled out.)
+    if slot == 0 && r != ERROR_SUCCESS && (crate::netpad::latest().is_some() || shared().active) {
         return ERROR_SUCCESS;
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::netpad::put_for_test;
+    use crate::padmap::{A, B, LEFT_THUMB, NAV_BOTH, NAV_SELECT, NAV_UP, RIGHT_THUMB, X};
+
+    const NONE: u32 = 1167;
+    static XINPUT: Mutex<Option<Gamepad>> = Mutex::new(None);
+
+    unsafe extern "system" fn fake_get(_: u32, state: *mut State) -> u32 {
+        match *XINPUT.lock().unwrap() {
+            Some(pad) => {
+                *state = State { packet: 1, pad };
+                ERROR_SUCCESS
+            }
+            None => NONE,
+        }
+    }
+
+    fn read() -> (u32, Pad) {
+        let mut s = State::default();
+        // SAFETY: a state of our own; the hook calls `fake_get`.
+        let r = unsafe { hook_get_state(0, &mut s) };
+        (r, to_pad(&s.pad))
+    }
+
+    /// One test: the hook's state is the whole program's.
+    #[test]
+    fn the_networks_pad_is_a_real_pad() {
+        ORIG_GET.store(fake_get as *const () as usize, Ordering::SeqCst);
+        assert_eq!(read().0, NONE);
+        assert!(real_right_stick().is_none() && menu_nav() == 0);
+
+        // Alone, with no XInput pad and no controllers.
+        let net = Pad {
+            buttons: A | LEFT_THUMB | RIGHT_THUMB,
+            lt: 40,
+            ly: 32767,
+            rx: 32767,
+            ..Pad::default()
+        };
+        put_for_test(Some(net), 0);
+        assert_eq!(read(), (ERROR_SUCCESS, net));
+        assert!(real_right_stick().is_some_and(|s| s[0] > 0.99));
+        assert_eq!(menu_nav(), NAV_BOTH | NAV_SELECT | NAV_UP);
+        // SAFETY: a vibration of our own; there is no original to call.
+        let shake = unsafe { hook_set_state(0, &Vibration::default()) };
+        assert_eq!(shake, ERROR_SUCCESS);
+
+        // Beside an XInput pad.
+        *XINPUT.lock().unwrap() = Some(Gamepad {
+            buttons: X,
+            left_trigger: 90,
+            ..Gamepad::default()
+        });
+        let (r, p) = read();
+        assert_eq!((r, p.buttons, p.lt, p.ly), (0, net.buttons | X, 90, 32767));
+        *XINPUT.lock().unwrap() = None;
+
+        // Beside the VR controllers.
+        set(
+            Some(Pad {
+                buttons: B,
+                rt: 200,
+                lx: -9000,
+                ..Pad::default()
+            }),
+            true,
+        );
+        let (r, p) = read();
+        assert_eq!((r, p.buttons, p.lt, p.rt), (0, net.buttons | B, 40, 200));
+        assert_eq!((p.lx, p.ly), (0, 32767));
+        set(None, false);
+
+        // Quiet for a moment: still there, all let go. For longer: no pad, as XInput says.
+        put_for_test(Some(net), 1000);
+        assert_eq!(read(), (ERROR_SUCCESS, Pad::default()));
+        assert_eq!(menu_nav(), 0);
+        put_for_test(Some(net), 10_000);
+        assert_eq!(read().0, NONE);
+        put_for_test(None, 0);
+        assert_eq!(read().0, NONE);
+        ORIG_GET.store(0, Ordering::SeqCst);
+    }
 }

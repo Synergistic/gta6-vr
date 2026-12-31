@@ -286,6 +286,10 @@ pub(crate) struct Config {
     /// hole of `ui_reticle_size` (radius, in heights of the picture) in its middle.
     pub ui_hide_reticle: bool,
     pub ui_reticle_size: f32,
+    /// A pad sent over the home network by `tools/headset_pad` plays as pad 1 (netpad.rs), on this
+    /// UDP port. Its key is [`net_pad_key`]. Read live.
+    pub net_pad: bool,
+    pub net_pad_port: u16,
 }
 
 impl Config {
@@ -387,6 +391,8 @@ impl Config {
         ui_brightness: 1.0,
         ui_hide_reticle: true,
         ui_reticle_size: 0.03,
+        net_pad: false,
+        net_pad_port: 28771,
     };
 }
 
@@ -422,6 +428,8 @@ static DELAY: AtomicU32 = AtomicU32::new(Config::DEFAULT.delay_frames);
 static STAMP: Mutex<Option<SystemTime>> = Mutex::new(None);
 /// `runtime_json`: the manifest of the OpenXR runtime to use instead of the system's active one.
 static RUNTIME_JSON: RwLock<String> = RwLock::new(String::new());
+/// `net_pad_key`: what the network pad's sender must know. Never written to the log.
+static NET_PAD_KEY: RwLock<String> = RwLock::new(String::new());
 
 pub(crate) const MAX_DELAY: u32 = 8;
 
@@ -437,6 +445,23 @@ pub(crate) fn get() -> Config {
 /// The OpenXR runtime manifest the settings name ("": the system's active runtime).
 pub(crate) fn runtime_json() -> String {
     RUNTIME_JSON.read().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// The key of the network's pad ("": none, so nothing is listened to).
+pub(crate) fn net_pad_key() -> String {
+    NET_PAD_KEY.read().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// The `net_pad_key` line of a settings file (the last one, as with every setting).
+fn parse_net_pad_key(text: &str) -> String {
+    text.lines()
+        .filter_map(|l| l.trim().trim_start_matches('\u{feff}').split_once('='))
+        .rfind(|(k, _)| k.trim().eq_ignore_ascii_case("net_pad_key"))
+        .map(|(_, v)| {
+            let v = v.split('#').next().unwrap_or("").trim();
+            v.trim_matches('"').trim().to_string()
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn delay_frames() -> u32 {
@@ -785,6 +810,15 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .ok()
                 .map(|x| c.ui_pixels = x.clamp(640, 4096))
                 .is_some(),
+            "net_pad" => parse_bool(v).map(|x| c.net_pad = x).is_some(),
+            "net_pad_port" => v
+                .parse::<u16>()
+                .ok()
+                .filter(|x| *x >= 1024)
+                .map(|x| c.net_pad_port = x)
+                .is_some(),
+            // Kept apart (`parse_net_pad_key`): not part of what is copied and logged.
+            "net_pad_key" => true,
             "runtime_json" => {
                 // A Windows path: taken whole (a `#` in it is not a comment).
                 runtime = line
@@ -795,7 +829,10 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             }
             _ => false,
         };
-        if !ok {
+        if !ok && (k.contains("key") || k.contains("pad")) {
+            // It may be `net_pad_key` misspelt: its value stays out of the log.
+            bad.push(format!("line {}: `{k} = ...` not understood", i + 1));
+        } else if !ok {
             bad.push(format!("line {}: `{}` not understood", i + 1, line));
         }
     }
@@ -823,7 +860,12 @@ pub(crate) fn load(first: bool) {
         *last = stamp;
     }
     let (c, runtime, bad) = match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text),
+        Ok(text) => {
+            if let Ok(mut k) = NET_PAD_KEY.write() {
+                *k = parse_net_pad_key(&text);
+            }
+            parse(&text)
+        }
         Err(_) => (Config::DEFAULT, String::new(), Vec::new()),
     };
     if let Ok(mut r) = RUNTIME_JSON.write() {
@@ -935,6 +977,17 @@ pub(crate) fn load(first: bool) {
         c.ui_dash_width
     );
     crate::log!("settings (0.5.19): puredark={} puredark_baseline={} (0 = the headset's IPD) puredark_near={} puredark_fast_hand={}", c.puredark, c.puredark_baseline, c.puredark_near, c.puredark_fast_hand);
+    crate::log!(
+        "settings: net_pad={} net_pad_port={} net_pad_key {}",
+        c.net_pad,
+        c.net_pad_port,
+        if net_pad_key().is_empty() {
+            "empty"
+        } else {
+            "set"
+        }
+    );
+    crate::netpad::settings_read();
 }
 
 /// (0.5.113) From `DllMain`, before the runtime reads its settings (the mods are loaded first).
@@ -1062,6 +1115,27 @@ mod tests {
                 && (c.stereo_max - 0.08).abs() < 1e-6
         );
         assert!(!Config::DEFAULT.stereo && Config::DEFAULT.stereo_hooks);
+    }
+
+    #[test]
+    fn the_network_pad_is_off_and_its_key_stays_out_of_the_log() {
+        let (c, _, bad) = parse("");
+        assert!(!c.net_pad && c.net_pad_port == 28771 && bad.is_empty());
+        let text =
+            "net_pad = true\nnet_pad_port = 30000\nnet_pad_key = \"some-secret-words\" # mine\n";
+        let (c, _, bad) = parse(text);
+        assert!(c.net_pad && c.net_pad_port == 30000 && bad.is_empty());
+        assert_eq!(parse_net_pad_key(text), "some-secret-words");
+        assert_eq!(parse_net_pad_key("net_pad = true\n#net_pad_key = x\n"), "");
+        assert_eq!(parse("net_pad_port = 80\n").2.len(), 1);
+        for wrong in [
+            "net_pad_kye = secret",
+            "netpadkey = secret",
+            "net_pad_key secret",
+        ] {
+            let bad = parse(wrong).2;
+            assert!(bad.len() == 1 && !bad[0].contains("secret"), "{bad:?}");
+        }
     }
 
     #[test]

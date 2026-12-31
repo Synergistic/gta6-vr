@@ -207,9 +207,11 @@ pub(crate) fn install() {
     } else {
         log!("depth: stereo_hooks = false in the settings: the depth is not looked for, so no stereo picture in this run");
     }
-    if crate::config::get().controllers {
+    let c = crate::config::get();
+    if c.controllers || c.net_pad {
         crate::pad::install();
-    } else {
+    }
+    if !c.controllers {
         log!("pad: controllers = false in the settings: the Quest controllers are not used as the pad");
     }
 }

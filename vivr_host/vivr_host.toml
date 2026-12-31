@@ -286,6 +286,19 @@ left_grip = false
 # the game starts.
 frame_controller = true
 
+# A Bluetooth pad paired to the HEADSET (Steam Link does not pass one on in VR): a small program on
+# the headset sends it over your home network and it plays here as if plugged into this PC, also in
+# the VR menu. How to set it up: tools/headset_pad/README.md. Off by default. It opens a UDP port on
+# this PC, so it listens only with a key, takes nothing but a pad's state, only from private
+# addresses, and never answers. Everything is let go 0.3 s after the last packet. Changes while
+# playing (but with controllers = false, turn it on before starting the game). Builds only so far.
+net_pad = false
+# The same port (1024 to 65535) and the same key as on the headset. The key: at least 16 letters,
+# digits or dashes, made by the headset's program (--new-key). Empty = does not listen. It is a
+# secret: take it out before you give this file to anyone. It is never written to the log.
+net_pad_port = 28771
+net_pad_key = ""
+
 # Where the left stick walks on foot: "hand" (where the left hand points) or "head" (where you
 # look).
 move_dir = "head"
