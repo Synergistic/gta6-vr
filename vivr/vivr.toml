@@ -239,12 +239,12 @@ hand_doors = true
 body_food = true
 # In a vehicle, first person: the game moves the character a little by itself now and then (it
 # leans ahead), and its headless body comes in front of your eyes. With this on, while its head
-# is more than 7 cm ahead of the seat's eye point its torso is not drawn (the arms and the legs
+# is more than 7 cm ahead of the seat's eye point its body is not drawn (the arms
 # stay; needs body_shown = "torso" or "full"). The view never moves for it. Off until tried.
 veh_lean_hide = false
 # Getting into a vehicle (and bent to the wires with the engine off): until your view and the
-# character's head are together again its torso is not drawn, so you do not see its back and neck
-# from behind or inside (the arms and the legs stay; needs body_shown = "torso" or "full").
+# character's head are together again its body is not drawn, so you do not see its back and neck
+# from behind or inside (only the arms stay; needs body_shown = "torso" or "full").
 veh_entry_hide = true
 # Getting into a vehicle, the view goes to the seat in one calm movement (no faster than 1.2 m a
 # second) and does not follow the character's head through the door, down to the wires and up

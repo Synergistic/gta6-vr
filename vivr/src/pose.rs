@@ -4892,6 +4892,10 @@ struct Away {
     /// The bones that go, and those of them that go to the left place.
     gone: BoneSet,
     left: BoneSet,
+    /// Those that go to the right place whatever is nearer. The rest (the trunk, the clothes'
+    /// bones) go to the nearer of the two: seen in a headset with only the right place for them,
+    /// the clothes at the left shoulder were drawn out across the chest to the right one.
+    right: BoneSet,
     /// The bones whose places they go to (left, right): the wrists, the shoulders or the hips.
     to: [u16; 2],
     /// What the lists do not tell of (a skeleton drawn apart's own bones) goes too.
@@ -4901,7 +4905,8 @@ struct Away {
 /// What goes for `mode` ([`SHOW_HANDS`], [`SHOW_ARMS`], [`SHOW_TORSO`]). `None`: the arms (or the
 /// legs) are not known whole, or the mode is not a part.
 fn away_plan(rig: &Rig, grip: Option<&Grip>, mode: u8) -> Option<Away> {
-    let (mut gone, mut left) = ([0u64; AWAY_WORDS], [0u64; AWAY_WORDS]);
+    let (mut gone, mut left, mut right) =
+        ([0u64; AWAY_WORDS], [0u64; AWAY_WORDS], [0u64; AWAY_WORDS]);
     if mode == SHOW_TORSO {
         // All of it but the legs, which close at the hips.
         for (k, leg) in rig.legs.iter().enumerate() {
@@ -4910,14 +4915,13 @@ fn away_plan(rig: &Rig, grip: Option<&Grip>, mode: u8) -> Option<Away> {
             }
             for b in &leg.below[..usize::from(leg.n).min(MAX_DESC)] {
                 bone_add(&mut gone, usize::from(*b));
-                if k == 0 {
-                    bone_add(&mut left, usize::from(*b));
-                }
+                bone_add(if k == 0 { &mut left } else { &mut right }, usize::from(*b));
             }
         }
         return Some(Away {
             gone,
             left,
+            right,
             to: [rig.legs[0].thigh, rig.legs[1].thigh],
             rest_goes: false,
         });
@@ -4927,7 +4931,8 @@ fn away_plan(rig: &Rig, grip: Option<&Grip>, mode: u8) -> Option<Away> {
     }
     // Everything goes but the hands (or the arms), what hangs from them and the weapon's bone.
     let mut keep = [0u64; AWAY_WORDS];
-    // ([`SHOW_LIMBS`]) And the legs, where they are known: only the trunk goes.
+    // ([`SHOW_LIMBS`]) And the legs, where they are known: only the trunk goes. (Not asked for
+    // now, lib.rs: the trunk goes to the shoulders, and the clothes at the hips went with it.)
     if mode == SHOW_LIMBS {
         for leg in rig.legs.iter().filter(|l| l.ok != 0) {
             bone_add(&mut keep, usize::from(leg.thigh));
@@ -4960,15 +4965,16 @@ fn away_plan(rig: &Rig, grip: Option<&Grip>, mode: u8) -> Option<Away> {
     for (g, k) in gone.iter_mut().zip(keep) {
         *g = !k;
     }
-    // The left arm's side: the arm, its parent (the collarbone) and the bones beside it.
-    let a = &rig.arms[0];
-    bone_add(&mut left, usize::from(a.upper));
-    bone_add(&mut left, usize::from(a.upper_parent));
-    for b in &a.below_upper[..usize::from(a.n_upper).min(MAX_DESC)] {
-        bone_add(&mut left, usize::from(*b));
-    }
-    for b in &a.near[..usize::from(a.n_near).min(MAX_NEAR)] {
-        bone_add(&mut left, usize::from(*b));
+    // Each arm's side: the arm, its parent (the collarbone) and the bones beside it.
+    for (a, side) in rig.arms.iter().zip([&mut left, &mut right]) {
+        bone_add(side, usize::from(a.upper));
+        bone_add(side, usize::from(a.upper_parent));
+        for b in &a.below_upper[..usize::from(a.n_upper).min(MAX_DESC)] {
+            bone_add(side, usize::from(*b));
+        }
+        for b in &a.near[..usize::from(a.n_near).min(MAX_NEAR)] {
+            bone_add(side, usize::from(*b));
+        }
     }
     let to = if mode == SHOW_HANDS {
         [rig.arms[0].hand, rig.arms[1].hand]
@@ -4978,12 +4984,29 @@ fn away_plan(rig: &Rig, grip: Option<&Grip>, mode: u8) -> Option<Away> {
     Some(Away {
         gone,
         left,
+        right,
         to,
         rest_goes: true,
     })
 }
 
-/// Puts every entry of `0..n` that `gone` holds at a place (`left` says which go to the left one),
+/// Which of the two places (`to`: left, right) a bone that is now at `at` goes to: its own side
+/// if it has one, or the nearer (the right one if that cannot be told).
+fn away_side(left: bool, right: bool, at: Vec3, to: [Vec3; 2]) -> usize {
+    // (Of both sides, the one bone both arms hang from: the left, as it always went.)
+    if left || right {
+        return usize::from(!left);
+    }
+    let far = |p: Vec3| (at - p).dot(at - p);
+    if far(to[0]) < far(to[1]) {
+        0
+    } else {
+        1
+    }
+}
+
+/// Puts every entry of `0..n` that `gone` holds at a place (`sides`: those that go to the left
+/// one and to the right one; the others to the nearer),
 /// shrunk to nearly nothing: only the objects, which are what is drawn. The locals stay the
 /// game's (head.rs and the rest read the body from them). Written whole each time, whatever was
 /// there: twice is the same as once. Returns how many entries it put away.
@@ -4991,14 +5014,21 @@ fn away_plan(rig: &Rig, grip: Option<&Grip>, mode: u8) -> Option<Away> {
 /// # Safety
 /// `buf` is a skeleton's buffer of `n` bones (locals, the root, objects), as the pose function
 /// leaves it.
-unsafe fn put_away(buf: usize, n: usize, gone: &BoneSet, left: &BoneSet, at: [Vec3; 2]) -> u32 {
+unsafe fn put_away(
+    buf: usize,
+    n: usize,
+    gone: &BoneSet,
+    sides: [&BoneSet; 2],
+    at: [Vec3; 2],
+) -> u32 {
     let mut put = 0;
     for i in 0..n.min(MAX_BONES as usize) {
         if !bone_in(gone, i) {
             continue;
         }
         let o = buf + (n + 1 + i) * nm::TRANSFORM_V_SIZE;
-        wr_t(o, at[usize::from(!bone_in(left, i))]);
+        let side = away_side(bone_in(sides[0], i), bone_in(sides[1], i), rd_x(o).t, at);
+        wr_t(o, at[side]);
         for k in 0..3 {
             core::ptr::write_volatile((o + 32 + 4 * k) as *mut f32, AWAY_SCALE);
         }
@@ -5035,7 +5065,7 @@ unsafe fn hands_only_pose(skel: usize) {
     if !whole(at[0]) || !whole(at[1]) {
         return;
     }
-    let put = put_away(buf, n as usize, &plan.gone, &plan.left, at);
+    let put = put_away(buf, n as usize, &plan.gone, [&plan.left, &plan.right], at);
     for (k, w) in at.iter().enumerate() {
         for (j, v) in [w.x, w.y, w.z].into_iter().enumerate() {
             AWAY_AT[3 * k + j].store(v.to_bits(), Ordering::Relaxed);
@@ -5087,8 +5117,12 @@ unsafe fn hands_only_twin(skel: usize, there: u32, same: u32) {
     };
     // Its entries of those bones (the 16-bit list after the objects; -1: not here).
     let slots = buf + (2 * n + 1) * nm::TRANSFORM_V_SIZE;
-    let (mut gone, mut left, mut told) =
-        ([0u64; AWAY_WORDS], [0u64; AWAY_WORDS], [0u64; AWAY_WORDS]);
+    let (mut gone, mut left, mut right, mut told) = (
+        [0u64; AWAY_WORDS],
+        [0u64; AWAY_WORDS],
+        [0u64; AWAY_WORDS],
+        [0u64; AWAY_WORDS],
+    );
     for b in 0..primary.min(MAX_BONES as usize) {
         let s = rd::<i16>(slots + 2 * b);
         if s < 0 || s as usize >= n {
@@ -5100,6 +5134,9 @@ unsafe fn hands_only_twin(skel: usize, there: u32, same: u32) {
         }
         if bone_in(&plan.left, b) {
             bone_add(&mut left, s as usize);
+        }
+        if bone_in(&plan.right, b) {
+            bone_add(&mut right, s as usize);
         }
     }
     if plan.rest_goes {
@@ -5113,7 +5150,7 @@ unsafe fn hands_only_twin(skel: usize, there: u32, same: u32) {
     if !whole(at[0]) || !whole(at[1]) {
         return;
     }
-    put_away(buf, n, &gone, &left, at);
+    put_away(buf, n, &gone, [&left, &right], at);
     AWAY_TWINS.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -11754,6 +11791,29 @@ mod body_shown_tests {
     }
 
     #[test]
+    fn a_bone_with_no_side_of_its_own_goes_to_the_nearer_place() {
+        let to = [Vec3::new(0.16, 0.0, 0.4), Vec3::new(-0.16, 0.0, 0.4)];
+        // The clothes' bone at the left shoulder, a child of the chest: to the left shoulder,
+        // not across the chest.
+        assert_eq!(away_side(false, false, Vec3::new(0.14, 0.02, 0.38), to), 0);
+        assert_eq!(away_side(false, false, Vec3::new(-0.10, 0.0, 0.1), to), 1);
+        // An arm's own bones keep their side wherever the arm is (crossed over).
+        assert_eq!(away_side(true, false, Vec3::new(-0.2, 0.0, 0.4), to), 0);
+        assert_eq!(away_side(false, true, Vec3::new(0.2, 0.0, 0.4), to), 1);
+        // Not to be told: the right one, as before.
+        assert_eq!(away_side(false, false, Vec3::new(0.0, 0.0, 0.0), to), 1);
+        assert_eq!(
+            away_side(false, false, Vec3::new(f32::NAN, 0.0, 0.0), to),
+            1
+        );
+        // The plan gives each arm's bones their side, and the legs theirs.
+        let p = away_plan(&rig(), None, SHOW_HANDS).unwrap();
+        assert!(bone_in(&p.right, 6) && !bone_in(&p.right, 2) && !bone_in(&p.left, 6));
+        let p = away_plan(&rig(), None, SHOW_TORSO).unwrap();
+        assert!(bone_in(&p.right, 13) && !bone_in(&p.right, 11));
+    }
+
+    #[test]
     fn each_mode_puts_away_its_part() {
         let mut grip = Grip::NONE;
         (grip.skel, grip.ok, grip.bone) = (7, [0, 1], [0, 9]);
@@ -11807,7 +11867,15 @@ mod body_shown_tests {
         let plan = away_plan(&rig(), None, SHOW_HANDS).unwrap();
         let at = [Vec3::new(-0.3, 0.4, 1.1), Vec3::new(0.3, 0.5, 1.2)];
         // SAFETY: the buffer is a skeleton's of N bones, as put_away reads it.
-        let put = unsafe { put_away(buf.as_mut_ptr() as usize, N, &plan.gone, &plan.left, at) };
+        let put = unsafe {
+            put_away(
+                buf.as_mut_ptr() as usize,
+                N,
+                &plan.gone,
+                [&plan.left, &plan.right],
+                at,
+            )
+        };
         assert_eq!(put, 11);
         let entry = |v: &[f32], i: usize| v[(N + 1 + i) * SIZE / 4..][..SIZE / 4].to_vec();
         // The locals and the root: as they were.
@@ -11829,7 +11897,15 @@ mod body_shown_tests {
         // Again over what it wrote: the same.
         let once = buf.clone();
         // SAFETY: as above.
-        unsafe { put_away(buf.as_mut_ptr() as usize, N, &plan.gone, &plan.left, at) };
+        unsafe {
+            put_away(
+                buf.as_mut_ptr() as usize,
+                N,
+                &plan.gone,
+                [&plan.left, &plan.right],
+                at,
+            )
+        };
         assert_eq!(buf, once);
     }
 

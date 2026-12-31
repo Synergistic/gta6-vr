@@ -1793,7 +1793,7 @@ struct Config {
     /// is asked for its normal speed.
     crash_show: bool,
     /// (`veh_lean_hide`, car.rs) In a vehicle, first person: while the character leans into the
-    /// picture (an idle move of the game's), its trunk is not drawn; the arms and legs stay.
+    /// picture (an idle move of the game's), its trunk and legs are not drawn; the arms stay.
     veh_lean_hide: bool,
     /// (`veh_entry_hide`, car.rs `EntryHide`) Getting into a vehicle, and seated with the engine
     /// off: while the character's head is away from the view's eye its trunk is not drawn.
@@ -10006,7 +10006,10 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     // (`body_shown`) A part of the body is drawn: the pose's own doing (pose.rs), asked for anew
     // every run while the view is the headset's.
     // (`veh_lean_hide`) Seated, while the character leans into the picture (car.rs): only its
-    // arms and legs, if more than that is shown.
+    // arms, if more than that is shown. (Not `SHOW_LIMBS`, the legs kept: seen in a headset, the
+    // clothes were drawn out. The trunk and all the clothes' own bones go to the shoulders, so
+    // what is shared between a leg that stays and the hips or the trousers' bones reached from
+    // the legs up to the shoulders. With the arms only, the one seam is where everything goes.)
     // (`veh_entry_hide`) The same while it gets in and the view is not at its head yet.
     let leaning = in_vehicle
         && cfg.body_shown >= pose::SHOW_TORSO
@@ -10016,7 +10019,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         if lost_screen || third {
             pose::SHOW_FULL
         } else if leaning {
-            pose::SHOW_LIMBS
+            pose::SHOW_ARMS
         } else {
             cfg.body_shown
         },
