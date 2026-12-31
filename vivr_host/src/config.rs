@@ -56,6 +56,9 @@ pub(crate) struct Config {
     /// (0.5.52) In a turn of the head to a side, wider still: by what the head turns in this long
     /// (ms, about what a picture takes to the eyes). 0: never.
     pub square_turn_ms: f32,
+    /// (0.5.118) That only in turns that need it, and for no longer than pictures are really seen
+    /// (`square_turn_ms`: the most). false: in every turn, as before. turnwide.rs.
+    pub square_turn_need: bool,
     /// Vertical field of view asked of the game, degrees; 0: the headset's, times `fov_margin`.
     pub fov_v_deg: f32,
     pub fov_margin: f32,
@@ -306,6 +309,7 @@ impl Config {
         square_margin: 1.2,
         lens_view: false,
         square_turn_ms: 80.0,
+        square_turn_need: true,
         fov_margin: 1.10,
         image_scale: 1.0,
         fov_horizontal: false,
@@ -563,6 +567,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "square_margin" => parse_f32(v, 0.7, 1.5)
                 .map(|x| c.square_margin = x)
                 .is_some(),
+            "square_turn_need" => parse_bool(v).map(|x| c.square_turn_need = x).is_some(),
             "square_turn_ms" => parse_f32(v, 0.0, 200.0)
                 .map(|x| c.square_turn_ms = x)
                 .is_some(),
@@ -975,7 +980,11 @@ pub(crate) fn load(first: bool) {
         c.stereo_steps_auto,
         c.host_timing
     );
-    crate::log!("settings (0.5.118): stereo_quick={}", c.stereo_quick);
+    crate::log!(
+        "settings (0.5.118): stereo_quick={} square_turn_need={}",
+        c.stereo_quick,
+        c.square_turn_need
+    );
     crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!(
         "settings: control_mode={}",
@@ -1073,6 +1082,7 @@ mod tests {
         assert!(!c.stereo_steps_auto && !c.host_timing);
         // (0.5.118) On unless turned off: the picture is the same.
         assert!(c.stereo_quick && !parse("stereo_quick = false").0.stereo_quick);
+        assert!(c.square_turn_need && !parse("square_turn_need = false").0.square_turn_need);
         let (c, _, bad) = parse(
             "stereo_fill_wide = 9\nstereo_knee = 0,5\nstereo_steps_auto = true\nhost_timing = true\n",
         );

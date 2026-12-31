@@ -38,6 +38,14 @@ square_margin = 1.2
 # 0.9.191 or later. (0 to 200)
 square_turn_ms = 80
 
+# Wider in that way only when it is needed. A wider view has fewer pixels for each degree, also in the
+# middle. true = not while you only look around (under about 40 degrees a second: up to 4 degrees of
+# black can then show at the far side if square_margin is near 1), in a faster turn by as much as it
+# needs at the pace the pictures come now (square_turn_ms is then the most), and back sooner after.
+# false = in every turn, as before: with square_margin near 1 that is nearly always.
+# Changes while playing. Builds only so far.
+square_turn_need = true
+
 # (Test) The game draws for each eye only what that eye sees: an eye sees further out than towards the
 # nose, and further down than up. About a quarter more detail across with the same pixels, and nothing
 # cut. The outer edge of each eye is then new in every second picture only. It needs square_view,
