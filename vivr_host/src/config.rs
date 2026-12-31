@@ -183,6 +183,8 @@ pub(crate) struct Config {
     /// (0.5.117) No more places along the row than the largest move crosses points of the depth
     /// (and at most `stereo_steps`): the same picture for less of the card. render.rs, `steps_for`.
     pub stereo_steps_auto: bool,
+    /// (0.5.118) The same picture for each eye with fewer reads. render.rs, `Renderer::quicken`.
+    pub stereo_quick: bool,
     /// The widest each eye's picture is made, pixels (0: as wide as the game's).
     pub stereo_width: u32,
     /// Show the depth instead of the picture (to check it).
@@ -350,6 +352,7 @@ impl Config {
         stereo_max: 0.03,
         stereo_steps: 48,
         stereo_steps_auto: false,
+        stereo_quick: true,
         stereo_width: 0,
         stereo_show_depth: false,
         puredark_near: 0.75,
@@ -720,6 +723,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .map(|x| c.stereo_steps = x.clamp(8, 160))
                 .is_some(),
             "stereo_steps_auto" => parse_bool(v).map(|x| c.stereo_steps_auto = x).is_some(),
+            "stereo_quick" => parse_bool(v).map(|x| c.stereo_quick = x).is_some(),
             "stereo_width" => v
                 .parse::<u32>()
                 .ok()
@@ -959,6 +963,7 @@ pub(crate) fn load(first: bool) {
         c.stereo_steps_auto,
         c.host_timing
     );
+    crate::log!("settings (0.5.118): stereo_quick={}", c.stereo_quick);
     crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!(
         "settings: control_mode={}",
@@ -1053,6 +1058,8 @@ mod tests {
         let c = parse("").0;
         assert!(c.stereo_fill_wide == 0.0 && c.stereo_knee == 0.0);
         assert!(!c.stereo_steps_auto && !c.host_timing);
+        // (0.5.118) On unless turned off: the picture is the same.
+        assert!(c.stereo_quick && !parse("stereo_quick = false").0.stereo_quick);
         let (c, _, bad) = parse(
             "stereo_fill_wide = 9\nstereo_knee = 0,5\nstereo_steps_auto = true\nhost_timing = true\n",
         );

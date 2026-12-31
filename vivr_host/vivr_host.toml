@@ -200,6 +200,12 @@ stereo_knee = 0
 # depths can come out a little different. Changes while playing. Builds only so far.
 stereo_steps_auto = false
 
+# With 3D depth: each eye's picture is made with far fewer reads of the game's picture and depth, for
+# about a quarter or less of the card's work. The picture is the same (no pixel more than 1 of 255
+# away in the pictures compared). false: as before, to compare. Not used with stereo_alternate.
+# Changes while playing. Builds only so far.
+stereo_quick = true
+
 # Writes in vivr_host.log (with stats = true) what this mod's own work takes on the card for each of
 # the game's pictures: its copy, the copy of its depth, the pictures of the two eyes ("stats:
 # host_timing: ..."). A few readings of the card's clock for each picture. Changes while playing.

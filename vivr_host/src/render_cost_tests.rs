@@ -1,0 +1,533 @@
+//! What the two eyes' pictures take on this PC's card, and whether `stereo_quick` makes the same
+//! ones, without the game or a headset:
+//!
+//! `cargo test --release eyes_cost -- --ignored --nocapture`, with `VR_DUMPS` the folders of dumps
+//! of the game (`dump.rs`) between `;`, and `VR_OUT` a folder for the worst places' pictures.
+//! `VR_PARTS=1`: also with parts of the work left out. `VR_BUSY=1`: also while the card is kept
+//! busy on another queue, as the game does.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+use windows::Win32::System::LibraryLoader::LoadLibraryW;
+
+use super::tests::{committed, download, info_value, tex_desc, upload, write_bmp};
+use super::*;
+use crate::depth::Depth;
+
+/// As the headset's swapchains are.
+const EYE: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+
+#[test]
+fn the_reach_holds_the_largest_move_of_either_eye() {
+    let mut s = play(1.8428, 2880, 1920, 1440);
+    // 0.0122 of 1440 points is 17.6, and twice that behind (stereo_fill_wide 2); blocks of 4.
+    assert_eq!(quick_reach(&s, 1440), Some((5.0, 10.0)));
+    // Aiming with one eye the other moves everything twice as far.
+    s.aim = 1.0;
+    assert_eq!(quick_reach(&s, 1440), Some((10.0, 19.0)));
+    // Too far to be worth it, or not a number: as before.
+    s.max_shift = 0.2;
+    assert_eq!(quick_reach(&s, 1440), None);
+    s.max_shift = f32::NAN;
+    assert_eq!(quick_reach(&s, 1440), None);
+}
+
+/// On the software card: a made-up scene with near things, seen with several settings, comes out
+/// the same with `stereo_quick` as without.
+#[test]
+fn quick_eyes_are_the_same_eyes() {
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        LoadLibraryW(w!("d3d12.dll")).unwrap();
+        let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory4 =
+            windows::Win32::Graphics::Dxgi::CreateDXGIFactory1().unwrap();
+        let adapter: windows::Win32::Graphics::Dxgi::IDXGIAdapter =
+            factory.EnumWarpAdapter().unwrap();
+        let mut device: Option<ID3D12Device> = None;
+        let level = windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        D3D12CreateDevice(&adapter, level, &mut device).unwrap();
+        let device = device.unwrap();
+        let mut b = Bench::new(&device, 1920, 1080, None);
+        let queue = b.r.queue().clone();
+        let (color, (w, h), depth, (dw, dh), used) = super::tests::scene(0.05);
+        let depth: Vec<u8> = depth.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let mut frame = plain_frame(upload(&device, &queue, w, h, rgba, &color), (w, h), rgba);
+        let tex = upload(&device, &queue, dw, dh, DXGI_FORMAT_R32_FLOAT, &depth);
+        frame.depth = Some(plain_depth(tex, (dw, dh), used));
+        let s = play(16.0 / 9.0, w, h, used.0);
+        let hows = [
+            s,
+            // Far more depth, cut off at the most, the gaps filled the other way, side bars.
+            Stereo {
+                k: s.k * 5.0,
+                fill_wide: 0.0,
+                knee: 0.0,
+                bars: 0.02,
+                ..s
+            },
+            // Aiming with one eye, and what is far flat.
+            Stereo {
+                k: s.k * 3.0,
+                aim: 0.7,
+                flat: crate::math::flat_depths(0.05, 10.0),
+                thin: 0,
+                ..s
+            },
+        ];
+        for how in hows {
+            let old = b.pictures(&device, &frame, &how);
+            assert!(b.r.quick.is_none());
+            let new = b.pictures(&device, &frame, &Stereo { quick: true, ..how });
+            assert!(b.r.quick.take().is_some());
+            // The eyes are not the same as each other: something moved.
+            assert!(compare(&old[0], &old[1], w as usize).0 > 100);
+            for (a, q) in old.iter().zip(&new) {
+                let (most, _, n, at) = compare(a, q, w as usize);
+                assert!(most <= 2, "{most} at {at:?}, {n:?}: {how:?}");
+            }
+        }
+    }
+}
+
+/// The settings of play (stereo_strength 0.2, stereo_max 0.015...) for a picture of this shape.
+fn play(aspect: f32, w: u32, h: u32, used: u32) -> Stereo {
+    let num = |k: &str, d: f32| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (th, _) = crate::math::fov_tangents(100.779_48, aspect, false, 1.0);
+    let max_shift = num("VR_MAX", 0.015) * w as f32 / (h as f32 * aspect);
+    Stereo {
+        k: crate::math::stereo_shift(0.064 * num("VR_STRENGTH", 0.2), 0.05, th),
+        max_shift,
+        steps: steps_for(max_shift, used, 48),
+        inverted: true,
+        show_depth: false,
+        bars: 0.0,
+        fill: 0.3,
+        fill_margin_px: 1.5,
+        fill_blur_px: 6.0,
+        alternate: false,
+        pure: false,
+        aim: num("VR_AIM", 0.0),
+        fill_wide: num("VR_WIDE", 2.0),
+        knee: num("VR_KNEE", 1.0),
+        flat: crate::math::flat_depths(0.05, num("VR_FAR", 0.0)),
+        thin: 2,
+        quick: false,
+        afw_baseline: 0.0,
+        blurred: false,
+    }
+}
+
+fn plain_depth(tex: ID3D12Resource, size: (u32, u32), used: (u32, u32)) -> Depth {
+    Depth {
+        frame: None,
+        tex,
+        serial: 1,
+        size,
+        used,
+        made: Instant::now(),
+        motion: None,
+        jitter: [0.0; 2],
+        mv_scale: [1.0; 2],
+    }
+}
+
+fn plain_frame(tex: ID3D12Resource, size: (u32, u32), format: DXGI_FORMAT) -> Frame {
+    Frame {
+        tex,
+        slot: 0,
+        fence_value: 0,
+        serial: 1,
+        width: size.0,
+        height: size.1,
+        format,
+        head_driven: true,
+        pose_seq: 0,
+        ui: None,
+        fov_deg: 100.0,
+        depth: None,
+        eye: 0,
+        stamp: 0,
+        cam: None,
+        aspect: size.0 as f32 / size.1 as f32,
+        shift: [0.0; 2],
+    }
+}
+
+/// A dump of the game on the card.
+unsafe fn load(device: &ID3D12Device, queue: &ID3D12CommandQueue, dir: &PathBuf) -> Frame {
+    let info = std::fs::read_to_string(dir.join("estereo_info.txt")).unwrap();
+    let get = |k: &str| info_value(&info, k).unwrap() as u32;
+    let file = |k: &str| {
+        let line = info
+            .lines()
+            .find(|l| l.split('=').next().unwrap().trim() == k);
+        std::fs::read(dir.join(line.unwrap().split('=').nth(1).unwrap().trim())).unwrap()
+    };
+    let (w, h) = (get("color_width"), get("color_height"));
+    let (dw, dh) = (get("depth_width"), get("depth_height"));
+    let format = DXGI_FORMAT(get("color_format") as i32);
+    let aspect = info_value(&info, "aspect").unwrap();
+    let used = (get("depth_used_width"), get("depth_used_height"));
+    let depth = upload(device, queue, dw, dh, DXGI_FORMAT_R32_FLOAT, &file("depth"));
+    let color = upload(device, queue, w, h, format, &file("color"));
+    Frame {
+        depth: Some(plain_depth(depth, (dw, dh), used)),
+        aspect,
+        ..plain_frame(color, (w, h), format)
+    }
+}
+
+/// A renderer with an eye target each, and how many pictures it was given.
+struct Bench {
+    r: Renderer,
+    eyes: [ID3D12Resource; 2],
+    fence: ID3D12Fence,
+    n: u64,
+}
+
+// SAFETY: (for the load's thread) D3D12 objects are free-threaded, and it alone uses its own.
+unsafe impl Send for Bench {}
+
+impl Bench {
+    unsafe fn new(
+        device: &ID3D12Device,
+        w: u32,
+        h: u32,
+        cfg: Option<crate::config::Config>,
+    ) -> Self {
+        let mut r = Renderer::new(device).unwrap();
+        if let Some(cfg) = cfg {
+            let source = shader_source(&cfg);
+            r.ps_stereo = compile(&source, s!("ps_stereo"), s!("ps_5_0")).unwrap();
+            let quick = format!("#define QUICK 1\n{source}");
+            r.ps_quick = compile(&quick, s!("ps_stereo"), s!("ps_5_0")).unwrap();
+        }
+        let eyes = [0, 1].map(|_| {
+            committed(
+                device,
+                D3D12_HEAP_TYPE_DEFAULT,
+                &tex_desc(w, h, EYE, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+                D3D12_RESOURCE_STATE_RENDER_TARGET,
+            )
+        });
+        r.set_eye_targets([&[eyes[0].as_raw()], &[eyes[1].as_raw()]], EYE, w, h)
+            .unwrap();
+        Bench {
+            r,
+            eyes,
+            fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap(),
+            n: 0,
+        }
+    }
+
+    unsafe fn give(&mut self, frame: &Frame, how: &Stereo) {
+        self.n += 1;
+        self.r
+            .draw_stereo([0, 0], frame, None, how, None, &self.fence, self.n)
+            .unwrap();
+    }
+
+    /// Before the eyes and the eyes (ms): the middle of `times`, one at a time.
+    unsafe fn time(&mut self, frame: &Frame, how: &Stereo, times: usize) -> [f64; 2] {
+        let mut all = Vec::new();
+        for _ in 0..times {
+            assert!(self.r.ready());
+            self.give(frame, how);
+            assert!(self.r.wait_idle(20_000));
+            all.extend(self.r.last_time());
+        }
+        [0, 1].map(|k| {
+            let mut v: Vec<f64> = all.iter().map(|t| t[k]).collect();
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        })
+    }
+
+    unsafe fn pictures(
+        &mut self,
+        device: &ID3D12Device,
+        frame: &Frame,
+        how: &Stereo,
+    ) -> [Vec<u8>; 2] {
+        assert!(self.r.ready());
+        self.give(frame, how);
+        assert!(self.r.wait_idle(20_000));
+        [0, 1].map(|i| {
+            let state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            download(device, self.r.queue(), &self.eyes[i], state)
+        })
+    }
+}
+
+/// How two pictures differ: the largest and the mean difference (of 255), how many pixels do at
+/// all, by more than 2 and by more than 8, and where the most is.
+fn compare(a: &[u8], b: &[u8], w: usize) -> (u8, f64, [usize; 3], (usize, usize)) {
+    let (mut most, mut sum, mut n, mut at) = (0u8, 0u64, [0usize; 3], (0, 0));
+    for (i, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+        let d = [0, 1, 2].map(|k| p[k].abs_diff(q[k]));
+        let m = d[0].max(d[1]).max(d[2]);
+        sum += d.iter().map(|x| u64::from(*x)).sum::<u64>();
+        for (n, over) in n.iter_mut().zip([0, 2, 8]) {
+            *n += usize::from(m > over);
+        }
+        if m > most {
+            (most, at) = (m, (i % w, i / w));
+        }
+    }
+    (most, sum as f64 / (a.len() / 4 * 3) as f64, n, at)
+}
+
+/// `side` x `side` pixels of a picture around `at`, each four times as large.
+fn crop(p: &[u8], w: usize, h: usize, at: (usize, usize), side: usize) -> Vec<u8> {
+    let from = |c: usize, most: usize| c.saturating_sub(side / 2).min(most - side);
+    let (x0, y0) = (from(at.0, w), from(at.1, h));
+    (0..side * 4)
+        .flat_map(|y| (0..side * 4).map(move |x| ((y0 + y / 4) * w + x0 + x / 4) * 4))
+        .flat_map(|i| [p[i], p[i + 1], p[i + 2], 255])
+        .collect()
+}
+
+#[test]
+#[ignore]
+fn eyes_cost() {
+    let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+    let dumps = std::env::var("VR_DUMPS").unwrap();
+    let out = std::env::var("VR_OUT").ok().map(PathBuf::from);
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        LoadLibraryW(w!("d3d12.dll")).unwrap();
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+        let device = device.unwrap();
+        for dir in dumps.split(';').map(PathBuf::from) {
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            let first = Renderer::new(&device).unwrap();
+            let frame = load(&device, first.queue(), &dir);
+            let (w, h) = (frame.width, frame.height);
+            let used = frame.depth.as_ref().unwrap().used.0;
+            let old = play(frame.aspect, w, h, used);
+            let new = Stereo { quick: true, ..old };
+            let mut b = Bench::new(&device, w, h, None);
+            b.time(&frame, &old, 40);
+            let (told, tnew) = (b.time(&frame, &old, 60), b.time(&frame, &new, 60));
+            println!(
+                "{name} {w}x{h} steps {}: before {:.3} + {:.3} ms, quick {:.3} + {:.3} ms (before the eyes + the eyes)",
+                old.steps, told[0], told[1], tnew[0], tnew[1]
+            );
+            let (pa, pb) = (
+                b.pictures(&device, &frame, &old),
+                b.pictures(&device, &frame, &new),
+            );
+            for (eye, (a, q)) in pa.iter().zip(&pb).enumerate() {
+                let (most, mean, n, at) = compare(a, q, w as usize);
+                println!("  eye {eye}: largest difference {most}, mean {mean:.6}, pixels over 0/2/8: {n:?} of {}, most at {at:?}", w * h);
+                if let Some(out) = &out {
+                    std::fs::create_dir_all(out).unwrap();
+                    for (what, p) in [("before", a), ("quick", q)] {
+                        let c = crop(p, w as usize, h as usize, at, 96);
+                        write_bmp(&out.join(format!("{name}_{eye}_{what}.bmp")), 384, 384, &c);
+                    }
+                }
+            }
+            if on("VR_PARTS") {
+                let d = crate::config::Config::DEFAULT;
+                let all = Some(d);
+                let shaders = [
+                    ("all", all),
+                    (
+                        "no sharpening",
+                        Some(crate::config::Config { sharpen: 0.0, ..d }),
+                    ),
+                    (
+                        "bilinear, no sharpening",
+                        Some(crate::config::Config {
+                            sharpen: 0.0,
+                            fine_filter: false,
+                            ..d
+                        }),
+                    ),
+                ];
+                for (what, cfg) in shaders {
+                    let mut b = Bench::new(&device, w, h, cfg);
+                    b.time(&frame, &old, 10);
+                    println!(
+                        "  {what}: {:.3?} quick {:.3?}",
+                        b.time(&frame, &old, 30),
+                        b.time(&frame, &new, 30)
+                    );
+                }
+                let hows = [
+                    (
+                        "no stretched fill",
+                        Stereo {
+                            fill_wide: 0.0,
+                            ..old
+                        },
+                    ),
+                    ("no knee", Stereo { knee: 0.0, ..old }),
+                    ("no thin", Stereo { thin: 0, ..old }),
+                    ("48 steps", Stereo { steps: 48, ..old }),
+                    ("8 steps", Stereo { steps: 8, ..old }),
+                ];
+                for (what, how) in hows {
+                    let q = Stereo { quick: true, ..how };
+                    println!(
+                        "  {what}: {:.3?} quick {:.3?}",
+                        b.time(&frame, &how, 30),
+                        b.time(&frame, &q, 30)
+                    );
+                }
+            }
+            if on("VR_PARTS") {
+                println!(
+                    "  the interface (3840x2560 to a panel of 1920x1280): {:.3} ms",
+                    panel(&device, &frame, &new)
+                );
+            }
+            if on("VR_BUSY") {
+                busy(&device, &frame, &old, &new);
+            }
+        }
+    }
+}
+
+/// The interface's part of a picture (ms): the least of 30.
+unsafe fn panel(device: &ID3D12Device, frame: &Frame, how: &Stereo) -> f64 {
+    let (render, read) = (
+        D3D12_RESOURCE_STATE_RENDER_TARGET,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+    );
+    let make = |w, h, format, flags, state| {
+        let desc = tex_desc(w, h, format, flags);
+        committed(device, D3D12_HEAP_TYPE_DEFAULT, &desc, state)
+    };
+    let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+    let as_target = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    let mut b = Bench::new(device, frame.width, frame.height, None);
+    let to = make(1920, 1280, EYE, as_target, render);
+    b.r.set_ui_targets(&[to.as_raw()], EYE, 1920, 1280, 0)
+        .unwrap();
+    let with = Frame {
+        tex: frame.tex.clone(),
+        depth: frame.depth.clone(),
+        ui: Some(crate::capture::Ui {
+            tex: make(3840, 2560, rgba, D3D12_RESOURCE_FLAG_NONE, read),
+            width: 3840,
+            height: 2560,
+            format: rgba,
+            shape: crate::math::UI_SHAPE,
+        }),
+        ..*frame
+    };
+    let look = UiLook {
+        alpha: 0,
+        brightness: 1.0,
+        hide_center: 0.0,
+        no_bars: false,
+        markers: false,
+        view: None,
+    };
+    let mut least = f64::MAX;
+    for _ in 0..30 {
+        assert!(b.r.ready());
+        b.n += 1;
+        let ui = Some((0, look));
+        b.r.draw_stereo([0, 0], &with, None, how, ui, &b.fence, b.n)
+            .unwrap();
+        assert!(b.r.wait_idle(20_000));
+        least = least.min(b.r.last_time().map_or(f64::MAX, |t| t[2]));
+    }
+    least
+}
+
+/// The card kept busy by another queue of the normal priority, and what of that work is lost for
+/// each of our pictures: the true price of one, whatever the clock says between its two readings.
+unsafe fn busy(device: &ID3D12Device, frame: &Frame, old: &Stereo, new: &Stereo) {
+    let heavy = Stereo { steps: 160, ..*old };
+    let mut load = Bench::new(device, frame.width, frame.height, None);
+    load.r.queue = device
+        .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+        .unwrap();
+    let load_frame = Frame {
+        tex: frame.tex.clone(),
+        depth: frame.depth.clone(),
+        ui: None,
+        ..*frame
+    };
+    let mut ours = Bench::new(device, frame.width, frame.height, None);
+    // VR_NORMAL=1: our queue at the normal priority too (`queue_high` off).
+    if std::env::var("VR_NORMAL").is_ok_and(|v| v == "1") {
+        ours.r.queue = device
+            .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+            .unwrap();
+    }
+    let (stop, done) = (AtomicBool::new(false), AtomicU64::new(0));
+    struct Given(Frame);
+    // SAFETY: as `Bench`.
+    unsafe impl Send for Given {}
+    let given = Given(load_frame);
+    std::thread::scope(|s| {
+        let (stop, done) = (&stop, &done);
+        s.spawn(move || {
+            let given = given;
+            let mut load = load;
+            while !stop.load(Ordering::Relaxed) {
+                if load.r.ready() {
+                    // SAFETY: Direct3D 12 calls on objects only this thread uses.
+                    unsafe { load.give(&given.0, &heavy) };
+                    done.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    std::thread::yield_now();
+                }
+            }
+            load.r.wait_idle(20_000);
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        for turn in 0..2 {
+            let mut alone = 0.0;
+            for (what, how) in [
+                ("nothing", None),
+                ("before", Some(old)),
+                ("quick", Some(new)),
+            ] {
+                let (mut clock, mut read) = (0.0, 0u32);
+                let (from, at, mut n) = (done.load(Ordering::Relaxed), Instant::now(), 0u32);
+                while at.elapsed() < Duration::from_millis(2500) {
+                    // 90 a second.
+                    if at.elapsed() >= Duration::from_micros(11_111) * n && ours.r.ready() {
+                        if let Some(how) = how {
+                            // The one before, once the card is done with it.
+                            if n > 0 && ours.r.completed() >= ours.n {
+                                if let Some(t) = ours.r.last_time() {
+                                    clock += t.iter().sum::<f64>();
+                                    read += 1;
+                                }
+                            }
+                            ours.give(frame, how);
+                        }
+                        n += 1;
+                    }
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+                let secs = at.elapsed().as_secs_f64();
+                let rate = (done.load(Ordering::Relaxed) - from) as f64 / secs;
+                if how.is_none() {
+                    alone = rate;
+                }
+                let took = (1.0 - rate / alone) * secs * 1000.0 / f64::from(n);
+                println!("  busy card, turn {turn}, {what}: {rate:.1} pieces of the load a second; the load lost {took:.3} ms for each of our {n} pictures; by the clock {:.3} ms each", clock / f64::from(read.max(1)));
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert!(ours.r.wait_idle(20_000));
+}

@@ -2167,6 +2167,7 @@ impl<'a> Session<'a> {
                 },
             ),
             thin: cfg.stereo_thin,
+            quick: cfg.stereo_quick,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
                 && cfg.stereo_alternate
