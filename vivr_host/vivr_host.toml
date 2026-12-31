@@ -27,8 +27,9 @@ fov_margin = 1.00
 # picture). It needs vivr 0.9.190 or later and the interface on its panel (ui_panel = true).
 square_view = true
 
-# How much wider than what the eyes see (1.0 to 1.5). More = no black at the sides when you turn
-# your head fast; less = sharper.
+# How much wider than what the eyes see (0.7 to 1.5). More = no black at the sides when you turn
+# your head fast; less = sharper. Under 1.0 the picture ends before your eyes do: black at the far
+# sides always, as in a diving mask, and every pixel on the middle (edge_fade softens that edge).
 square_margin = 1.2
 
 # While you turn your head to a side the game draws wider still, so that no black shows at the edge:
@@ -143,8 +144,15 @@ puredark_fast_hand = true
 # With puredark: what the add-on tears of a near hand or gun is put back from the game's picture.
 puredark_near_fix = true
 
-# Hold the game to a whole part of the headset's refresh: "half" (45 of 90 Hz) or "off".
+# Hold the game to a whole part of the headset's refresh: "half" (45 of 90 Hz), "third" (30 of
+# 90 Hz) or "off". Only worth it when the game by itself runs a little faster than that part.
 fps_lock = "off"
+
+# (Test) The headset's pictures go to the card ahead of the game's own work. With the card full of
+# the game, the headset loop otherwise misses frames (vivr_host.log: "stats: headset N frames/s"
+# under the headset's refresh). Builds only so far: not confirmed on a headset. Read when the game
+# starts.
+queue_high = false
 
 # Only to force an OpenXR runtime other than the one active in Windows:
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"

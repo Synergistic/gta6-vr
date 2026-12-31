@@ -1361,10 +1361,13 @@ impl<'a> Session<'a> {
                 _ if lens.is_some() => 16.0 / 9.0,
                 (Some(usual), Some(Eyes { side, .. })) => {
                     let tv = half_v.tan();
+                    // (0.5.116) With a view narrower than the eyes' (`square_margin` under 1) a
+                    // turn widens it by the turn alone, not out to all the eyes see: the edge of
+                    // the picture stays where the player put it.
                     let shape = self.turn_wide.step(
                         head,
                         at.as_nanos(),
-                        side,
+                        side.min(usual * tv),
                         usual * tv,
                         cfg.square_turn_ms,
                     ) / tv;

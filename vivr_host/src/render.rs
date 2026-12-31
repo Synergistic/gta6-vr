@@ -933,14 +933,31 @@ impl Renderer {
     /// headset's swapchain.
     pub(crate) unsafe fn new(device: &ID3D12Device) -> Result<Renderer, String> {
         let e = |what: &'static str| move |e: windows::core::Error| format!("{what}: {e}");
-        let queue: ID3D12CommandQueue = device
-            .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+        let make = |priority: D3D12_COMMAND_QUEUE_PRIORITY| {
+            device.CreateCommandQueue::<ID3D12CommandQueue>(&D3D12_COMMAND_QUEUE_DESC {
                 Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-                Priority: D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0,
+                Priority: priority.0,
                 Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
                 NodeMask: 0,
             })
-            .map_err(e("CreateCommandQueue"))?;
+        };
+        // (0.5.116) `queue_high`: the game fills the card, and the headset's few draws (one for
+        // each new picture) wait behind the game's; the headset loop then misses its frames. With
+        // the high priority the card takes them first. If the device refuses it, as before.
+        let queue = if crate::config::get().queue_high {
+            match make(D3D12_COMMAND_QUEUE_PRIORITY_HIGH) {
+                Ok(queue) => {
+                    log!("headset: its queue has the card's high priority (queue_high)");
+                    queue
+                }
+                Err(err) => {
+                    log!("headset: queue_high: the device gave no high priority queue ({err}); the normal one is used");
+                    make(D3D12_COMMAND_QUEUE_PRIORITY_NORMAL).map_err(e("CreateCommandQueue"))?
+                }
+            }
+        } else {
+            make(D3D12_COMMAND_QUEUE_PRIORITY_NORMAL).map_err(e("CreateCommandQueue"))?
+        };
         if let Some(kind) = crate::config::get().reflex_queue {
             crate::oob::notify(&queue, kind);
         }

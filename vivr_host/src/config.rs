@@ -94,6 +94,9 @@ pub(crate) struct Config {
     pub vibration_limit: bool,
     /// (0.5.38) What the driver is told of the headset's queue (oob.rs): 0 or 2, or nothing.
     pub reflex_queue: Option<u32>,
+    /// (0.5.116) The headset's queue is made with D3D12's high priority, so that the card takes
+    /// its few draws before the game's many (render.rs). Read when the game starts.
+    pub queue_high: bool,
     /// (0.5.18) Depth stereo: the nearest depth of the 2 x 2 around each point (steadier edges
     /// with the game's jittered depth). render.rs.
     pub stereo_depth_nearest: bool,
@@ -278,6 +281,7 @@ impl Config {
         vibration_mix: 0.65,
         vibration_limit: true,
         reflex_queue: Some(2),
+        queue_high: false,
         stereo_depth_nearest: true,
         fine_filter: true,
         sharpen: 0.3,
@@ -449,7 +453,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .is_some(),
             "fov_v_deg" => parse_f32(v, 0.0, 120.0).map(|x| c.fov_v_deg = x).is_some(),
             "square_view" | "vista_cuadrada" => parse_bool(v).map(|x| c.square_view = x).is_some(),
-            "square_margin" => parse_f32(v, 1.0, 1.5)
+            "square_margin" => parse_f32(v, 0.7, 1.5)
                 .map(|x| c.square_margin = x)
                 .is_some(),
             "square_turn_ms" => parse_f32(v, 0.0, 200.0)
@@ -492,6 +496,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 };
                 v.map(|x| c.reflex_queue = x).is_some()
             }
+            "queue_high" | "cola_alta" => parse_bool(v).map(|x| c.queue_high = x).is_some(),
             "vibration_limit" | "limite_vibracion" => {
                 parse_bool(v).map(|x| c.vibration_limit = x).is_some()
             }
@@ -794,6 +799,7 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
     crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
     crate::log!("settings (0.5.113): hdr_off={}", c.hdr_off);
+    crate::log!("settings (0.5.116): queue_high={}", c.queue_high);
     crate::log!("settings: frame_controller={}", c.frame_controller);
     crate::log!(
         "settings: ui_dash={} ui_dash_right={} ui_dash_up={} ui_dash_ahead={} ui_dash_width={}",

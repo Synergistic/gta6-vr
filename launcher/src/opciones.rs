@@ -131,7 +131,7 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["square_view", "vista_cuadrada"], G, SI, ON,
                     ("Dibujar solo lo que ves", "Draw only what you see"),
                     ("Usa todos los píxeles en lo que ven tus ojos: imagen más nítida.", "All the pixels go to what your eyes see: a sharper picture.")),
-                op(&["square_margin"], G, Tipo::Numero(1.0, 1.5, 0.05, 0, "%"), 1.2,
+                op(&["square_margin"], G, Tipo::Numero(0.7, 1.5, 0.05, 0, "%"), 1.2,
                     ("Margen a los lados", "Room at the sides"),
                     ("Más alto quita el negro al girar rápido la cabeza; más bajo es más nítido.", "Higher keeps black out of fast head turns; lower is sharper.")),
                 op(&["edge_fade", "borde_suave"], G, Tipo::Numero(0.0, 0.1, 0.01, 0, "%"), 0.0,
