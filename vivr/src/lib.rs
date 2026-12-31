@@ -878,9 +878,9 @@ const GAME_GESTURES: u32 =
     holster::GAME_HOLSTER_L | holster::GAME_HOLSTER_R | GAME_FISTS | action::GAME_NO_FIRE;
 const GAME_SEAT_TOLD: u32 = 1 << 25;
 /// (padwalk.rs; a host that writes version 2 in VRG1) On foot, the left stick the game sees is to
-/// be turned by the angle at [`GAME_WALK_TURN_AT`] (f32, radians, to the left positive): any pad's.
-const GAME_WALK_TURN: u32 = 1 << 16;
-const GAME_WALK_TURN_AT: usize = 52;
+/// be turned, any pad's: with this at offset 48 and `GAME_ROOM_STEP` clear, offset 44 is the angle
+/// (f32, radians, to the left positive). Every flag bit and every other offset has an owner.
+const WALK_TAG: u32 = 0x4B4C_4157; // "WALK"
 /// 0.9.164 (host 0.5.32): the player has the phone out (phone.rs): the host makes the controllers'
 /// right stick the direction pad and leaves B as it is.
 const GAME_PHONE: u32 = 1 << 10;
@@ -924,7 +924,7 @@ impl GameLink {
         }
     }
 
-    /// The host turns the left stick by [`GAME_WALK_TURN`]'s angle: it says so with the block's
+    /// The host turns the left stick by the angle under [`WALK_TAG`]: it says so with the block's
     /// version, 2 or later (it writes magic and version when it makes the block).
     fn turns_stick(&self) -> bool {
         self.base != 0 && self.rd32(0) == GAME_MAGIC && self.rd32(4) >= 2
@@ -1018,17 +1018,18 @@ impl GameLink {
         self.wr32(28, i32::from(turn_rx) as u32);
         let step = self.step.filter(|_| flags != 0);
         let [sx, sy] = step.unwrap_or([0, 0]);
-        self.wr32(44, i32::from(sx) as u32);
-        self.wr32(48, i32::from(sy) as u32);
-        let walk = self.walk_turn.filter(|d| flags != 0 && d.is_finite());
-        self.wr32(GAME_WALK_TURN_AT, walk.unwrap_or(0.0).to_bits());
-        if step.is_some() || walk.is_some() {
-            self.wr32(
-                12,
-                flags
-                    | if step.is_some() { GAME_ROOM_STEP } else { 0 }
-                    | if walk.is_some() { GAME_WALK_TURN } else { 0 },
-            );
+        let walk = self
+            .walk_turn
+            .filter(|d| flags != 0 && step.is_none() && d.is_finite());
+        if let Some(d) = walk {
+            self.wr32(44, d.to_bits());
+            self.wr32(48, WALK_TAG);
+        } else {
+            self.wr32(44, i32::from(sx) as u32);
+            self.wr32(48, i32::from(sy) as u32);
+        }
+        if step.is_some() {
+            self.wr32(12, flags | GAME_ROOM_STEP);
         }
         core::sync::atomic::fence(Ordering::SeqCst);
         self.wr32(8, s.wrapping_add(1));

@@ -81,6 +81,11 @@ pub(crate) const GAME_ON_FOOT: u32 = 1 << 5;
 /// to be the push at offsets 44 (x, right) and 48 (y, ahead), i32, while the controllers' own
 /// left stick is at rest.
 pub(crate) const GAME_ROOM_STEP: u32 = 1 << 7;
+/// VRG1 version 2 (vivr's padwalk.rs, Gamepad mode): with this at offset 48 and `GAME_ROOM_STEP`
+/// clear, offset 44 is an angle (f32, radians, to the left positive) by which the left stick the
+/// game sees is turned. (Every flag bit and every other offset has an owner; the mod never asks
+/// for a room step and a turn at once.)
+pub(crate) const WALK_TAG: u32 = 0x4B4C_4157; // "WALK"
 /// VRG1 flag (mod 0.9.127, car.rs): VR is on, the player sits in a vehicle and the mod's menu is
 /// closed: the controllers drive with the left stick, the right hand aims and shoots (pad.rs).
 pub(crate) const GAME_IN_VEHICLE: u32 = 1 << 8;
@@ -181,7 +186,7 @@ pub(crate) fn create() -> bool {
         if GAME.load(Ordering::Acquire) == 0 {
             let g = map(w!("Local\\ViperVrGame"), GAME_SIZE);
             if g != 0 {
-                wr32(g, 4, 1);
+                wr32(g, 4, 2); // 2: the left stick is turned for the mod (`WALK_TAG`)
                 wr32(g, 0, GAME_MAGIC);
                 GAME.store(g, Ordering::Release);
             }
@@ -219,6 +224,23 @@ pub(crate) fn create() -> bool {
 
 unsafe fn wr32(base: usize, off: usize, v: u32) {
     std::ptr::write_volatile((base + off) as *mut u32, v);
+}
+
+/// A VRG1 block of the test's own in place of the shared one (which a running game would see).
+#[cfg(test)]
+pub(crate) fn game_block_for_test(on: bool) {
+    static BLOCK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let b = *BLOCK.get_or_init(|| Box::leak(Box::new([0u64; GAME_SIZE / 8])).as_ptr() as usize);
+    GAME.store(if on { b } else { 0 }, Ordering::Release);
+}
+
+/// Writes one field of that block.
+#[cfg(test)]
+pub(crate) fn put_game_for_test(off: usize, v: u32) {
+    let g = GAME.load(Ordering::Acquire);
+    assert!(g != 0 && off + 4 <= GAME_SIZE);
+    // SAFETY: the block of `game_block_for_test`.
+    unsafe { wr32(g, off, v) };
 }
 
 unsafe fn rd32(base: usize, off: usize) -> u32 {
@@ -473,6 +495,15 @@ pub(crate) struct GameState {
     pub turn_rx: i16,
     /// With `GAME_ROOM_STEP`: the left stick the game is to see (x right, y ahead).
     pub step: [i16; 2],
+    /// With `WALK_TAG`: the angle to turn the left stick by (radians, to the left positive).
+    pub walk_turn: Option<f32>,
+}
+
+/// The angle for the left stick in offsets 44 and 48, if that is what they hold.
+fn walk_turn(flags: u32, at44: u32, at48: u32) -> Option<f32> {
+    (flags & GAME_ROOM_STEP == 0 && at48 == WALK_TAG)
+        .then(|| f32::from_bits(at44))
+        .filter(|d| d.is_finite())
 }
 
 /// What the mod's viewport hook says about the newest frame the game built its camera for
@@ -540,16 +571,18 @@ pub(crate) fn game_state() -> Option<GameState> {
                 continue;
             }
             fence(Ordering::SeqCst);
+            let (flags, at44, at48) = (rd32(g, 12), rd32(g, 44), rd32(g, 48));
             let st = GameState {
-                flags: rd32(g, 12),
+                flags,
                 applied_seq: rd32(g, 16),
                 calls: rd32(g, 20),
                 fov_deg: f32::from_bits(rd32(g, 24)),
                 turn_rx: (rd32(g, 28) as i32).clamp(-32767, 32767) as i16,
                 step: [
-                    (rd32(g, 44) as i32).clamp(-32767, 32767) as i16,
-                    (rd32(g, 48) as i32).clamp(-32767, 32767) as i16,
+                    (at44 as i32).clamp(-32767, 32767) as i16,
+                    (at48 as i32).clamp(-32767, 32767) as i16,
                 ],
+                walk_turn: walk_turn(flags, at44, at48),
             };
             fence(Ordering::SeqCst);
             if rd32(g, 8) == s1 {

@@ -1151,14 +1151,16 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     [branch] if (seen && !deeper) {
         float2 unit = float2(size) / float2(active);
         static const int SIDE[4] = {3, 5, 9, 15};
-        [loop] for (int b = 0; b < 16; b++) {
+        float2 beside = -1;
+        [loop] for (int b = 0; b < 16 && beside.x < 0; b++) {
             float2 by = float2(b & 2 ? 0 : (b & 1 ? -1 : 1), b & 2 ? (b & 1 ? -1 : 1) : 0) * unit * SIDE[b >> 2];
             if (!in_old(q + by)) continue;
             float2 r = old_wide(q + by);
-            if (r.y <= far_z * 1.06 + 1e-5 && r.x >= far_z * 0.8) {
-                result[p] = show(old_at(q + by), float3(0.5, 1, 0.5));
-                return;
-            }
+            if (r.y <= far_z * 1.06 + 1e-5 && r.x >= far_z * 0.8) beside = q + by;
+        }
+        if (beside.x >= 0) {
+            result[p] = show(old_at(beside), float3(0.5, 1, 0.5));
+            return;
         }
     }
     if (alike.x >= 0) {
@@ -1188,13 +1190,15 @@ void fill_cs(uint3 id : SV_DispatchThreadID) {
     // From beside it, away from the near thing: what this eye saw there was that thing.
     [branch] if (seen && other_x >= 0) {
         static const int ASIDE[10] = {4, 8, 12, 18, 26, 38, 56, 80, 112, 160};
-        [loop] for (int k = 0; k < 10; k++) {
+        float2 beside = -1;
+        [loop] for (int k = 0; k < 10 && beside.x < 0; k++) {
             float2 o = q + float2(far_x > p.x ? ASIDE[k] : -ASIDE[k], 0);
             if (!in_old(o)) break;
-            if (old_range(o).y < thing && could_be(p, old_range(o).y)) {
-                result[p] = show(old_at(o), float3(0.6, 0.3, 1));
-                return;
-            }
+            if (old_range(o).y < thing && could_be(p, old_range(o).y)) beside = o;
+        }
+        if (beside.x >= 0) {
+            result[p] = show(old_at(beside), float3(0.6, 0.3, 1));
+            return;
         }
     }
     // Never seen by this eye: what is next to the hole on the far side, mirrored.

@@ -21,6 +21,9 @@
 //! On foot (`GAME_ON_FOOT`, mod 0.9.87) with `move_dir = hand`, the controllers' left stick is
 //! turned by the left hand's heading from the head's: the game takes the stick from the camera,
 //! which the head turns, so pushing ahead walks where the left hand points.
+//!
+//! In Gamepad mode the mod gives an angle itself (`shm::WALK_TAG`), and the left stick of any pad is
+//! turned by it: a run keeps its path while the head looks around.
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -139,6 +142,8 @@ struct Shared {
     left_steers: bool,
     /// For the log: the room step's push was given (mod 0.9.107).
     stepped: bool,
+    /// For the log: the left stick was turned for the mod.
+    walk_turned: bool,
     /// For the log: the stick walks where the left hand points, and when that was last logged.
     hand_walk: bool,
     hand_walk_logged: Option<Instant>,
@@ -175,10 +180,12 @@ impl Shared {
         self.mod_now_step().0
     }
 
-    /// [`Shared::mod_now`] and (mod 0.9.107) the room step's push for the left stick.
-    fn mod_now_step(&mut self) -> ((bool, Option<i16>, bool), Option<[i16; 2]>) {
+    /// [`Shared::mod_now`], (mod 0.9.107) the room step's push for the left stick, and the angle the
+    /// mod wants that stick turned by (on foot).
+    #[allow(clippy::type_complexity)]
+    fn mod_now_step(&mut self) -> ((bool, Option<i16>, bool), Option<[i16; 2]>, Option<f32>) {
         let Some(g) = crate::shm::game_state() else {
-            return ((false, None, false), None);
+            return ((false, None, false), None, None);
         };
         let now = Instant::now();
         if g.calls != self.game_calls {
@@ -189,7 +196,7 @@ impl Shared {
             .game_at
             .is_some_and(|t| now.duration_since(t) < STRAFE_STALE)
         {
-            return ((false, None, false), None);
+            return ((false, None, false), None, None);
         }
         (
             (
@@ -198,6 +205,8 @@ impl Shared {
                 g.flags & crate::shm::GAME_ON_FOOT != 0,
             ),
             (g.flags & crate::shm::GAME_ROOM_STEP != 0).then_some(g.step),
+            g.walk_turn
+                .filter(|_| g.flags & crate::shm::GAME_ON_FOOT != 0),
         )
     }
 
@@ -350,6 +359,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     wheel: None,
     left_steers: false,
     stepped: false,
+    walk_turned: false,
     hand_walk: false,
     hand_walk_logged: None,
     real_stick: None,
@@ -474,14 +484,14 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
     let mut out = r;
     guarded("the pad hook", || {
         let mut s = shared();
-        let ((strafe, turn_rx, on_foot), step) = s.mod_now_step();
+        let ((strafe, turn_rx, on_foot), step, walk) = s.mod_now_step();
         // (0.5.42) In the game's menu the sticks and the triggers are the menu's: nothing the mod
         // asks for, no turn to the hand, no phone.
         let paused = crate::shm::game_paused();
-        let (strafe, turn_rx, step) = if paused {
-            (false, None, None)
+        let (strafe, turn_rx, step, walk) = if paused {
+            (false, None, None, None)
         } else {
-            (strafe, turn_rx, step)
+            (strafe, turn_rx, step, walk)
         };
         // The real pad: XInput's, the one the headset sends over the network, or both together.
         let net = crate::netpad::latest();
@@ -538,7 +548,8 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             );
         }
         if !s.active {
-            // No controllers: a real pad stays as it is, but for the aim the mod asks for. The
+            // No controllers: a real pad stays as it is, but for the aim the mod asks for and the
+            // turn of its left stick (Gamepad mode). The
             // room step's push (a test with the simulated head and no pad) is given as a pad.
             // (Nor while the mod's menu is open, when the game gets the pad at rest, or both
             // sticks pressed are kept from the game.)
@@ -546,6 +557,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 || strafe
                 || s.own_packets
                 || step.is_some()
+                || walk.is_some()
                 || menu_early
                 || seen_buttons != real_buttons;
             if !((real_pad || step.is_some()) && ours) {
@@ -861,6 +873,16 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         if menu {
             merged = Pad::default();
         }
+        // Gamepad mode: the run's own heading (the mod's padwalk.rs), for any pad's left stick. (On
+        // foot, fresh and not paused already: `mod_now_step`, above. `s.driving` is not asked: it is
+        // only kept up to date with the controllers in use.)
+        if let Some(d) = walk.filter(|_| !menu) {
+            if !s.walk_turned {
+                s.walk_turned = true;
+                log!("pad: the left stick is turned for the mod (Gamepad mode: a run keeps its path while the head looks around)");
+            }
+            (merged.lx, merged.ly) = crate::padmap::turn_stick(merged.lx, merged.ly, d);
+        }
         // Real steps in the room (mod 0.9.107): the mod's push on the left stick while the
         // player's own left stick (controllers' and a real pad's) is at rest.
         const REST: i32 = 32767 * 15 / 100;
@@ -929,6 +951,8 @@ mod tests {
     use crate::netpad::put_for_test;
     use crate::padmap::{A, B, LEFT_THUMB, NAV_BOTH, NAV_SELECT, NAV_UP, RIGHT_THUMB, X};
 
+    /// The hook's state is the whole program's: one test at a time.
+    static ONE: Mutex<()> = Mutex::new(());
     const NONE: u32 = 1167;
     static XINPUT: Mutex<Option<Gamepad>> = Mutex::new(None);
 
@@ -949,9 +973,97 @@ mod tests {
         (r, to_pad(&s.pad))
     }
 
-    /// One test: the hook's state is the whole program's.
+    #[test]
+    fn the_mod_turns_the_left_stick_of_any_pad() {
+        use crate::shm::{
+            put_game_for_test as put, GAME_IN_VEHICLE, GAME_ON_FOOT, GAME_ROOM_STEP, WALK_TAG,
+        };
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        ORIG_GET.store(fake_get as *const () as usize, Ordering::SeqCst);
+        crate::shm::game_block_for_test(true);
+        let mut calls = 1000;
+        // One call of the mod (the count moves), then what the game reads.
+        let mut mod_says = |flags: u32, turn: f32, tag: u32| {
+            calls += 1;
+            put(12, flags);
+            put(44, turn.to_bits());
+            put(48, tag);
+            put(20, calls);
+        };
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let ahead = Pad {
+            ly: 20000,
+            ..Pad::default()
+        };
+        let left = (-20000, 0);
+        let stick = || {
+            let (r, p) = read();
+            assert_eq!(r, ERROR_SUCCESS);
+            (p.lx, p.ly)
+        };
+
+        // The network's pad, an XInput pad alone, and the controllers: a quarter turn to the left.
+        put_for_test(Some(ahead), 0);
+        mod_says(GAME_ON_FOOT, quarter, WALK_TAG);
+        assert_eq!(stick(), left);
+        put_for_test(None, 0);
+        *XINPUT.lock().unwrap() = Some(to_gamepad(&ahead));
+        assert_eq!(stick(), left);
+        *XINPUT.lock().unwrap() = None;
+        set(Some(ahead), true);
+        assert_eq!(stick(), left);
+        set(None, false);
+        put_for_test(Some(ahead), 0);
+        assert_eq!(stick(), left);
+
+        let same = (ahead.lx, ahead.ly);
+        // Not a number, no tag (a mod before this), in a vehicle, not on foot.
+        for (flags, turn, tag) in [
+            (GAME_ON_FOOT, f32::NAN, WALK_TAG),
+            (GAME_ON_FOOT, f32::INFINITY, WALK_TAG),
+            (GAME_ON_FOOT, quarter, 0),
+            (GAME_IN_VEHICLE, quarter, WALK_TAG),
+            (0, quarter, WALK_TAG),
+        ] {
+            mod_says(flags, turn, tag);
+            assert_eq!(stick(), same, "{flags} {turn} {tag}");
+        }
+        // The two fields as a room step's push (the player's stick is not at rest).
+        mod_says(GAME_ON_FOOT | GAME_ROOM_STEP, quarter, WALK_TAG);
+        assert_eq!(stick(), same);
+        // The last shot's count and the eye's stamp are not this.
+        mod_says(GAME_ON_FOOT | 1 << 16 | 3 << 19, 0.0, 0);
+        put(52, quarter.to_bits());
+        assert_eq!(stick(), same);
+        put(52, 0);
+
+        // The game's own menu or map.
+        put(56, 1);
+        mod_says(GAME_ON_FOOT, quarter, WALK_TAG);
+        assert_eq!(stick(), same);
+        put(56, 0);
+        assert_eq!(stick(), left);
+        // The mod's menu: at rest.
+        put(60, 7);
+        assert_eq!(stick(), (0, 0));
+        shared().menu_at = None;
+        assert_eq!(stick(), left);
+        // The mod has gone quiet: as the player holds it.
+        shared().game_at = Instant::now().checked_sub(STRAFE_STALE * 2);
+        put_for_test(Some(ahead), 0);
+        assert_eq!(stick(), same);
+
+        put_for_test(None, 0);
+        put(60, 0);
+        read();
+        (shared().menu_at, shared().own_packets) = (None, false);
+        crate::shm::game_block_for_test(false);
+        ORIG_GET.store(0, Ordering::SeqCst);
+    }
+
     #[test]
     fn the_networks_pad_is_a_real_pad() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         ORIG_GET.store(fake_get as *const () as usize, Ordering::SeqCst);
         assert_eq!(read().0, NONE);
         assert!(real_right_stick().is_none() && menu_nav() == 0);

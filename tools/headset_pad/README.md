@@ -7,7 +7,8 @@ Xbox pad, so it plays, and moves the VR menu (both sticks pressed for half a sec
 plugged into the PC. The game's rumble comes back to it.
 
 **Tried** on a Steam Frame with an 8BitDo SN30 Pro+ (X-input mode, Bluetooth), started over SSH: every
-button, stick and trigger works. **The rumble is new and has not been tried on a real pad yet.**
+button, stick and trigger works. The rumble works on the real pad with
+`--rumble-test`; **the game's own rumble is still to be confirmed.**
 
 It needs no root, installs nothing and changes nothing of the system. If you can pair the gamepad
 to the PC instead, do that: it is simpler.
