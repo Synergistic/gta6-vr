@@ -173,7 +173,8 @@ Menu > Controllers > "Controls" chooses how you play:
   the game aims with the right stick; a dot shows where. The view still follows your head. Your
   gesture settings are kept for when you go back to Motion.
 
-In Gamepad mode, on foot (menu > Controllers > "Look while running", on as it comes):
+On foot, Gamepad mode walks, runs and turns just as Motion mode does: the stick goes where you
+look. An option changes that (menu > Controllers > "Look while running", off as it comes):
 
 - **Running:** while you hold the left stick you can look around and keep running the same way. The
   right stick bends the path.

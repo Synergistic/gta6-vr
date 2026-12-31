@@ -245,9 +245,9 @@ pub static PAGINAS: &[Pagina] = &[
                         (("Con las manos", "With your hands"), 0.0, "motion|movimiento|hands|manos"), (("Como un mando", "As a gamepad"), 1.0, "gamepad|pad|mando")]), 0.0,
                     ("Controles", "Controls"),
                     ("Con las manos: fundas, recarga y volante a mano. Como un mando: los botones del juego, también con un mando de Xbox, y ningún gesto.", "With your hands: holsters, reloading and steering by hand. As a gamepad: the game's own buttons, on an Xbox pad too, and no gestures.")),
-                op(&["pad_look"], M, SI, ON,
+                op(&["pad_look"], M, SI, OFF,
                     ("Mirar alrededor al correr", "Look around while running"),
-                    ("Como un mando, a pie: miras a los lados y sigues recto. Parado, el cuerpo gira rápido hacia donde miras.", "As a gamepad, on foot: look to the sides and keep running straight. Standing, the body turns quickly to where you look.")),
+                    ("Como un mando, a pie: miras a los lados y sigues recto. Parado, el cuerpo gira rápido hacia donde miras. Apagado, se anda igual que con las manos.", "As a gamepad, on foot: look to the sides and keep running straight. Standing, the body turns quickly to where you look. Off, you walk just as with your hands.")),
             ]},
             Grupo { nombre: ("Moverse y girar", "Moving and turning"), opciones: &[
                 op(&["snap_turn"], M, Tipo::Lista(&[

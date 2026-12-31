@@ -197,6 +197,9 @@ const ENTRY_OFF_US: u64 = 8_000_000;
 const ENTRY_ENGINE_US: u64 = 1_000_000;
 /// Let go, a head nearer than this (m) to where the view rests moves nothing.
 const ENTRY_NEAR_M: f32 = 0.04;
+/// ... and from a learnt seat, only a head further than this (m), or this much (m) in height.
+const ENTRY_FAR_M: f32 = 0.20;
+const ENTRY_FAR_UP_M: f32 = 0.06;
 /// There: this near (m) and this slow (m/s), this long (us) after it was let go.
 const ENTRY_THERE_M: f32 = 0.03;
 const ENTRY_SLOW: f32 = 0.02;
@@ -273,10 +276,15 @@ impl Entry {
                 || since >= ENTRY_MOST_US)
         {
             self.released = now_us.max(1);
-            // (A learnt place the head sits at is kept as it is: nothing moves.)
-            self.to_head = self
-                .head
-                .is_some_and(|h| !self.learnt || (h - usual).length() > ENTRY_NEAR_M);
+            // (A learnt place is kept as it is, and nothing moves, unless the head is far from
+            // it: from one ride to the next the same model's settled head was 11 cm to a side
+            // and 1 cm in height from the learnt one, and going over to it was a second
+            // movement, seen 31-12-2026.)
+            self.to_head = self.head.is_some_and(|h| {
+                !self.learnt
+                    || (h - usual).length() > ENTRY_FAR_M
+                    || (h.z - usual.z).abs() > ENTRY_FAR_UP_M
+            });
         }
         let to = match self.head {
             Some(h) if self.to_head => h,
@@ -1706,6 +1714,15 @@ mod tests {
         let (e, t) = replay(seat, seat, true, false, 0.0);
         assert_eq!(e.moves, 1, "{e:?}");
         assert!((e.at() - seat).length() < 0.03 && t < 4.5, "{t}");
+        // The same seat with the head 11 cm from where it was learnt, as it was seen to sit
+        // from one ride to the next: still one movement, to the learnt place.
+        let learnt = Vec3::new(0.018, -0.045, 0.541);
+        let (e, _) = replay(Vec3::new(-0.076, 0.020, 0.532), learnt, true, false, 0.0);
+        assert_eq!(e.moves, 1, "{e:?}");
+        assert!((e.at() - learnt).length() < 0.01 && !e.at_head());
+        // But a seat that sits 9 cm higher now (another seat of it) is gone over to.
+        let (e, _) = replay(learnt + Vec3::new(0.0, 0.0, 0.09), learnt, true, false, 0.0);
+        assert!(e.moves == 2 && e.at_head(), "{e:?}");
         // A bus (a tall seat, a long way in): the same.
         let bus = Vec3::new(-0.01, 0.04, 0.70);
         let (e, _) = replay(bus, bus, true, false, 0.0);

@@ -884,6 +884,17 @@ const GAME_IN_VEHICLE: u32 = 1 << 8;
 const GAME_GESTURES: u32 =
     holster::GAME_HOLSTER_L | holster::GAME_HOLSTER_R | GAME_FISTS | action::GAME_NO_FIRE;
 const GAME_SEAT_TOLD: u32 = 1 << 25;
+
+/// What the host is told with the hands off (Gamepad mode, the view from behind): all of it but
+/// what the hands ask ([`GAME_GESTURES`]). On foot, strafing, the snap turn, the step in the
+/// room: the same in both modes.
+fn told_in(flags: u32, hands_off: bool) -> u32 {
+    if hands_off {
+        flags & !GAME_GESTURES
+    } else {
+        flags
+    }
+}
 /// (padwalk.rs; a host that writes version 2 in VRG1) On foot, the left stick the game sees is to
 /// be turned, any pad's: with this at offset 48 and `GAME_ROOM_STEP` clear, offset 44 is the angle
 /// (f32, radians, to the left positive). Every flag bit and every other offset has an owner.
@@ -1103,11 +1114,7 @@ impl GameLink {
             };
         // Gamepad mode, or the view from behind (control.rs): nothing a hand does is asked of the
         // host.
-        let strafe = if control::hands_off() {
-            strafe & !GAME_GESTURES
-        } else {
-            strafe
-        };
+        let strafe = told_in(strafe, control::hands_off());
         wheel::watch(now_us, holster::left_grip(), strafe);
         if driven {
             self.put(GAME_HEAD_DRIVEN | strafe | snap, seq, fov, rx);
@@ -1496,8 +1503,12 @@ fn stand_direction(
 /// `pad_look`, a small dead zone and quickly (padwalk.rs), so that the character faces where the
 /// player looks before the stick is pushed.
 fn stand_turn(cfg: &Config) -> (f32, f32) {
+    stand_turn_in(cfg, control::gamepad())
+}
+
+fn stand_turn_in(cfg: &Config, gamepad: bool) -> (f32, f32) {
     let (angle, speed) = (cfg.turn_angle.to_radians(), cfg.turn_speed.to_radians());
-    if cfg.pad_look && control::gamepad() {
+    if cfg.pad_look && gamepad {
         (angle.min(padwalk::DEAD_ZONE), speed.max(padwalk::TURN))
     } else {
         (angle, speed)
@@ -1955,7 +1966,7 @@ impl Config {
         third_veh_height: third::VEH_HEIGHT.2,
         crash_show: true,
         veh_lean_hide: false,
-        pad_look: true,
+        pad_look: false,
         veh_calm_entry: true,
         snap_turn: 0.0,
         veh_cockpit: true,
@@ -2148,7 +2159,7 @@ impl Config {
                 .and_then(slowmo::parse)
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
-            pad_look: bool_setting(m, "pad_look", true),
+            pad_look: bool_setting(m, "pad_look", false),
             veh_calm_entry: bool_setting(m, "veh_calm_entry", true),
             snap_turn: f32_setting(m, "snap_turn", 0.0, 0.0, 90.0),
             veh_cockpit: bool_setting(m, "veh_cockpit", true),
@@ -2884,6 +2895,7 @@ struct Frame {
     /// (`pad_look`) The heading the left stick walks from in Gamepad mode, a line for the log
     /// when one ends, and what was last said of the host turning the stick.
     walk: padwalk::Travel,
+    walked: padwalk::Walked,
     /// (`veh_calm_entry`) Getting in: the view on its way to the seat, which time of getting in
     /// it is for ([`car::Track::ins`]), and the seats learnt.
     entry: Option<car::Entry>,
@@ -3161,6 +3173,7 @@ impl Frame {
             leans: car::Lean::NEW,
             third_seated: false,
             walk: padwalk::Travel::NEW,
+            walked: padwalk::Walked::NEW,
             entry: None,
             entry_for: u32::MAX,
             entry_us: 0,
@@ -4381,6 +4394,37 @@ impl Frame {
                     // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
                     unsafe { sidestep::apply(method.only_strafing(), t.ped, now_us, None) };
                 }
+            }
+        }
+        // For the log, every half minute on foot: how the character was walked, by mode.
+        if let Some(t) = steps.filter(|_| turned) {
+            // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
+            let (heading, vel) = unsafe {
+                (
+                    viper_rt::engine::heading(t.ped),
+                    viper_rt::engine::velocity(t.ped),
+                )
+            };
+            let moves = vel.is_some_and(|v| libm::sqrtf(v.x * v.x + v.y * v.y) > 0.5);
+            if let Some(l) = self.walked.note(
+                now_us,
+                control::gamepad(),
+                t.armed,
+                side,
+                standing || aiming,
+                moves.then(|| wrap_angle(heading - rot.yaw)),
+            ) {
+                self.walk_note = Some(alloc::format!(
+                    "vr walk ({}): {} calls on foot, a weapon in the hands in {}; the body stepped to a side facing the view in {}, was held to the view in {} (standing, armed or aiming), and moving with the body left to the game in {}: there it was {:.0} deg from the view on average, {:.0} at most",
+                    if l.gamepad { "gamepad" } else { "motion" },
+                    l.calls,
+                    l.armed,
+                    l.step,
+                    l.held,
+                    l.moving,
+                    l.off_mean,
+                    l.off_most
+                ));
             }
         }
         self.aimed = aiming && !side && !standing;
@@ -9979,6 +10023,50 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gamepad_and_motion_walk_the_same_way_as_they_come() {
+        // `pad_look` is off as it comes: nothing of Gamepad's own is in the walk.
+        let cfg = Config::DEFAULT;
+        assert!(!cfg.pad_look);
+        // Standing, the body turns to the view from the same angle at the same speed.
+        assert_eq!(stand_turn_in(&cfg, false), stand_turn_in(&cfg, true));
+        assert_eq!(
+            stand_turn_in(&cfg, true),
+            (cfg.turn_angle.to_radians(), cfg.turn_speed.to_radians())
+        );
+        // The same head, body and stick give the same heading to hold the body to.
+        for (stand, follow, heading, face) in [
+            (None, false, 0.3f32, 0.5f32),
+            (Some(0.2), false, 0.3, 1.4),
+            (Some(0.2), true, 0.3, 0.9),
+        ] {
+            let at = |pad| {
+                let turn = cfg.turn_body.then(|| stand_turn_in(&cfg, pad).0);
+                stand_direction(stand, follow, heading, face, turn)
+            };
+            assert_eq!(at(false), at(true));
+        }
+        for (lr, ud) in [(0.0f32, -1.0f32), (1.0, 0.0), (-0.6, 0.6), (0.1, 0.1)] {
+            // (The stick is not turned: `Travel` is not stepped, its angle is 0.)
+            assert_eq!(padwalk::unturned(lr, ud, 0.0), (lr, ud));
+        }
+        // To the host: the same but for what the hands ask.
+        let all = GAME_HEAD_DRIVEN | GAME_ON_FOOT | GAME_STRAFE | GAME_SNAP | GAME_ROOM_STEP;
+        for flags in [all, all | GAME_GESTURES, GAME_ON_FOOT | GAME_FISTS] {
+            let (motion, pad) = (told_in(flags, false), told_in(flags, true));
+            assert_eq!((motion ^ pad) & !GAME_GESTURES, 0);
+            assert_eq!(pad & GAME_GESTURES, 0);
+            assert_eq!(pad & all, flags & all);
+        }
+        // With the setting on, only Gamepad changes.
+        let on = Config {
+            pad_look: true,
+            ..Config::DEFAULT
+        };
+        assert_eq!(stand_turn_in(&on, false), stand_turn_in(&cfg, false));
+        assert!(stand_turn_in(&on, true).0 < stand_turn_in(&cfg, true).0);
+    }
 
     #[test]
     fn dot_screen_places() {

@@ -436,7 +436,7 @@ static CONTROLS: &[Item] = &[
     },
     flag("Look back", "look_back", M, true,
         "Right stick pulled back: on foot you turn round, and in a vehicle you see what is behind while you hold it."),
-    flag("Look while running", "pad_look", M, true,
+    flag("Look while running", "pad_look", M, false,
         "Gamepad controls, on foot: while you hold the left stick you can look around and keep running the same way; the right stick turns. Standing still, the body turns to where you look. Off: the stick always goes where you look."),
     flag("Sidestep", "strafe", M, true, "On foot, the body keeps facing ahead when you walk sideways or backwards."),
     flag("Weapon wheel in 3D", "wheel_3d", M, true,

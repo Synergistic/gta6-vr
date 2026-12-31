@@ -117,6 +117,99 @@ impl Travel {
     }
 }
 
+/// For the log, every half minute on foot: how the character was walked, so that one mode can
+/// be read against the other (the stick's way is the same in both; what may differ is how often
+/// the body is held to the view, which it is with a weapon in the hands).
+#[derive(Clone, Copy, Debug)]
+pub struct Walked {
+    since: u64,
+    gamepad: bool,
+    calls: u32,
+    armed: u32,
+    step: u32,
+    held: u32,
+    moving: u32,
+    off_sum: f32,
+    off_most: f32,
+}
+
+/// What [`Walked`] has to say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkedLine {
+    pub gamepad: bool,
+    pub calls: u32,
+    pub armed: u32,
+    pub step: u32,
+    pub held: u32,
+    pub moving: u32,
+    /// The body from the view while moving with the body left to the game: mean and most (deg).
+    pub off_mean: f32,
+    pub off_most: f32,
+}
+
+const WALKED_US: u64 = 30_000_000;
+
+impl Walked {
+    pub const NEW: Self = Self {
+        since: 0,
+        gamepad: false,
+        calls: 0,
+        armed: 0,
+        step: 0,
+        held: 0,
+        moving: 0,
+        off_sum: 0.0,
+        off_most: 0.0,
+    };
+
+    /// One call on foot. `step`: the body steps to a side facing the view; `held`: it is held
+    /// to the view otherwise (standing, or armed); `off`: the body's heading from the view
+    /// (radians) if the character moves.
+    pub fn note(
+        &mut self,
+        now_us: u64,
+        gamepad: bool,
+        armed: bool,
+        step: bool,
+        held: bool,
+        off: Option<f32>,
+    ) -> Option<WalkedLine> {
+        let line = (self.calls > 0
+            && (gamepad != self.gamepad || now_us.saturating_sub(self.since) >= WALKED_US))
+            .then(|| WalkedLine {
+                gamepad: self.gamepad,
+                calls: self.calls,
+                armed: self.armed,
+                step: self.step,
+                held: self.held,
+                moving: self.moving,
+                off_mean: if self.moving > 0 {
+                    (self.off_sum / self.moving as f32).to_degrees()
+                } else {
+                    0.0
+                },
+                off_most: self.off_most.to_degrees(),
+            });
+        if line.is_some() || self.calls == 0 {
+            *self = Self {
+                since: now_us,
+                gamepad,
+                ..Self::NEW
+            };
+        }
+        self.calls += 1;
+        self.armed += u32::from(armed);
+        self.step += u32::from(step);
+        self.held += u32::from(held && !step);
+        if let Some(d) = off.filter(|d| d.is_finite() && !step && !held) {
+            self.moving += 1;
+            self.off_sum += wrap(d).abs();
+            self.off_most = self.off_most.max(wrap(d).abs());
+        }
+        line
+    }
+}
+
 /// The stick as the player holds it (`lr`: -1 left to 1 right; `ud`: -1 ahead to 1 back, as the
 /// game reads them), from what the game reads after the host turned it by `d`.
 pub fn unturned(lr: f32, ud: f32, d: f32) -> (f32, f32) {
@@ -320,6 +413,32 @@ mod tests {
         let (d, ran) = t.step(2, f32::NAN, 0.0, false);
         assert!(d == 0.0 && ran.is_some() && !t.held());
         assert_eq!(unturned(0.3, 0.4, f32::NAN), (0.3, 0.4));
+    }
+
+    #[test]
+    fn the_walk_is_summed_up_by_mode() {
+        let mut w = Walked::NEW;
+        let mut now = 1_000_000;
+        // Motion, armed: the body held to the view. Then Gamepad, empty hands: the game's walk.
+        for _ in 0..100 {
+            now += STEP;
+            assert!(w.note(now, false, true, false, true, Some(0.5)).is_none());
+        }
+        let line = w.note(now + STEP, true, false, false, false, Some(40.0 * DEG));
+        assert_eq!(
+            line.map(|l| (l.gamepad, l.calls, l.armed, l.held, l.moving)),
+            Some((false, 100, 100, 100, 0))
+        );
+        now += STEP;
+        for _ in 0..9 {
+            now += STEP;
+            w.note(now, true, false, false, false, Some(-20.0 * DEG));
+        }
+        let line = w
+            .note(now + WALKED_US, true, false, true, false, None)
+            .unwrap();
+        assert!(line.gamepad && line.calls == 10 && line.armed == 0 && line.moving == 10);
+        assert!((line.off_mean - 22.0).abs() < 0.01 && (line.off_most - 40.0).abs() < 0.01);
     }
 
     #[test]

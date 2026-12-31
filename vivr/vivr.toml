@@ -119,8 +119,9 @@ lead_frames = 2.0
 # goes from the view as before. The view itself is never turned by this. It needs a host that
 # turns the stick (it says so in the log, "vr pad look"); with an older one only the standing turn
 # changes.
-# false: the stick always goes where you look, and the body turns as in Motion mode.
-pad_look = true
+# false, as it comes: Gamepad mode walks, runs and turns exactly as Motion mode does (the stick
+# always goes where you look).
+pad_look = false
 # Standing still, the body turns to where you look once you look more than turn_angle degrees
 # to a side, at turn_speed degrees per second. It doesn't turn while aiming.
 turn_body = true

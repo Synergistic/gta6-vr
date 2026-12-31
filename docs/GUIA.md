@@ -105,7 +105,7 @@ En menú VR > **Controllers** > **Controls** eliges cómo juegas:
 - **Motion** (de fábrica): con las manos, como cuenta el resto de esta guía.
 - **Gamepad:** con los botones del propio juego, en los mandos de Steam Frame usados como un mando normal o en uno de verdad. Todos los gestos de las manos quedan apagados (fundas, recarga, lanzar, puertas, volante...) y se apunta con el stick derecho; un punto enseña dónde. La vista sigue a tu cabeza. Tus ajustes de gestos se conservan para cuando vuelvas a **Motion**.
 
-Con **Gamepad**, a pie (menú VR > **Controllers** > **Look while running**, encendido de fábrica):
+A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el stick va hacia donde miras. Una opción lo cambia (menú VR > **Controllers** > **Look while running**, apagada de fábrica):
 
 - **Corriendo:** mientras mantienes el stick izquierdo puedes mirar alrededor y seguir corriendo en la misma dirección. El stick derecho curva el camino.
 - **Parado:** el cuerpo gira rápido hacia donde miras, y al volver a empujar el stick vas hacia allí.
