@@ -634,6 +634,7 @@ impl Input {
         // The Steam Frame controllers' own buttons. Their actions are bound in that profile
         // only: one of them active means it is the layout in the hands now.
         let (mut dpad, mut view, mut bumpers) = (0u16, false, [false; 2]);
+        let mut frame = false;
         if let Some(f) = self.frame {
             let mut in_use = false;
             let mut button = |action: xr::Action, hand: xr::Path| -> Result<bool, String> {
@@ -667,6 +668,7 @@ impl Input {
             let on_dpad = self.touches.is_some() && button(f.touch_dpad, none)?;
             if in_use {
                 any = true;
+                frame = true;
                 // The mod reads the pressed bits by what they mean (X and Y in the left hand's
                 // word, A and B in the right one's), so those stay where they are, though all
                 // four buttons are under the right thumb here. What only poses the thumbs goes
@@ -747,6 +749,7 @@ impl Input {
             dpad,
             view,
             bumpers,
+            frame,
         }))
     }
 

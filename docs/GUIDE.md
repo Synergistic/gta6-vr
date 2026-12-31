@@ -139,6 +139,18 @@ controllers' own layout. Everything in the table above stays, and on top of it:
 The grips stay your hands' (holsters, picking up, the steering wheel). `vivr_host.log` says
 `headset: the Steam Frame controllers' own layout is in use` once it is.
 
+#### As a plain gamepad
+
+*Builds only so far: not yet tried on a headset.*
+
+With `gamepad_plain = true` as well (`vivr_host.toml`), the controllers are an Xbox pad button for
+button and the layout above is left out: sticks and their presses are the sticks and L3 / R3, the
+triggers LT / RT, the bumpers LB / RB, A B X Y and the direction pad themselves, View and Menu the
+pad's View and Menu. The grips do nothing for the game. Both sticks pressed for half a second still
+open the VR menu. To do the rest by button too, set `reload_only_hand = false`, `holster = false`,
+`fists = false` and `hand_throw = false` in `vivr.toml`, and `wheel_hand = false` in
+`vivr_host.toml`.
+
 ### Weapons
 
 <img src="guide/holsters.svg" alt="Where the weapons are: long guns over the shoulders, pistols at the hips, melee weapons and throwables at the chest" width="900">

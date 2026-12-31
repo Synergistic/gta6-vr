@@ -1595,7 +1595,13 @@ impl<'a> Session<'a> {
                 at_belt,
                 ..t
             })
-            .map(|t| self.mapper.map(&t, now_ms, cfg.dead_zone));
+            .map(|t| {
+                if cfg.gamepad_plain {
+                    self.mapper.map_plain(&t, now_ms, cfg.dead_zone)
+                } else {
+                    self.mapper.map(&t, now_ms, cfg.dead_zone)
+                }
+            });
         pad::set(Some(mapped.unwrap_or_default()));
         let (mut low, mut high) = pad::rumble();
         if cfg.vibration_limit {

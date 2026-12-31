@@ -81,6 +81,18 @@ de los mandos de las Frame. Todo lo de la tabla de arriba sigue igual, y además
 Los agarres siguen siendo de tus manos (fundas, coger cosas, el volante). `vivr_host.log` dice
 `headset: the Steam Frame controllers' own layout is in use` cuando está en uso.
 
+### Como un mando normal
+
+*De momento solo compila: aún no se ha probado en unas gafas.*
+
+Con `gamepad_plain = true` además (`vivr_host.toml`), los mandos son un mando de Xbox botón por
+botón y la disposición de arriba no se aplica: las palancas y sus pulsaciones son las palancas y
+L3 / R3, los gatillos LT / RT, los botones superiores LB / RB, A B X Y y la cruceta ellos mismos,
+Vista y Menú los del mando. Los agarres no hacen nada para el juego. Las dos palancas pulsadas medio
+segundo siguen abriendo el menú de RV. Para hacer lo demás también con botones, pon
+`reload_only_hand = false`, `holster = false`, `fists = false` y `hand_throw = false` en
+`vivr.toml`, y `wheel_hand = false` en `vivr_host.toml`.
+
 ## Armas
 
 <img src="guide/es/holsters.svg" alt="Dónde están las armas: largas en los hombros, pistolas en las caderas, el resto en el pecho" width="900">

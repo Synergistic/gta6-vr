@@ -211,6 +211,23 @@ left_grip = false
 # runtimes are not affected by it. Read when the game starts.
 frame_controller = false
 
+# The controllers as a plain gamepad: every control is the pad's control of the same name, and the
+# layout above is left out (no shift on the right stick, no grips kept for the hands, B is B, the
+# left stick does not drive, the phone is on the direction pad). Meant for the Steam Frame
+# controllers with frame_controller = true, which have every button of a pad:
+#
+#   Sticks and their presses          = left / right stick, L3 / R3
+#   Triggers                          = LT / RT
+#   Bumpers                           = LB / RB
+#   A B X Y, direction pad            = the same
+#   View (left hand), Menu (right)    = View (Back), Menu (Start)
+#   Grips                             = nothing (on Quest Touch, which has no bumpers: LB / RB)
+#
+# Both sticks pressed for half a second still open the VR menu. For the game's own way of doing
+# things by button, see also reload_only_hand, holster, fists and hand_throw in vivr.toml, and
+# wheel_hand here.
+gamepad_plain = false
+
 # Where the left stick walks on foot: "hand" (where the left hand points) or "head" (where you
 # look).
 move_dir = "head"

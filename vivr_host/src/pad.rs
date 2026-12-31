@@ -109,6 +109,8 @@ struct Shared {
     packet: u32,
     /// For the log: whether the game has asked yet.
     polled: bool,
+    /// (`gamepad_plain`) The controllers were last given to the game as a plain pad.
+    plain: bool,
     /// The mod's count of hook calls as last seen, and when it last moved.
     game_calls: u32,
     game_at: Option<Instant>,
@@ -313,6 +315,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     last: None,
     packet: 0,
     polled: false,
+    plain: false,
     game_calls: 0,
     game_at: None,
     own_packets: false,
@@ -471,19 +474,36 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         // is left alone) walks where the left hand points, not where the head looks.
         let mut quest = s.pad;
         let menu_now = s.menu_open();
+        // (`gamepad_plain`) The controllers are a pad button for button (padmap.rs): none of what
+        // follows that makes a grip, a trigger, a stick or B something else is done. What the
+        // mod itself asks of the pad (its menu, the steps in the room, the snap turn) stays.
+        let plain = s.active && crate::config::get().gamepad_plain;
+        if plain != s.plain {
+            s.plain = plain;
+            if plain {
+                s.driving = false;
+                s.flying = false;
+                s.focused = false;
+                log!("pad: plain pad (gamepad_plain): sticks, triggers, bumpers, A B X Y, direction pad, View and Menu go to the game as they are; the grips, the phone's stick, B's bullet time and the stick that drives are left out");
+            } else {
+                log!("pad: the controllers' own layout again (gamepad_plain off)");
+            }
+        }
         // Nor on a ladder, using something or under the parachute, whose stick is not the view's.
         let own_stick = paused || crate::fist::using() || s.told(crate::shm::GAME_CHUTE);
-        if let Some(d) = s.walk_turn(on_foot && !own_stick, menu_now) {
+        if let Some(d) = s.walk_turn(on_foot && !own_stick && !plain, menu_now) {
             (quest.lx, quest.ly) = crate::padmap::turn_stick(quest.lx, quest.ly, d);
         }
         // (0.5.44) A gun with no round in its chamber.
         // (0.5.111) Not a knife or a bat: where its swings do not count (climbing, using something, the
         // parachute) the trigger stays the game's; where they do, fist.rs keeps it below.
-        if on_foot && !paused && s.told(crate::shm::GAME_NO_FIRE) && !crate::fist::blade() {
+        if on_foot && !paused && !plain && s.told(crate::shm::GAME_NO_FIRE) && !crate::fist::blade()
+        {
             quest.rt = 0;
         }
         // (0.5.32) With the phone out the right stick is the direction pad, all the phone listens to.
         let phone = s.active
+            && !plain
             && !menu_now
             && !paused
             && crate::config::get().phone_stick
@@ -508,7 +528,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         // (0.5.36) B while the phone goes away would crouch the player (phoneb.rs).
         let b = quest.buttons & crate::padmap::B != 0;
         let calling = phone && on_foot;
-        s.b_eaten = b && s.active && !menu_now && (s.b_eaten || calling);
+        s.b_eaten = b && s.active && !plain && !menu_now && (s.b_eaten || calling);
         if calling {
             if s.phone_b
                 .step(b, !crate::fist::no_b(), std::time::Instant::now())
@@ -524,7 +544,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         let mut merged = if s.active { real.merged(quest) } else { real };
         // A grip pressed with the hand in one of the mod's holsters is not LB/RB for the game
         // (holster.rs); a real pad's own LB/RB are left alone.
-        if s.active {
+        if s.active && !plain {
             let mut keep = crate::holster::keep_from_game(s.pad.buttons);
             // `right_grip = false`: the right grip is RB (take cover) for no one but the mod.
             // (0.5.33) But RB dives in the water and eats what is in the hand, and (0.5.34) while
