@@ -191,6 +191,11 @@ static MAIN: &[Item] = &[
         "Two hands, aim dot, kick, reloading and throwing by hand.",
     ),
     page("Game", 4, "Sharp picture, sidestep, body turn."),
+    page(
+        "Sharp and smooth",
+        12,
+        "How wide the game draws and how its frames are timed.",
+    ),
     act(
         "Close",
         Act::Close,
@@ -224,6 +229,23 @@ static PICTURE: &[Item] = &[
     num("Screen width", "screen_width", H, (0.5, 20.0, 0.1, 1), "m", 3.2, "The width of the flat screen."),
     flag("Scenes in 3D", "scenes_3d", M, true,
         "You are inside the game's cutscenes and look round with your head. Off: the flat screen."),
+];
+
+/// What trades the width of the view and the frame rate for a sharper, steadier picture.
+static SMOOTH: &[Item] = &[
+    Item {
+        label: "Frame lock",
+        key: "fps_lock",
+        aliases: &["bloqueo_fps"],
+        src: H,
+        kind: Kind::Choice(&[("Off", 0.0, "off"), ("Half", 2.0, "half"), ("Third", 3.0, "third"), ("Quarter", 4.0, "4")]),
+        def: 0.0,
+        desc: "Holds the game to a whole part of the headset's refresh (a third of 90 Hz = 30): steadier when the game runs a little faster than that, slower when it does not.",
+    },
+    num("Room at the sides", "square_margin", H, (0.70, 1.50, 0.05, 2), "x", 1.2,
+        "How much wider than your eyes see the game draws to the sides. Lower is sharper; under 1.00 the far sides are black, as in a diving mask."),
+    num("Room when turning", "square_turn_ms", H, (0.0, 200.0, 10.0, 0), "ms", 80.0,
+        "While you turn your head the game draws wider, for as far as the head gets in this time. More = less black at the edge in a fast turn."),
 ];
 
 static HUD: &[Item] = &[
@@ -522,6 +544,7 @@ fn page_items(n: u8) -> &'static [Item] {
         9 => HOLDING,
         10 => DASH,
         11 => HANDS_ONLY,
+        12 => SMOOTH,
         1 => PICTURE,
         2 => HUD,
         3 => CONTROLS,
@@ -543,6 +566,7 @@ fn page_title(n: u8) -> &'static str {
         9 => "Holding them",
         10 => "Radar on the dash",
         11 => "Hands only",
+        12 => "Sharp and smooth",
         _ => "VR",
     }
 }
@@ -2194,7 +2218,7 @@ mod tests {
 
     #[test]
     fn every_page_fits_and_every_label_is_short() {
-        for p in 0..12 {
+        for p in 0..13 {
             let items = page_items(p);
             assert!(items.len() <= 10, "page {p}");
             for it in items {
