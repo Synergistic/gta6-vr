@@ -263,6 +263,9 @@ pub(crate) struct Config {
     pub dlss_center_show: bool,
     /// (0.5.121) Where the box lies (gaze.rs).
     pub dlss_center_follow: CenterFollow,
+    /// (0.5.124) The eyes' box jumps to what they have just gone to, also when it is near, and its steps
+    /// are longer (gaze.rs, `Follow::go`).
+    pub dlss_center_follow_fast: bool,
     /// (0.5.112) Measures on the card what the upscaling takes (in the log's stats).
     pub dlss_timing: bool,
     /// (0.5.117) Measures on the card what this DLL's own work takes: the copies of each picture and
@@ -406,6 +409,7 @@ impl Config {
         dlss_center_edges: 1.0,
         dlss_center_show: false,
         dlss_center_follow: CenterFollow::Off,
+        dlss_center_follow_fast: false,
         dlss_timing: false,
         host_timing: false,
         own_other_eye: false,
@@ -821,6 +825,9 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .map(|x| c.dlss_center_edges = x)
                 .is_some(),
             "dlss_center_show" => parse_bool(v).map(|x| c.dlss_center_show = x).is_some(),
+            "dlss_center_follow_fast" => parse_bool(v)
+                .map(|x| c.dlss_center_follow_fast = x)
+                .is_some(),
             "dlss_center_follow" => match v.to_ascii_lowercase().as_str() {
                 "ahead" | "frente" => {
                     c.dlss_center_follow = CenterFollow::Ahead;
@@ -1042,8 +1049,9 @@ pub(crate) fn load(first: bool) {
         c.dlss_timing
     );
     crate::log!(
-        "settings (0.5.121): dlss_center_follow={:?}",
-        c.dlss_center_follow
+        "settings (0.5.121): dlss_center_follow={:?} dlss_center_follow_fast={}",
+        c.dlss_center_follow,
+        c.dlss_center_follow_fast
     );
     crate::log!("settings (0.5.62): own_other_eye={}", c.own_other_eye);
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
@@ -1173,6 +1181,8 @@ mod tests {
             assert!(c.dlss_center_follow == want && bad.is_empty(), "{v}");
         }
         assert_eq!(parse("dlss_center_follow = nose\n").2.len(), 1);
+        let fast = |v: &str| parse(v).0.dlss_center_follow_fast;
+        assert!(fast("dlss_center_follow_fast = true\n") && !fast(""));
         let side = |v: &str| parse(&format!("square_margin = {v}\n")).0.square_margin;
         assert_eq!([side("0.5"), side("0.1"), side("9")], [0.5, 0.5, 1.5]);
         assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);

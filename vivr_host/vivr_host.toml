@@ -143,6 +143,11 @@ dlss_center_edges = 1.0
 # other apps on this PC"; then start SteamVR and the game again). Without it, as "ahead". Where you look is used
 # for this alone: it is not saved, logged or sent. Builds only so far.
 dlss_center_follow = "off"
+# (Test) With "eyes": the sharp part is where you look sooner. It jumps to what your eyes have just gone to also
+# when that is near (from about 9 degrees), where it otherwise goes by small steps (about a third of a second for
+# 15 degrees at 34 pictures a second), and its steps are longer. What to look for: grain for a moment at the far
+# side of the sharp part after a jump. false: as before. Changes while playing. Builds only so far.
+dlss_center_follow_fast = false
 # With it: paints the edges red, to see where the box is.
 dlss_center_show = false
 # Writes in vivr_host.log (with stats = true) how long the upscaling takes on the card, with dlss_center or

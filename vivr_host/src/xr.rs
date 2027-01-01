@@ -3831,6 +3831,8 @@ impl<'a> Session<'a> {
                 let looked = take(&crate::gaze::LOOKED);
                 let [six, fifteen] = [0, 1]
                     .map(|i| 100.0 * take(&crate::gaze::ASIDE[i]) as f32 / looked.max(1) as f32);
+                let [six_usual, fifteen_usual] = [0, 1]
+                    .map(|i| 100.0 * take(&crate::gaze::ABOUT[i]) as f32 / looked.max(1) as f32);
                 // (In the order of `gaze::Why`.)
                 let [camera, away, pose, old_gaze, off, busy] =
                     [0, 1, 2, 3, 4, 5].map(|i| take(&crate::gaze::NOT[i]));
@@ -3844,7 +3846,7 @@ impl<'a> Session<'a> {
                         old / timed.max(1.0) / 1000.0
                     );
                     log!(
-                        "stats: dlss_center_follow eyes: {looked} pictures with a gaze on them, {six:.0} % of those with it over 6 degrees from straight ahead of the head and {fifteen:.0} % over 15; without: {camera} no camera, {away} game's menu or a cutscene, {pose} no head pose, {old_gaze} gaze too old, {off} off the picture, {busy} busy"
+                        "stats: dlss_center_follow eyes: {looked} pictures with a gaze on them, {six:.0} % of those with it over 6 degrees from straight ahead of the head and {fifteen:.0} % over 15, {six_usual:.0} % over 6 from its own average and {fifteen_usual:.0} % over 15; without: {camera} no camera, {away} game's menu or a cutscene, {pose} no head pose, {old_gaze} gaze too old, {off} off the picture, {busy} busy"
                     );
                 }
             }

@@ -92,7 +92,7 @@ fn a_box_that_follows_starts_and_ends_where_the_other_was() {
     let side = &mut st.sides[0];
     side.held = Some([0.52, 0.42]);
     // Steps no longer than half the seam, until what is ahead is in the middle.
-    let most = longest(&s);
+    let most = longest(&s, false);
     assert!(most.iter().all(|m| (12.0..20.0).contains(m)), "{most:?}");
     let mut last = [0.52f32, 0.42f32];
     for _ in 0..40 {
@@ -159,7 +159,7 @@ fn a_gaze_to_the_side_moves_the_box() {
         let c = camera_of(count).expect("the camera is taken");
         let at = follow(&mut side, &cfg, &s, Some(&c), false);
         let from = [0, 1].map(|i| span(s.render[i], s.out[i], at[i], 0.5).from);
-        let (by, strength, anew) = carry(&mut side, from, true, &s, n == 0);
+        let (by, strength, anew) = carry(&mut side, from, true, &s, n == 0, false);
         (from, by, strength, anew)
     };
     let counts = || {
@@ -206,6 +206,27 @@ fn a_gaze_to_the_side_moves_the_box() {
     let old = gaze::NOT[Why::TooOld as usize].load(Ordering::Relaxed);
     picture(40, None);
     assert!(gaze::NOT[Why::TooOld as usize].load(Ordering::Relaxed) > old);
+}
+
+#[test]
+fn the_longest_step_stays_in_the_seam() {
+    for (render, out) in [([1280, 800], [2560, 1600]), ([1440, 960], [2880, 1920])] {
+        let s = sizes(render, out, 0.5, 1.0).unwrap();
+        let seam = s.made[0].min(s.made[1]) as f32 * FADE;
+        let (slow, fast) = (longest(&s, false), longest(&s, true));
+        for i in 0..2 {
+            let scale = out[i] as f32 / render[i] as f32;
+            assert!(slow[i] < fast[i] && fast[i] * scale < seam);
+        }
+    }
+    // Only the eyes' box is ever fast, and only when asked for.
+    let cfg = |dlss_center_follow, dlss_center_follow_fast| config::Config {
+        dlss_center_follow,
+        dlss_center_follow_fast,
+        ..config::Config::DEFAULT
+    };
+    assert!(is_fast(&cfg(CenterFollow::Eyes, true)));
+    assert!(!is_fast(&cfg(CenterFollow::Eyes, false)) && !is_fast(&cfg(CenterFollow::Ahead, true)));
 }
 
 #[test]

@@ -148,10 +148,12 @@ fn hold(held: &mut Option<[f32; 2]>, now: [f32; 2]) -> ([f32; 2], bool) {
 const SOFT: u32 = 3;
 
 /// The longest step of a box that follows something (the game's pixels): half of the seam, so that the
-/// strip that is new to the box is always faded.
-fn longest(sizes: &Sizes) -> [f32; 2] {
+/// strip that is new to the box is always faded. `fast` (`dlss_center_follow_fast`): nearly all of the seam;
+/// the strip is still inside it, its inner part less faded.
+fn longest(sizes: &Sizes, fast: bool) -> [f32; 2] {
     let seam = sizes.made[0].min(sizes.made[1]) as f32 * FADE;
-    [0, 1].map(|i| seam * 0.5 * sizes.render[i] as f32 / sizes.out[i] as f32)
+    let part = if fast { 0.9 } else { 0.5 };
+    [0, 1].map(|i| seam * part * sizes.render[i] as f32 / sizes.out[i] as f32)
 }
 
 /// (0.5.121) The middle of a box that follows what is straight ahead, or the eyes. Without the frame's camera
@@ -193,12 +195,20 @@ fn follow(
             let on = at.iter().all(|v| (0.0..=1.0).contains(v));
             on.then(|| l.aside()).ok_or(Why::Off)
         }));
-        look.ok().map(|(at, l)| (at, l.settled))
+        look.ok()
     };
-    let most = longest(sizes);
+    let fast = is_fast(cfg);
+    let landed = fast && look.is_some_and(|(_, l)| l.landed);
+    let look = look.map(|(at, l)| (at, l.settled));
+    let most = longest(sizes, fast);
     let part = |n: [f32; 2]| [0, 1].map(|i| n[i] / sizes.render[i] as f32);
     let half = part(sizes.given.map(|n| n as f32 * 0.5));
-    side.follow.step(look, ahead, half, part(most), now)
+    side.follow.go(look, landed, ahead, half, part(most), now)
+}
+
+/// The box goes after the eyes with less delay.
+fn is_fast(cfg: &config::Config) -> bool {
+    cfg.dlss_center_follow_fast && cfg.dlss_center_follow == CenterFollow::Eyes
 }
 
 /// The camera of the frame being upscaled.
@@ -212,13 +222,14 @@ fn camera_of(count: u32) -> Option<Cam> {
 
 /// What the move of a box that follows something means for its picture, now that it begins at `from`:
 /// what to add to the motion in it (the game's pixels), how strongly it goes over the edges, and whether
-/// its DLSS begins anew. `anew`: it does already.
+/// its DLSS begins anew. `anew`: it does already; `fast`: as in `longest`.
 fn carry(
     side: &mut Side,
     from: [u32; 2],
     follows: bool,
     sizes: &Sizes,
     anew: bool,
+    fast: bool,
 ) -> ([i32; 2], f32, bool) {
     let (mut by, mut moved) = ([0i32; 2], false);
     let before = side.last.replace(from);
@@ -227,7 +238,7 @@ fn carry(
     } else if let Some(before) = before.filter(|_| !anew) {
         by = gaze::carried(before, from);
         let gone = by.map(|n| n.unsigned_abs() as f32);
-        let most = longest(sizes);
+        let most = longest(sizes, fast);
         let beyond = |part: f32| (0..2).any(|i| gone[i] > part * sizes.given[i] as f32);
         // (A step may be longer by what `whole` looks around for.)
         if (0..2).any(|i| gone[i] > most[i] + 2.0 * SEARCH as f32) {
@@ -1088,12 +1099,14 @@ impl State {
         // (0.5.121) A box that follows something keeps what its DLSS has: the motion inside it is told with the
         // box's own movement in it.
         let follows = cfg.dlss_center_follow != CenterFollow::Off;
+        let fast = is_fast(cfg);
         let (by, strength, apart) = carry(
             &mut self.sides[side],
             [x.from, y.from],
             follows,
             &sizes,
             anew,
+            fast,
         );
         let moved = moved || apart;
         if anew || moved {

@@ -26,6 +26,10 @@ pub(crate) static JUMPS: AtomicU64 = AtomicU64::new(0);
 /// from straight ahead of the head (how many, never to which side), and those without, by reason (`Why`).
 pub(crate) static LOOKED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ASIDE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// The same two, from where the gaze has been on average lately. Few here and many above: the gaze lies to one
+/// side of the head's forward for good (how the headset sits, or what it calls forward); many in both: the eyes
+/// do look about.
+pub(crate) static ABOUT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 pub(crate) static NOT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// Why a picture has no gaze.
@@ -45,13 +49,16 @@ pub(crate) enum Why {
     Busy,
 }
 
-/// Counts a picture: how far its gaze is from straight ahead of the head (degrees), or why it has none.
-pub(crate) fn count(look: Result<f32, Why>) {
+/// Counts a picture: how far its gaze is from straight ahead of the head and from its own average (degrees),
+/// or why it has none.
+pub(crate) fn count(look: Result<[f32; 2], Why>) {
     match look {
-        Ok(degrees) => {
+        Ok([ahead, usual]) => {
             LOOKED.fetch_add(1, Ordering::Relaxed);
-            for (n, least) in ASIDE.iter().zip([6.0, 15.0]) {
-                n.fetch_add(u64::from(degrees > least), Ordering::Relaxed);
+            for (to, degrees) in [(&ASIDE, ahead), (&ABOUT, usual)] {
+                for (n, least) in to.iter().zip([6.0, 15.0]) {
+                    n.fetch_add(u64::from(degrees > least), Ordering::Relaxed);
+                }
             }
         }
         Err(why) => {
@@ -69,6 +76,10 @@ const FRESH: Duration = Duration::from_millis(100);
 /// Slower than this (degrees a second) the eye is not on its way from one thing to another: those movements
 /// reach several hundred, and eyes that follow something stay well below.
 const ON_ITS_WAY: f32 = 150.0;
+/// The eye has just landed on something for this long after it was last on its way.
+const LANDED: Duration = Duration::from_millis(200);
+/// The part of each picture's gaze in the average (about ten seconds of pictures).
+const USUAL: f32 = 1.0 / 300.0;
 
 struct Seen {
     /// Sequence number and orientation of each pose given to the game.
@@ -76,12 +87,18 @@ struct Seen {
     /// Direction (the headset's local space), when it was read, and the time of the sample (ns).
     gaze: Option<([f32; 3], Instant, i64)>,
     settled: bool,
+    /// When it was last on its way.
+    left: Option<Instant>,
+    /// Its average in the head's view, for `ABOUT` alone.
+    usual: Option<[f32; 3]>,
 }
 
 const NOTHING: Seen = Seen {
     heads: [(0, [0.0; 4]); HEADS],
     gaze: None,
     settled: false,
+    left: None,
+    usual: None,
 };
 
 static SEEN: Mutex<Seen> = Mutex::new(NOTHING);
@@ -114,10 +131,13 @@ impl Seen {
             let seconds = (sample.saturating_sub(then) as f32 * 1e-9).clamp(0.002, 0.1);
             angle(before, dir) / seconds < ON_ITS_WAY
         });
+        if !self.settled && self.gaze.is_some() {
+            self.left = Some(now);
+        }
         self.gaze = Some((dir, now, sample));
     }
 
-    fn look(&self, seq: u32, now: Instant) -> Result<Look, Why> {
+    fn look(&mut self, seq: u32, now: Instant) -> Result<Look, Why> {
         let (at, q) = self.heads[(seq >> 1) as usize % HEADS];
         if seq == 0 || at != seq {
             return Err(Why::NoPose);
@@ -126,11 +146,23 @@ impl Seen {
             .gaze
             .filter(|g| now.saturating_duration_since(g.1) <= FRESH)
             .ok_or(Why::TooOld)?;
+        let dir = rotate([-q[0], -q[1], -q[2], q[3]], dir);
+        let was = self.usual.unwrap_or(dir);
+        self.usual = Some([0, 1, 2].map(|i| was[i] + (dir[i] - was[i]) * USUAL));
+        let lately = |t: Instant| now.saturating_duration_since(t) < LANDED;
         Ok(Look {
-            dir: rotate([-q[0], -q[1], -q[2], q[3]], dir),
+            dir,
             settled: self.settled,
+            landed: self.settled && self.left.is_some_and(lately),
+            about: angle_of(dir, was),
         })
     }
+}
+
+/// The same where `b` is not of length 1.
+fn angle_of(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let long = (0..3).map(|i| b[i] * b[i]).sum::<f32>().sqrt().max(1e-3);
+    angle(a, b.map(|v| v / long))
 }
 
 fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -161,12 +193,16 @@ pub(crate) struct Look {
     pub dir: [f32; 3],
     /// It rests on something, or follows it: not on its way.
     pub settled: bool,
+    /// It rests, and was on its way a moment ago: this is what the eyes went to.
+    pub landed: bool,
+    /// Degrees from its average.
+    about: f32,
 }
 
 impl Look {
-    /// Degrees from straight ahead of the head.
-    pub(crate) fn aside(&self) -> f32 {
-        angle(self.dir, [0.0, 0.0, -1.0])
+    /// Degrees from straight ahead of the head, and from its average (`count`).
+    pub(crate) fn aside(&self) -> [f32; 2] {
+        [angle(self.dir, [0.0, 0.0, -1.0]), self.about]
     }
 }
 
@@ -226,11 +262,26 @@ impl Follow {
         seen: None,
     };
 
-    /// The middle for this picture. `look`: where the gaze is, and whether it is at rest; `half`: half the box;
-    /// `most`: the longest step (all in parts of the view, each way).
+    /// As `go`, for a gaze that is not said to have just landed.
+    #[cfg(test)]
     pub(crate) fn step(
         &mut self,
         look: Option<([f32; 2], bool)>,
+        ahead: [f32; 2],
+        half: [f32; 2],
+        most: [f32; 2],
+        now: Instant,
+    ) -> [f32; 2] {
+        self.go(look, false, ahead, half, most, now)
+    }
+
+    /// The middle for this picture. `look`: where the gaze is, and whether it is at rest; `landed`: what the
+    /// eyes have just gone to, where the box jumps as soon as it would move at all (`dlss_center_follow_fast`);
+    /// `half`: half the box; `most`: the longest step (all in parts of the view, each way).
+    pub(crate) fn go(
+        &mut self,
+        look: Option<([f32; 2], bool)>,
+        landed: bool,
         ahead: [f32; 2],
         half: [f32; 2],
         most: [f32; 2],
@@ -268,6 +319,11 @@ impl Follow {
                 .fold(0.0, f32::max)
         };
         let gap = off(at);
+        if eyes && landed && gap > REST {
+            (self.far, self.moving) = (0, false);
+            self.at = Some(aim);
+            return aim;
+        }
         if eyes && gap > JUMP {
             self.far += 1;
             if settled || self.far >= PATIENCE {
@@ -468,6 +524,62 @@ mod tests {
             .collect();
         assert_eq!(all.last(), Some(&[0.3, 0.4]));
         assert_eq!(all[..all.len() - 1], [[0.72, 0.3]; PATIENCE as usize - 1]);
+    }
+
+    #[test]
+    fn the_box_jumps_to_what_the_eyes_went_to_and_steps_after_what_they_follow() {
+        let t = Instant::now();
+        let mut s = NOTHING;
+        s.head(2, from_yaw(0.0));
+        let mut f = Follow::NEW;
+        // (Pictures every third sample; the view is 2 x 2 in tangents.)
+        let mut see = |n: u64, x: f32| {
+            let now = t + ms(n * 11);
+            s.gaze(Some(towards(x, 0.0)), 1 + n as i64 * 11_000_000, now);
+            let l = s.look(2, now).unwrap();
+            let p = place(l.dir, (1.0, 1.0), [0.0; 2]).unwrap();
+            (n % 3 == 0)
+                .then(|| f.go(Some((p, l.settled)), l.landed, [0.5; 2], HALF, MOST, now))
+                .map(|at| (at, l.landed))
+        };
+        for n in 0..30 {
+            assert!(see(n, 0.0).is_none_or(|(at, _)| at == [0.5; 2]));
+        }
+        // 11 degrees to the side, less than a jump of before: there in the picture after the eyes are.
+        see(30, 0.1);
+        see(31, 0.2);
+        see(32, 0.2);
+        let (at, landed) = see(33, 0.2).unwrap();
+        assert!(landed && (at[0] - 0.6).abs() < 1e-3, "{at:?}");
+        // On it they stay, and so does the box.
+        for n in 34..90 {
+            assert!(see(n, 0.2 + 0.01 * (n as f32).sin()).is_none_or(|(now, _)| now == at));
+        }
+        // Something that goes on from there is followed by steps.
+        let mut last = at;
+        for n in 90..300 {
+            if let Some((now, landed)) = see(n, 0.2 + 0.002 * (n - 90) as f32) {
+                let by = now[0] - last[0];
+                assert!(!landed && (0.0..=MOST[0] + 1e-6).contains(&by), "{by}");
+                last = now;
+            }
+        }
+        assert!(last[0] > at[0] + 0.05);
+    }
+
+    #[test]
+    fn a_gaze_always_to_one_side_is_near_its_average() {
+        let t = Instant::now();
+        let mut s = NOTHING;
+        s.head(2, from_yaw(0.0));
+        for n in 0..50i64 {
+            s.gaze(Some(towards(0.0, -0.4)), 1 + n * 11_000_000, t);
+            let [ahead, about] = s.look(2, t).unwrap().aside();
+            assert!(ahead > 15.0 && about < 0.5, "{ahead} {about}");
+        }
+        s.gaze(Some(towards(0.0, 0.0)), 51 * 11_000_000, t);
+        let [ahead, about] = s.look(2, t).unwrap().aside();
+        assert!(ahead < 0.5 && about > 15.0, "{ahead} {about}");
     }
 
     #[test]
