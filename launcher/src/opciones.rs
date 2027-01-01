@@ -533,7 +533,7 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["veh_camera"], M, Tipo::Lista(&[
                         (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
                     ("Vista en vehículos", "View in vehicles"),
-                    ("Aparte de la de a pie. En tercera persona ves el vehículo desde atrás. Aún atraviesa las paredes.", "Apart from the one on foot. In third person you see the vehicle from behind. It still goes through walls.")),
+                    ("Aparte de la de a pie. En tercera persona ves el vehículo desde atrás.", "Apart from the one on foot. In third person you see the vehicle from behind.")),
                 op(&["veh_entry_view"], M, Tipo::Lista(&[
                         (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
                     ("Vista al subir y bajar", "View getting in and out"),
@@ -551,6 +551,13 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["third_veh_height"], M, Tipo::Numero(0.0, 4.0, 0.1, 1, "m"), 1.2,
                     ("Altura sobre el vehículo", "Height over the vehicle"),
                     ("En tercera persona, cuánto queda por encima.", "In third person, how far above.")),
+                op(&["third_place"], M, Tipo::Lista(&[
+                        (("La del juego", "The game's"), 1.0, "game|juego"), (("La del mod", "The mod's"), 0.0, "own|mod|propia")]), 1.0,
+                    ("Sitio de la vista desde atrás", "Place of the view from behind"),
+                    ("La del juego: donde está la cámara del propio juego, que no se mete en las paredes (las distancias de arriba no cuentan). Tu cabeza sigue girando la vista.", "The game's: where the game's own camera is, which stays out of walls (the distances above do not count). Your head still turns the view.")),
+                op(&["third_walls"], M, SI, ON,
+                    ("La vista del mod evita paredes", "The mod's view avoids walls"),
+                    ("Con el sitio del mod, la vista se acerca ante un muro o se va a un lado; sin sitio, subir y bajar se ve en primera persona.", "With the mod's place, the view comes in before a wall or goes to a side; with no room, getting in and out is seen in first person.")),
                 op(&["crash_cinematic"], M, SI, ON,
                     ("Escena de los choques", "Crash shot"),
                     ("Tras un choque fuerte ves la cámara lenta del juego en la pantalla plana. Apagado, sigues en primera persona.", "After a hard crash you see the game's slow motion on the flat screen. Off, you stay in first person.")),

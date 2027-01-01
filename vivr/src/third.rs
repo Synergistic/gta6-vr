@@ -17,8 +17,8 @@
 //! In a vehicle the anchor is behind and above the vehicle's own place, by the heading the view
 //! has there (the vehicle's, level, when the cockpit view is on: lib.rs, `cockpit_frame`), further
 //! away. Getting in or out with both views from behind, the anchor goes from one place to the other
-//! in a moment ([`Glide`]) and does not jump. Nothing stops the view at a wall yet, on foot or in a
-//! vehicle: it goes through them.
+//! in a moment ([`Glide`]) and does not jump. Walls: clearway.rs (`third_place`, `third_walls`)
+//! takes the game's own camera's place instead of this one, or holds this one before a wall.
 //!
 //! No game calls here: lib.rs gives the numbers (tested below).
 

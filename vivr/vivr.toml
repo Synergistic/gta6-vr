@@ -42,12 +42,27 @@ third_side = 0.30
 #           still steers with a grip closed where the wheel would be: turn it off in the host's
 #           settings if it gets in the way). The radar stays on the HUD panel. With both views
 #           "third", getting in or out the view goes from one place to the other in under a
-#           second; with one of each it changes at once. No wall or obstacle stops the view yet.
+#           second; with one of each it changes at once. Walls: see third_place below.
 veh_camera = "first"
 # With veh_camera = "third": how far behind the vehicle's middle the view is (2.0 to 12.0 m) and
 # how far above it (0.0 to 4.0 m).
 third_veh_distance = 5.0
 third_veh_height = 1.2
+# Where a view from behind is (camera, veh_camera and veh_entry_view = "third"), so that it is
+# not inside a wall:
+# "game" = where the game's own camera is: the game keeps it out of walls. Only its place is
+#          taken (nearer at once, further away slowly), never its turn: your head turns the view
+#          and the horizon stays level. The distances above do not count then. When the game's
+#          camera does not read as one from behind (nearer than 1 m to the character's eyes at the
+#          start, or further than 10 m on foot and 15 m in a vehicle), the view is as with "own".
+# "own"  = at the distances above, as before.
+third_place = "game"
+# With the "own" place: the mod looks whether the way to the view is free (the map, vehicles
+# standing still, doors). Before a wall the view comes in at once and goes back out slowly; with
+# less than 1.5 m of room behind it goes to a side or above. With no room at all, a getting in or
+# out (veh_entry_view) is seen with your own eyes, and camera / veh_camera stay as near as the
+# wall lets them. false = the view goes through walls, as before.
+third_walls = true
 # The game's slow-motion shot after a hard crash in a vehicle (VR menu: Vehicles > Outside views > Crash cinematic).
 # The mod knows it by the game's clock (seated in a vehicle, with no menu and no weapon wheel
 # open, the clock running at about half its usual rate or less for half a second) right after

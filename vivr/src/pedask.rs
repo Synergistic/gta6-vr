@@ -178,8 +178,10 @@ pub static ENTERING: Ask = Ask::new(
     Some(157),
 );
 
-/// The task of a hotwire, once a log has told its number (the `vr car: entry:` line lists what
-/// runs in the seat with the engine off): `None` until then, and nothing is asked.
+/// The task of a hotwire, once the log has told its number: `None` until then, and nothing is
+/// asked. One hotwire (31-12-2026) had 46, 153, 156 and 157 running in the seat with the engine
+/// off, with no plain sitting there to compare: the `vr car: in the seat:` line ([`SeatWatch`])
+/// says for each how long it ran and whether it ended when the engine started.
 pub const HOTWIRE_TASK: Option<u16> = None;
 
 /// `GET_IS_TASK_ACTIVE(Handle ped, int)` with any number, right now (`None`: the command is not
@@ -268,9 +270,153 @@ impl Sweep {
     }
 }
 
+/// The tasks a [`SeatWatch`] follows at most.
+pub const WATCHED: usize = 8;
+
+/// The tasks that run in the seat with the engine off (found by a [`Sweep`]), each asked at every
+/// call from then on: in how many of the asks it ran before the engine started, from when to when,
+/// and in how many after. A hotwire's own task runs for all of the hotwire and is over when the
+/// engine starts; what runs for any sitting in a vehicle goes on after it.
+#[derive(Clone, Copy, Debug)]
+pub struct SeatWatch {
+    ids: [u16; WATCHED],
+    n: usize,
+    /// With the engine off: asks, asks in which it ran, and when it ran first and last (ms).
+    asked: [u16; WATCHED],
+    ran: [u16; WATCHED],
+    first_ms: [u32; WATCHED],
+    last_ms: [u32; WATCHED],
+    /// After the engine started.
+    after_asked: [u16; WATCHED],
+    after_ran: [u16; WATCHED],
+}
+
+impl SeatWatch {
+    pub const NEW: SeatWatch = SeatWatch {
+        ids: [0; WATCHED],
+        n: 0,
+        asked: [0; WATCHED],
+        ran: [0; WATCHED],
+        first_ms: [0; WATCHED],
+        last_ms: [0; WATCHED],
+        after_asked: [0; WATCHED],
+        after_ran: [0; WATCHED],
+    };
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    /// `task` is followed from now on (if there is room, and it is not yet).
+    pub fn add(&mut self, task: u16) {
+        if self.n < WATCHED && !self.ids[..self.n].contains(&task) {
+            self.ids[self.n] = task;
+            self.n += 1;
+        }
+    }
+
+    /// One ask of the task at place `i`: whether it runs, with the engine on or off, `ms` after
+    /// the character was in.
+    pub fn note(&mut self, i: usize, runs: bool, engine: bool, ms: u32) {
+        if i >= self.n {
+            return;
+        }
+        if engine {
+            self.after_asked[i] = self.after_asked[i].saturating_add(1);
+            self.after_ran[i] = self.after_ran[i].saturating_add(u16::from(runs));
+        } else {
+            self.asked[i] = self.asked[i].saturating_add(1);
+            if runs {
+                if self.ran[i] == 0 {
+                    self.first_ms[i] = ms;
+                }
+                self.last_ms[i] = ms;
+                self.ran[i] = self.ran[i].saturating_add(1);
+            }
+        }
+    }
+
+    /// One call: every task followed is asked of `ped`.
+    ///
+    /// # Safety
+    /// As [`Ask::look`].
+    pub unsafe fn step(&mut self, ped: usize, engine: bool, ms: u32) {
+        for i in 0..self.n {
+            match task_active(ped, self.ids[i]) {
+                Some(runs) => self.note(i, runs, engine, ms),
+                None => return,
+            }
+        }
+    }
+
+    /// For the log (not on a per-frame path): each task and what was seen of it.
+    pub fn line(&self) -> alloc::string::String {
+        let mut s = alloc::string::String::new();
+        for i in 0..self.n {
+            if i > 0 {
+                s += "; ";
+            }
+            s += &alloc::format!(
+                "task {} ran in {} of {} asks with the engine off",
+                self.ids[i],
+                self.ran[i],
+                self.asked[i]
+            );
+            if self.ran[i] > 0 {
+                s += &alloc::format!(
+                    " ({:.1} to {:.1} s after getting in)",
+                    self.first_ms[i] as f32 / 1000.0,
+                    self.last_ms[i] as f32 / 1000.0
+                );
+            }
+            s += &match (self.after_asked[i], self.after_ran[i]) {
+                (0, _) => alloc::string::String::from(", not asked with it on"),
+                (a, 0) => alloc::format!(", in none of {a} with it on (over when it started)"),
+                (a, r) => alloc::format!(", in {r} of {a} with it on (goes on)"),
+            };
+        }
+        s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seat_watch_tells_a_task_that_ends_with_the_engine_from_one_that_goes_on() {
+        let mut w = SeatWatch::NEW;
+        assert!(w.is_empty());
+        for t in [46, 157, 46] {
+            w.add(t);
+        }
+        // 46 runs all the time; 157 from 1 s to 3 s, and not after the engine started at 4 s.
+        for ms in (0..4000).step_by(500) {
+            w.note(0, true, false, ms);
+            w.note(1, (1000..=3000).contains(&ms), false, ms);
+        }
+        for ms in (4000..5000).step_by(500) {
+            w.note(0, true, true, ms);
+            w.note(1, false, true, ms);
+        }
+        // A place that is not there changes nothing.
+        w.note(5, true, false, 0);
+        let line = w.line();
+        assert!(
+            line.contains("task 46 ran in 8 of 8 asks with the engine off (0.0 to 3.5 s after getting in), in 2 of 2 with it on (goes on)"),
+            "{line}"
+        );
+        assert!(
+            line.contains("task 157 ran in 5 of 8 asks with the engine off (1.0 to 3.0 s after getting in), in none of 2 with it on (over when it started)"),
+            "{line}"
+        );
+        // No more than fit.
+        for t in 200..240 {
+            w.add(t);
+        }
+        assert_eq!(w.n, WATCHED);
+    }
 
     #[test]
     fn a_sweep_tells_what_runs_only_at_the_door() {

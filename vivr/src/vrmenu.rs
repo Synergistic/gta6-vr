@@ -329,6 +329,9 @@ static PICTURE_ROWS: &[Item] = &[
         "How deep the 3D looks. 0 is flat, 1 is as in real life."),
     flag("More depth far away", "stereo_far_depth", H, false,
         "More depth on people and streets, about the same on your hands. Does nothing at strength 0."),
+    // (In the file 0 to 8: another number is shown as the nearer of the two and stays until this is changed.)
+    pick("Calm edges", "stereo_smooth", H, &[("Off", 0.0, "0"), ("On", 3.0, "3")], 0.0,
+        "Less flicker round poles and people. The background right beside them is stretched a little. Does nothing at strength 0."),
     page("Size of the view", VIEW_SIZE, "How wide and high the game draws. Less is sharper."),
     // (In the file the box's width, 0.3 to 0.7: another one reads as On and stays until this is changed.)
     pick("Sharp middle", "dlss_center", H, &[("Off", 0.0, "0"), ("On", 0.5, "0.5")], 0.0,
@@ -2830,10 +2833,11 @@ mod tests {
     #[test]
     fn every_page_fits_and_every_text_is_short() {
         for (n, p) in PAGES.iter().enumerate() {
-            // No scrolling at "Large", but for the first page and the weapon's; never at "Normal".
+            // No scrolling at "Large", but for the first page, the picture's and the weapon's; never
+            // at "Normal".
             let most = match n as u8 {
                 0 => 8,
-                ADJUST => 7,
+                PICTURE | ADJUST => 7,
                 _ => visible_rows(1.5),
             };
             assert!(!p.rows.is_empty() && p.rows.len() <= most, "{}", p.title);
@@ -2901,7 +2905,10 @@ mod tests {
         assert_eq!(main[main.len() - 1].kind, Kind::Act(Act::Exit));
         // The settings changed most are one page away.
         for (page, keys) in [
-            (PICTURE, &["stereo_strength", "stereo_far_depth"][..]),
+            (
+                PICTURE,
+                &["stereo_strength", "stereo_far_depth", "stereo_smooth"][..],
+            ),
             (FOOT, &["camera", "body_with_view"][..]),
             (VEHICLES, &["veh_camera", "veh_eye_up", "veh_ride"][..]),
         ] {

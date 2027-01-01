@@ -81,6 +81,7 @@ mod cadence;
 mod camfind;
 mod car;
 mod carry;
+mod clearway;
 mod climb;
 mod control;
 mod door;
@@ -1239,6 +1240,64 @@ impl EntryLog {
     };
 }
 
+/// (`third_place`, `third_walls`) Where the view of one getting in or out was, for its log line:
+/// calls with the game's camera's place and with the settings' own, the nearest and the furthest
+/// it was from the character's eyes (m), the game's camera's distance when it was not taken, and
+/// whether no place had room.
+#[derive(Clone, Copy)]
+struct EntryCam {
+    game: u32,
+    own: u32,
+    unchecked: u32,
+    near: f32,
+    far: f32,
+    game_bad: Option<f32>,
+    no_room: bool,
+}
+
+impl EntryCam {
+    const NEW: EntryCam = EntryCam {
+        game: 0,
+        own: 0,
+        unchecked: 0,
+        near: f32::INFINITY,
+        far: 0.0,
+        game_bad: None,
+        no_room: false,
+    };
+
+    fn line(&self) -> String {
+        let mut s = String::from(" | the view's place: ");
+        if self.game + self.own + self.unchecked == 0 {
+            s += "no picture from behind";
+        } else {
+            s += &alloc::format!(
+                "the game's camera in {} calls, the settings' place with the mod's look in {}, unchecked in {}; {:.2} to {:.2} m from the character's eyes",
+                self.game, self.own, self.unchecked, self.near, self.far
+            );
+        }
+        if let Some(d) = self.game_bad {
+            s += &alloc::format!(
+                "; the game's camera was not taken at {d:.2} m from the eyes (not one from behind)"
+            );
+        } else if !clearway::game() {
+            s += "; third_place = own";
+        }
+        if self.no_room {
+            s += "; no room behind, to the sides or above: the player's own eyes";
+        }
+        s
+    }
+}
+
+/// (`veh_entry_view`) The tasks in the seat are watched this long after the engine started, and
+/// this long in all (us).
+const SEAT_AFTER_US: u64 = 2_000_000;
+const SEAT_MOST_US: u64 = 40_000_000;
+/// The tasks that ran in the seat during the one hotwire looked at (31-12-2026): followed from the
+/// first call in the seat (pedask.rs `SeatWatch`); others are added as a sweep finds them.
+const SEAT_FIRST: [u16; 4] = [46, 153, 156, 157];
+
 /// The on-foot tasks are gone through this many times a session (pedask.rs `Sweep`).
 const FOOT_SWEEPS: u32 = 20;
 /// (`veh_exit_out`) The vehicle left is the one of this call (us), and the button for getting
@@ -1552,35 +1611,58 @@ fn stand_direction(
     (face, wrap_angle(face - heading).abs() > STAND_ARRIVED)
 }
 
+/// The head bone's height (m, the ped's axes) from which the character stands, and down to which
+/// it is crouched: read in the logs, 0.54 to 0.66 standing and about -0.02 in the game's crouch.
+const CROUCH_BONE_UP_M: f32 = 0.45;
+const CROUCH_BONE_DOWN_M: f32 = 0.10;
+
 /// For the log, once each time the character goes into a crouch on foot or comes up from it:
 /// what went before. `head`: the head bone's height (m, the ped's axes); `ago`: how long ago
 /// (ms) B on the right controller and a stick's click were last down (`None`: never);
 /// `up`: the headset above where the player stands straight (m); `posed`: this mod holds the
-/// body lowered or bent with the headset.
+/// body lowered or bent with the headset; `began`: how long ago (ms) the head bone itself was
+/// last on the other side (up before a crouch, down before standing up: the line comes later,
+/// when the gliding eye point has followed it); `menu`: how long ago (ms) the VR menu was last
+/// open (`None`: never). All times are said to 0.1 s.
 fn crouch_line(
     down: bool,
     head: f32,
     ago: [Option<u64>; 2],
     up: Option<f32>,
     posed: bool,
+    began: Option<u64>,
+    menu: Option<u64>,
 ) -> String {
+    let s = |ms: u64| ms as f32 / 1000.0;
     let button = |name: &str, ago: Option<u64>| match ago {
         // (The game's crouch follows its button within a second or so.)
-        Some(ms) if ms <= 3000 => alloc::format!("{name} was down {ms} ms before"),
-        Some(ms) => alloc::format!("{name} was last down {} s before", ms / 1000),
+        Some(ms) if ms <= 3000 => alloc::format!("{name} was down {:.1} s before", s(ms)),
+        Some(ms) => alloc::format!("{name} was last down {:.1} s before", s(ms)),
         None => alloc::format!("{name} was never down"),
     };
     let asked = ago.iter().any(|a| a.is_some_and(|ms| ms <= 3000));
     alloc::format!(
-        "vr crouch: the character {} (head bone at {:.2}): {}, {}{}; the headset is {}; this mod {}",
+        "vr crouch: the character {} (head bone at {:.2}; {}): {}, {}{}; the VR menu {}; the headset is {}; this mod {}",
         if down { "went into a crouch" } else { "is up again" },
         head,
+        match (began, down) {
+            (Some(ms), true) => alloc::format!("the bone itself was last up {:.1} s before", s(ms)),
+            (Some(ms), false) => {
+                alloc::format!("the bone itself was last down {:.1} s before", s(ms))
+            }
+            (None, _) => String::from("the bone itself was not seen on the other side"),
+        },
         button("B on the right controller", ago[0]),
         button("a stick's click", ago[1]),
         if asked {
             ""
         } else {
             " (no button of the controllers: a real pad, the game itself, or this mod's own lowered body read as the game's)"
+        },
+        match menu {
+            Some(0) => String::from("is open"),
+            Some(ms) => alloc::format!("was last open {:.1} s before", s(ms)),
+            None => String::from("was never open"),
         },
         match up {
             Some(u) if u >= 0.0 => alloc::format!("{u:.2} m above standing straight"),
@@ -2974,6 +3056,11 @@ struct Frame {
     crouch_b_us: u64,
     crouch_stick_us: u64,
     crouch_up: Option<f32>,
+    /// And when the head bone itself was last up and last down (us; 0: never), and when the VR
+    /// menu was last open.
+    crouch_high_us: u64,
+    crouch_low_us: u64,
+    crouch_menu_us: u64,
     calib_msg: Option<String>,
     follow_us: u64,
     /// A line for the log, written by the timer; when the last periodic one was made; the last
@@ -3107,6 +3194,27 @@ struct Frame {
     /// Getting in or out with the view from behind in both: the anchor on its way between its
     /// two places.
     third_glide: third::Glide,
+    /// (`third_place`, `third_walls`, clearway.rs) The view's place as the walls leave it: the
+    /// settings' own and the game's camera's, eased; the view's place of the last call (from the
+    /// character's own place), held for a call without a look; since when nothing says where it
+    /// may be (us, 0: something does); and what gave it last (0 nothing, 1 the game's camera,
+    /// 2 the settings' place with a look, 3 that place unchecked).
+    third_held: clearway::Held,
+    third_game: clearway::Place,
+    third_view: Option<Vec3>,
+    third_lost_us: u64,
+    third_src: u8,
+    /// A view from behind may come soon (the enter button by a vehicle, or seated and slow): the
+    /// script is asked to look before it does. And this getting in or out found no room.
+    room_soon: bool,
+    entry_no_room: bool,
+    entry_cam: EntryCam,
+    /// (`veh_entry_view`) The tasks in the seat, each followed from the getting in on (us, 0:
+    /// not), when the engine was first on, and the sweep's passes at the last call.
+    seat_watch: pedask::SeatWatch,
+    seat_in_us: u64,
+    seat_engine_us: u64,
+    seat_passes: u32,
     /// (`veh_lean_hide`) The character leaned into the picture at the last call (car.rs).
     leans: car::Lean,
     /// (`veh_entry_hide`) The character's trunk was in the view's way at the last call (car.rs).
@@ -3350,6 +3458,9 @@ impl Frame {
             crouch_b_us: 0,
             crouch_stick_us: 0,
             crouch_up: None,
+            crouch_high_us: 0,
+            crouch_low_us: 0,
+            crouch_menu_us: 0,
             calib_msg: None,
             follow_us: 0,
             note: None,
@@ -3422,6 +3533,18 @@ impl Frame {
             third_z: third::Height::NEW,
             third_us: 0,
             third_glide: third::Glide::NEW,
+            third_held: clearway::Held::NEW,
+            third_game: clearway::Place::NEW,
+            third_view: None,
+            third_lost_us: 0,
+            third_src: 0,
+            room_soon: false,
+            entry_no_room: false,
+            entry_cam: EntryCam::NEW,
+            seat_watch: pedask::SeatWatch::NEW,
+            seat_in_us: 0,
+            seat_engine_us: 0,
+            seat_passes: 0,
             leans: car::Lean::NEW,
             entry_hides: car::EntryHide::NEW,
             bumps: bumps::Bumps::NEW,
@@ -4446,6 +4569,9 @@ impl Frame {
         }
         if (left | right) & fingers::BTN_STICK != 0 {
             self.crouch_stick_us = now_us.max(1);
+        }
+        if vrmenu::is_open() {
+            self.crouch_menu_us = now_us.max(1);
         }
         let b_held = self.target.is_some_and(|t| !t.on_foot) && right & fingers::BTN_FACE2 != 0;
         if !b_held {
@@ -5524,14 +5650,28 @@ impl Frame {
             ride::set_ducked(crouched && !pedask::SWIMMING.yes(now_us), now_us);
             // Once each time the character goes down or comes up on foot: what went before, for
             // the log (a crouch nobody asked for was reported).
+            // (The head bone itself: the eye point that `crouched` is read from glides after it.)
+            if let Some(z) = head.map(|h| h.z).filter(|z| z.is_finite() && t.on_foot) {
+                if z >= CROUCH_BONE_UP_M {
+                    self.crouch_high_us = now_us.max(1);
+                } else if z <= CROUCH_BONE_DOWN_M {
+                    self.crouch_low_us = now_us.max(1);
+                }
+            }
             if crouched != self.crouch_was && t.on_foot {
+                let ago = |at: u64| (at != 0).then(|| now_us.saturating_sub(at) / 1000);
                 let line = crouch_line(
                     crouched,
                     anchor.map_or(f32::NAN, |a| a.z),
-                    [self.crouch_b_us, self.crouch_stick_us]
-                        .map(|at| (at != 0).then(|| now_us.saturating_sub(at) / 1000)),
+                    [self.crouch_b_us, self.crouch_stick_us].map(ago),
                     self.crouch_up,
                     body::posed_away(),
+                    ago(if crouched {
+                        self.crouch_high_us
+                    } else {
+                        self.crouch_low_us
+                    }),
+                    ago(self.crouch_menu_us),
                 );
                 self.lead_note = Some(match self.lead_note.take() {
                     Some(before) => alloc::format!("{before} || {line}"),
@@ -6312,6 +6452,11 @@ impl Frame {
             self.third_z = third::Height::NEW;
             self.third_us = 0;
             self.third_glide = third::Glide::NEW;
+            self.third_held.forget();
+            self.third_game.forget();
+            self.third_view = None;
+            self.third_lost_us = 0;
+            self.third_src = 0;
             self.third_seated = self.target.is_some_and(|t| !t.on_foot);
             self.third_failing_us = 0;
             if !on {
@@ -6337,6 +6482,9 @@ impl Frame {
             self.entry_door = car::EntryDoor::NEW;
             self.door_veh = None;
             self.entry_view_on = false;
+            self.room_soon = false;
+            self.entry_no_room = false;
+            self.seat_in_us = 0;
             return false;
         };
         let inside = self.car.is_inside();
@@ -6345,6 +6493,7 @@ impl Frame {
             self.exit_press_us = now_us.max(1);
         }
         if !set && !self.entry_view_on {
+            self.room_soon = false;
             return false;
         }
         let veh = self.ride_veh;
@@ -6388,14 +6537,28 @@ impl Frame {
         if set && self.entry_view.getting_in() && !was_in {
             self.entry_log.in_us = now_us.max(1);
             self.tasks_seat = pedask::Sweep::NEW;
+            self.seat_watch = pedask::SeatWatch::NEW;
+            for task in SEAT_FIRST {
+                self.seat_watch.add(task);
+            }
+            self.seat_in_us = now_us.max(1);
+            self.seat_engine_us = 0;
+            self.seat_passes = 0;
         }
-        if seated && inside && !seen.engine && viper_rt::engine::plausible(t.ped) {
-            // What runs in the seat with the engine off, for the log (a hotwire's task).
-            // SAFETY: inside the hook; the local player's ped (checked above), plausible.
-            unsafe { self.tasks_seat.step(t.ped, 40) };
-        }
+        self.seat_watch_now(t, inside, seen.engine, now_us);
         let at_door = self.entry_door_now(set, t, inside, busy, now_us);
-        let on = seated || at_door;
+        // (`third_place`, `third_walls`) Only with a place for the view that is known to be free:
+        // no picture from behind is drawn before that is known, and with none this getting in or
+        // out is seen with the player's own eyes to its end.
+        let wish = seated || at_door;
+        if !wish {
+            self.entry_no_room = false;
+        }
+        let on = wish && !self.entry_no_room && self.entry_place_ok(t, now_us);
+        self.room_soon = set
+            && !self.entry_no_room
+            && clearway::on()
+            && (wish || self.entry_door.watches() || (inside && speed.is_finite() && speed < 3.0));
         if on != self.entry_view_on {
             self.entry_view_on = on;
             if cfg.veh_fade {
@@ -6413,6 +6576,165 @@ impl Frame {
             }
         }
         on
+    }
+
+    /// (`veh_entry_view`) One hook call: the tasks that run in the seat with the engine off are
+    /// followed from the getting in until the engine has been on for a moment, and then told in
+    /// the log (pedask.rs `SeatWatch`): which of them is a hotwire's is read from those lines.
+    fn seat_watch_now(&mut self, t: Target, inside: bool, engine: bool, now_us: u64) {
+        if self.seat_in_us == 0 {
+            return;
+        }
+        if engine && self.seat_engine_us == 0 {
+            self.seat_engine_us = now_us.max(1);
+        }
+        let since = now_us.saturating_sub(self.seat_in_us);
+        let over = !inside
+            || since > SEAT_MOST_US
+            || (self.seat_engine_us != 0
+                && now_us.saturating_sub(self.seat_engine_us) > SEAT_AFTER_US)
+            || !viper_rt::engine::plausible(t.ped);
+        if over {
+            let engine = match self.seat_engine_us {
+                0 => String::from("the engine did not start"),
+                e => alloc::format!(
+                    "the engine was on {:.1} s after getting in",
+                    e.saturating_sub(self.seat_in_us) as f32 / 1e6
+                ),
+            };
+            self.car_say(alloc::format!(
+                "vr car: in the seat: {engine} (watched {:.1} s{}) | {}",
+                since as f32 / 1e6,
+                if inside {
+                    ""
+                } else {
+                    ", until the character was out"
+                },
+                self.seat_watch.line()
+            ));
+            self.seat_in_us = 0;
+            return;
+        }
+        if !engine {
+            // What else runs in the seat with the engine off (a hotwire's task).
+            // SAFETY: inside the hook; the local player's ped (checked by the caller), plausible.
+            unsafe { self.tasks_seat.step(t.ped, 40) };
+            if self.tasks_seat.passes != self.seat_passes {
+                self.seat_passes = self.tasks_seat.passes;
+                let mut only = [0u16; pedask::WATCHED];
+                let n = self.tasks_seat.only_here(&self.tasks_foot, &mut only);
+                for task in &only[..n.min(only.len())] {
+                    self.seat_watch.add(*task);
+                }
+            }
+        }
+        // SAFETY: as above.
+        unsafe {
+            self.seat_watch.step(
+                t.ped,
+                engine,
+                (since / 1000).min(u64::from(u32::MAX)) as u32,
+            )
+        };
+    }
+
+    /// (`third_place`) The game's own camera from the character's eyes (world axes, m): it goes
+    /// on behind the character or the vehicle while the mod's camera is on the screen. `None`:
+    /// not asked for, the weapon wheel is open (the game's camera is on the screen then, and is
+    /// ours), or numbers that do not read.
+    fn game_cam_from(&self, t: Target) -> Option<Vec3> {
+        if !clearway::game()
+            || self.wheel != wheel::Phase::Off
+            || !viper_rt::engine::plausible(t.ped)
+        {
+            return None;
+        }
+        // SAFETY: GET_GAMEPLAY_CAM_COORD takes no arguments and returns a Vec3 (two result
+        // slots), as GET_GAMEPLAY_CAM_ROT read at every call; inside the hook. `t.ped` is the
+        // local player's ped (checked by the callers), plausible.
+        let (cam, at) = unsafe {
+            (
+                raw::call(&cmd::GET_GAMEPLAY_CAM_COORD, &Args::new(), 2).vec3(),
+                viper_rt::engine::position(t.ped),
+            )
+        };
+        let v = cam - at - Vec3::new(0.0, 0.0, t.base.z);
+        v.is_finite().then_some(v)
+    }
+
+    /// The view from behind as the settings place it (third.rs), with the view's heading
+    /// `heading` and the character at `at`: the pivot it hangs from (over the character on foot,
+    /// over the vehicle's place seated), from the character's own place, and the view from the
+    /// pivot (world axes, m).
+    fn third_own(&self, t: Target, heading: f32, at: Vec3) -> (Vec3, Vec3) {
+        let cfg = self.config;
+        if t.on_foot {
+            let pivot = Vec3::new(0.0, 0.0, t.base.z);
+            return (
+                pivot,
+                third::anchor(heading, t.base.z, cfg.third_shape()) - pivot,
+            );
+        }
+        let veh = self.ride_veh;
+        let from = if veh != 0 && viper_rt::engine::plausible(veh) {
+            // SAFETY: the vehicle the game gave as the player's on this call (`cockpit_frame`),
+            // checked to read as an entity.
+            unsafe { viper_rt::engine::position(veh) - at }
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+        // (Too far for the arm, a ship's wheel, or not the player's vehicle: the view is behind
+        // the character's own place then.)
+        let from = if from.is_finite() && from.length() < third::VEHICLE_MOST_M {
+            from
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+        let pivot = from + Vec3::new(0.0, 0.0, cfg.third_veh_height);
+        let view =
+            third::anchor_vehicle(from, heading, cfg.third_veh_distance, cfg.third_veh_height);
+        (pivot, view - pivot)
+    }
+
+    /// (`third_place`, `third_walls`) Whether a view from behind for a getting in or out has a
+    /// place that is known to be free now: the game's camera reads as one from behind, or the
+    /// script's look found room for the settings' place. While none is known yet, no; once it is
+    /// known that there is none, no for all of this getting in or out (said in the log once).
+    fn entry_place_ok(&mut self, t: Target, now_us: u64) -> bool {
+        let seated = !t.on_foot;
+        let going = self.entry_view_on;
+        let game = self.game_cam_from(t);
+        let start = !(going && self.third_src == 1);
+        if game.is_some_and(|v| clearway::sane(v, seated, start)) {
+            return true;
+        }
+        if let Some(v) = game {
+            self.entry_cam.game_bad = Some(v.length());
+        }
+        if !clearway::on() {
+            // (As it was before these settings: the settings' place, whatever is there.)
+            return true;
+        }
+        let known = match clearway::room(now_us).filter(|r| r.seated == seated) {
+            Some(r) => Some(r.way < clearway::NONE),
+            // A call or two without a look (getting into the seat: another place to look at).
+            None if going
+                && (self.third_lost_us == 0
+                    || now_us.saturating_sub(self.third_lost_us) < clearway::FRESH_US) =>
+            {
+                return true
+            }
+            None if going => Some(false),
+            None => None,
+        };
+        if known == Some(false) {
+            self.entry_no_room = true;
+            self.entry_cam.no_room = true;
+            self.car_say(String::from(
+                "vr car: veh_entry_view: no free place for a view from behind here (the game's camera does not read as one, and the mod's look found no room behind, to the sides or above, or got no answer): this one is seen with the player's own eyes",
+            ));
+        }
+        known == Some(true)
     }
 
     /// (`veh_entry_view = "third"`) One hook call of the part at the door (car.rs `EntryDoor`):
@@ -6522,6 +6844,8 @@ impl Frame {
     fn entry_told(&mut self, now_us: u64) {
         let log = core::mem::replace(&mut self.entry_log, EntryLog::NEW);
         if log.door.is_none() && log.in_us == 0 {
+            // (A getting out: no line, and its view's place is not the next getting in's.)
+            self.entry_cam = EntryCam::NEW;
             return;
         }
         let ms = |us: u64| us.saturating_sub(log.press_us) / 1000;
@@ -6573,6 +6897,7 @@ impl Frame {
             line += &alloc::format!(" {task}");
         }
         line += &alloc::format!(" ({n}; asked {} times)", self.tasks_seat.passes);
+        line += &core::mem::replace(&mut self.entry_cam, EntryCam::NEW).line();
         self.car_say(line);
     }
 
@@ -6836,32 +7161,92 @@ impl Frame {
             )
         };
         let lift = self.third_z.step(at.z, dt);
-        let cfg = self.config;
-        // Where the view belongs, from the character's own place: behind the character on foot,
-        // behind the vehicle's place seated (the character's, if the vehicle does not read).
-        let veh = self.ride_veh;
-        let arm = self.applied_off.and_then(|o| {
-            let goal = if t.on_foot {
-                third::anchor(heading, o.z, cfg.third_shape())
+        let seated = !t.on_foot;
+        let eyes = Vec3::new(0.0, 0.0, t.base.z);
+        // Where the view is, from the character's own place.
+        // (`third_place`) The game's own camera's place, while it reads as a camera from behind:
+        // the game keeps it out of walls. Only its place; nearer at once, further away slowly.
+        let game = self.game_cam_from(t);
+        let taken = game.filter(|v| clearway::sane(*v, seated, self.third_src != 1));
+        let (view, lift) = if let Some(v) = taken {
+            self.third_src = 1;
+            self.third_lost_us = 0;
+            self.third_held.forget();
+            self.third_glide = third::Glide::NEW;
+            (Some(eyes + self.third_game.step(v, dt)), 0.0)
+        } else {
+            if let (Some(v), true) = (game, self.entry_view_on) {
+                self.entry_cam.game_bad = Some(v.length());
+            }
+            self.third_game.forget();
+            // The settings' place: behind the character on foot, behind the vehicle's place
+            // seated. (`third_walls`) As far along it as the script's last look found free.
+            let (pivot, goal) = self.third_own(t, heading, at);
+            let walls = clearway::on();
+            let room = if walls {
+                clearway::set_want(
+                    Some(clearway::Want {
+                        from: at + pivot,
+                        goal,
+                        seated,
+                    }),
+                    now_us,
+                );
+                clearway::room(now_us).filter(|r| r.seated == seated)
             } else {
-                let from = if veh != 0 && viper_rt::engine::plausible(veh) {
-                    // SAFETY: the vehicle the game gave as the player's on this call
-                    // (`cockpit_frame`), checked to read as an entity.
-                    unsafe { viper_rt::engine::position(veh) - at }
-                } else {
-                    Vec3::new(0.0, 0.0, 0.0)
-                };
-                // (Too far for the arm, a ship's wheel, or not the player's vehicle: the view is
-                // behind the character's own place then.)
-                let from = if from.is_finite() && from.length() < third::VEHICLE_MOST_M {
-                    from
-                } else {
-                    Vec3::new(0.0, 0.0, 0.0)
-                };
-                third::anchor_vehicle(from, heading, cfg.third_veh_distance, cfg.third_veh_height)
+                None
             };
-            // Getting in or out, the anchor goes over in a moment (only its place).
-            let view = self.third_glide.step(!t.on_foot, goal, dt);
+            let place = match room {
+                Some(r) => {
+                    self.third_src = 2;
+                    Some(pivot + self.third_held.step(goal, r, dt))
+                }
+                None if !walls => {
+                    self.third_src = 3;
+                    Some(pivot + goal)
+                }
+                None => None,
+            };
+            let view = match place {
+                Some(p) => {
+                    self.third_lost_us = 0;
+                    // Getting in or out, the anchor goes over in a moment (only its place).
+                    Some(self.third_glide.step(seated, p, dt))
+                }
+                None => {
+                    // No look for this place (yet): the view stays where it was. If none comes,
+                    // a getting in or out goes back to the player's own eyes (`entry_place_ok`);
+                    // the view chosen in the settings is where they put it, unchecked.
+                    if self.third_lost_us == 0 {
+                        self.third_lost_us = now_us.max(1);
+                    }
+                    let waited = now_us.saturating_sub(self.third_lost_us);
+                    match self.third_view {
+                        Some(v) if self.entry_view_on || waited < clearway::FRESH_US => Some(v),
+                        _ => {
+                            self.third_src = 3;
+                            Some(self.third_glide.step(seated, pivot + goal, dt))
+                        }
+                    }
+                }
+            };
+            (view, lift)
+        };
+        self.third_view = view;
+        if let (Some(v), true) = (view, self.entry_view_on) {
+            let d = (v - eyes).length();
+            if d.is_finite() {
+                let c = &mut self.entry_cam;
+                match self.third_src {
+                    1 => c.game = c.game.saturating_add(1),
+                    2 => c.own = c.own.saturating_add(1),
+                    _ => c.unchecked = c.unchecked.saturating_add(1),
+                }
+                c.near = c.near.min(d);
+                c.far = c.far.max(d);
+            }
+        }
+        let arm = self.applied_off.zip(view).and_then(|(o, view)| {
             third::arm_to(view, r * o.x + f * o.y + u * o.z, lift, self.third_moved)
         });
         viewport::set_arm(arm.map(|v| ([v.x, v.y, v.z], self.applied_fov)));
@@ -6985,6 +7370,26 @@ impl Frame {
         if self.third {
             self.third_tick(now_us, t, body_yaw, body_pitch, placed);
             return;
+        }
+        // (`third_walls`) A view from behind may come soon: the script looks at its place now,
+        // unless the game's camera gives one.
+        if self.room_soon
+            && viper_rt::engine::plausible(t.ped)
+            && !self
+                .game_cam_from(t)
+                .is_some_and(|v| clearway::sane(v, !t.on_foot, true))
+        {
+            // SAFETY: `t.ped` is the live local player ped (checked above), plausible.
+            let at = unsafe { viper_rt::engine::position(t.ped) };
+            let (pivot, goal) = self.third_own(t, body_yaw, at);
+            clearway::set_want(
+                Some(clearway::Want {
+                    from: at + pivot,
+                    goal,
+                    seated: !t.on_foot,
+                }),
+                now_us,
+            );
         }
         if !t.on_foot {
             self.room.cut(now_us);
@@ -7520,8 +7925,11 @@ impl Frame {
             screen::kept(),
             self.follow_room.line(),
             format_args!(
-                "{} | third: {:?}, changes {} ({} of them with no line of their own)",
+                "{} | view from behind: taken in by a wall {} times, another way than behind {} times, looks with no answer {} | third: {:?}, changes {} ({} of them with no line of their own)",
                 self.wall.line(),
+                self.third_held.times,
+                self.third_held.ways,
+                clearway::unknown(),
                 self.third_state,
                 self.third_changes,
                 self.third_quiet
@@ -8086,6 +8494,46 @@ fn look_ahead(g: &Game<'_>, at: Vec3, eye: Vec3) -> [Option<wall::Wall>; 2] {
     })
 }
 
+/// (clearway.rs) How far the way to a view from behind is free: the map, vehicles that stand
+/// still (not the player's own when seated), and doors (`eye_doors`). `None`: the game gave no
+/// answer.
+fn look_behind(g: &Game<'_>, want: clearway::Want, kept: Option<u8>) -> Option<clearway::Room> {
+    const STILL_MPS: f32 = 0.3;
+    let player = g.player().ok()?;
+    let own = if want.seated {
+        player.vehicle().ok().flatten().map(|v| v.entity())
+    } else {
+        None
+    };
+    let skip = own.unwrap_or_else(|| player.entity());
+    let hits = viper::query::Hits::MAP | viper::query::Hits::VEHICLES;
+    let doors = wall::doors();
+    clearway::look(want, kept, |a, b| {
+        let hit = g.raycast(a, b, hits, Some(&skip)).map_err(|_| ())?;
+        let still = hit.filter(|h| {
+            let speed = h.entity.as_ref().and_then(|e| e.speed().ok());
+            speed.is_none_or(|v| v < STILL_MPS)
+        });
+        let mut met = still.map(|h| (h.position - a).length());
+        if doors {
+            let door = wall::past_loose(a, b, |a, b| {
+                let hit = g
+                    .raycast(a, b, viper::query::Hits::OBJECTS, Some(&skip))
+                    .ok()
+                    .flatten()?;
+                let size = hit.entity.as_ref().and_then(grab::standing_box);
+                let counts = size.is_some_and(|(lo, hi)| wall::like_a_door(lo, hi));
+                Some((hit.position, hit.normal, counts))
+            });
+            if let Some((at, _)) = door {
+                let d = (at - a).length();
+                met = Some(met.map_or(d, |m| m.min(d)));
+            }
+        }
+        Ok(met)
+    })
+}
+
 /// Whether the body can go round the eyes from `at` (its middle) facing `heading`: nothing solid
 /// within its reach on any of eight sides of the eye point.
 fn room_to_turn(g: &Game<'_>, at: Vec3, heading: f32) -> bool {
@@ -8574,6 +9022,12 @@ fn register(m: &mut Mod) {
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
     wall::set_doors(bool_setting(m, "eye_doors", true));
+    clearway::set_on(bool_setting(m, "third_walls", true));
+    clearway::set_game(
+        m.setting("third_place")
+            .and_then(clearway::parse)
+            .unwrap_or(true),
+    );
     stock::set_level(f32_setting(
         m,
         "virtual_stock",
@@ -10908,6 +11362,13 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             now_us,
         );
     }
+    // What is solid behind, where the view from behind is or is about to be (clearway.rs).
+    if let Some(want) = clearway::want(now_us) {
+        let kept = clearway::room(now_us)
+            .filter(|r| r.seated == want.seated)
+            .map(|r| r.way);
+        clearway::set_room(look_behind(g, want, kept), now_us);
+    }
     let may_turn =
         cfg.turn_body && !in_vehicle && !lost_screen && !fallen && !third && !g.is_aiming();
     let by_frame = cfg.turn_smooth && cfg.every_call;
@@ -10981,17 +11442,33 @@ mod tests {
         // As it comes: on in Gamepad mode, off in Motion mode. What the player set wins.
         let cfg = Config::DEFAULT;
         // (The crouch's line names the button, or that there was none.)
-        let l = crouch_line(true, -0.02, [Some(450), Some(90_000)], Some(-0.01), false);
-        assert!(l.contains("went into a crouch (head bone at -0.02)"));
-        assert!(l.contains("B on the right controller was down 450 ms before"));
-        assert!(
-            l.contains("a stick's click was last down 90 s before; the headset is 0.01 m below")
+        let l = crouch_line(
+            true,
+            -0.02,
+            [Some(460), Some(90_040)],
+            Some(-0.01),
+            false,
+            Some(1340),
+            Some(2260),
         );
+        assert!(l.contains(
+            "went into a crouch (head bone at -0.02; the bone itself was last up 1.3 s before)"
+        ));
+        assert!(
+            l.contains("B on the right controller was down 0.5 s before"),
+            "{l}"
+        );
+        assert!(l.contains(
+            "a stick's click was last down 90.0 s before; the VR menu was last open 2.3 s before; the headset is 0.01 m below"
+        ));
         assert!(l.ends_with("leaves the body to the game") && !l.contains("no button"));
-        let l = crouch_line(true, 0.1, [None, Some(8000)], Some(0.03), true);
+        let l = crouch_line(true, 0.1, [None, Some(8000)], Some(0.03), true, None, None);
         assert!(l.contains("was never down") && l.contains("(no button of the controllers"));
+        assert!(l.contains("the VR menu was never open") && l.contains("not seen on the other"));
         assert!(l.contains("0.03 m above") && l.ends_with("bent with the headset"));
-        assert!(crouch_line(false, 0.5, [None; 2], None, false).contains("is up again"));
+        let l = crouch_line(false, 0.5, [None; 2], None, false, Some(900), Some(0));
+        assert!(l.contains("is up again") && l.contains("was last down 0.9 s before"));
+        assert!(l.contains("the VR menu is open"));
         assert!(cfg.body_with_view.is_none());
         assert!(cfg.body_with_view_in(true) && !cfg.body_with_view_in(false));
         for set in [true, false] {

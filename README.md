@@ -188,6 +188,7 @@ Some of them:
 | `veh_lean_hide` (off) | `vivr.toml` | In a vehicle, hides the torso while the character leans into your view by itself. |
 | `drawn_size` (off) | `vivr.toml` | Being tested: the characters are drawn a little smaller (Lucia) or larger (Jason) than their skeletons, so the hands end 2 to 4 cm off the controllers; this puts them on them. |
 | `veh_entry_view` (`"first"`) | `vivr.toml` | `"third"`: getting into a vehicle (from the door on, and hotwiring) and out of it is seen from behind; seated, the view is first person again. |
+| `third_place` (`"game"`) | `vivr.toml` | Being tested: a view from behind (`camera`, `veh_camera`, `veh_entry_view`) is where the game's own camera is, which the game keeps out of walls; your head still turns it. `"own"`: at the distances of the settings, held before walls by the mod's own look (`third_walls`, on). |
 | `veh_exit_out` (off) | `vivr.toml` | Getting out of a car stays first person, with the view turned at once to face away from the car; never from behind. |
 | `veh_ride` (`"medium"`) | `vivr.toml` | Driving, the vehicle's fast shaking on bumps is kept out of the view (`"off"`, `"low"`, `"medium"`, `"high"`); your own head is never smoothed. |
 | `veh_entry_hide` (on) | `vivr.toml` | Getting in, hides the torso until your view and the character's head are together again. |
