@@ -536,6 +536,55 @@ fn steadied_moves_keep_the_bend_still() {
     }
 }
 
+/// `stereo_steady`: what comes closer is not left behind: its moves, which grow with every picture, are those it
+/// has without.
+#[test]
+fn steadied_moves_keep_up_with_what_comes_closer() {
+    let _one = super::tests::one_software_card();
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        let device = software_card();
+        let mut b = Bench::new(&device, 1280, 360, None);
+        let queue = b.r.queue().clone();
+        let plain = Stereo {
+            k: 12.0 / 1280.0,
+            max_shift: 12.0 / 1280.0,
+            steps: 8,
+            knee: 0.0,
+            smooth: 3,
+            steady: 0.0,
+            quick: true,
+            ..play(1280.0 / 360.0, 1280, 360, 640)
+        };
+        let steady = Stereo {
+            steady: 0.85,
+            ..plain
+        };
+        // A wall: a third of a pixel more in each picture.
+        let frames: Vec<Frame> = (0..20)
+            .map(|n| {
+                let mut f = striped(&device, &queue, [0.0, 0.0], (0.0, 0.0), n as u64 + 1);
+                let d: Vec<u8> = (0..640 * 180)
+                    .flat_map(|_| (0.1 + 0.03 * n as f32).to_le_bytes())
+                    .collect();
+                f.depth.as_mut().unwrap().tex =
+                    upload(&device, &queue, 640, 180, DXGI_FORMAT_R32_FLOAT, &d);
+                f
+            })
+            .collect();
+        let mut last = |how: &Stereo| {
+            let all: Vec<_> = frames.iter().map(|f| b.pictures(&device, f, how)).collect();
+            all.into_iter().next_back().unwrap()
+        };
+        let (is, should) = (last(&steady), last(&plain));
+        for e in 0..2 {
+            let off = trembles(&is[e], &should[e], 0);
+            println!("a wall that comes closer: off by {off:.3}");
+            assert!(off < 2.0, "{off}");
+        }
+    }
+}
+
 /// `stereo_whole`: the wall behind something near is as it is right up to its edge, but for the strip it did not
 /// show; the near thing is where it should be, whole; and all of it keeps still while the jitter changes.
 #[test]

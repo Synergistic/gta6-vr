@@ -54,6 +54,10 @@ const SHADER: &str = r#"
 #define SMOOTH 0
 #endif
 // (0.5.124) `stereo_steady`: 1 in the shader that keeps those moves still (`ps_steady`).
+// How far outside the new moves around the kept ones may lie (0.05: a tenth of a pixel).
+#ifndef STEADY_HOLD
+#define STEADY_HOLD 0.05
+#endif
 #ifndef STEADY
 #define STEADY 0
 #endif
@@ -595,22 +599,20 @@ float4 ps_steady(V i) : SV_Target {
     // (Written so that a motion that is not a number is out too.)
     bool seen = was.x >= 0.5 && was.y >= 0.5 && was.x <= depth_used.x - 0.5 && was.y <= depth_used.y - 0.5;
     if (!seen) return float4(now, 0.0, 0.0, 1.0);
-    if (cam_forward.w > 0.0) {
-        // (0.5.126) `stereo_whole`: with their steps, the two differ by a whole step right at an edge. What
-        // is kept is held between the least and the most of the new ones around instead.
-        float2 range = float2(now, now);
-        [unroll] for (int b = -1; b <= 1; b++) {
-            [unroll] for (int a = -1; a <= 1; a++) {
-                float s = src.Load(int3(clamp(int2(at) + int2(a, b), int2(0, 0), last), 0)).r;
-                range = float2(min(range.x, s), max(range.y, s));
-            }
+    // (0.5.127) What is kept is held between the least and the most of the new ones around, or nearly: else the
+    // moves of what comes closer stay behind by up to 2 pixels for as long as it does, and bend it all.
+    float2 range = float2(now, now);
+    [unroll] for (int b = -1; b <= 1; b++) {
+        [unroll] for (int a = -1; a <= 1; a++) {
+            float s = src.Load(int3(clamp(int2(at) + int2(a, b), int2(0, 0), last), 0)).r;
+            range = float2(min(range.x, s), max(range.y, s));
         }
-        float kept = clamp(catmull_rom(hsrc, was / cam_right.zw).r, range.x - 0.05 * cam_forward.z, range.y + 0.05 * cam_forward.z);
-        return float4(lerp(now, kept, fill), 0.0, 0.0, 1.0);
     }
+    float slack = STEADY_HOLD * cam_forward.z;
     // (Bilinear reads, one after the other for many pictures, would wash the bend out as the head turns.)
-    float old = catmull_rom(hsrc, was / cam_right.zw).r;
-    float keep = fill * saturate(2.0 - abs(old - now) / max(cam_forward.z, 1e-6));
+    float old = clamp(catmull_rom(hsrc, was / cam_right.zw).r, range.x - slack, range.y + slack);
+    // (With `stereo_whole` the two differ by a whole step right at an edge, and that is all there is to it.)
+    float keep = cam_forward.w > 0.0 ? fill : fill * saturate(2.0 - abs(old - now) / max(cam_forward.z, 1e-6));
     return float4(lerp(now, old, keep), 0.0, 0.0, 1.0);
 }
 #endif
