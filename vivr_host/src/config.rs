@@ -167,7 +167,7 @@ pub(crate) struct Config {
     pub stereo_steady: f32,
     /// (0.5.126) Depth stereo, in place of `stereo_smooth` and `stereo_steady`: nothing beside a near thing
     /// is bent. What is behind it is shown as it is up to its edge, and only the strip one eye would see
-    /// past it, which the game did not draw, is filled: 1 mirrored, 2 repeated and softened, 3 as the
+    /// past it, which the game did not draw, is filled: 1 mirrored, 2 a band beside it stretched, 3 as the
     /// `stereo_fill` settings say (0: off). render.rs, `both_sides`.
     pub stereo_whole: u32,
     /// (0.5.18) Depth stereo: the nearest depth of the 2 x 2 around each point (steadier edges

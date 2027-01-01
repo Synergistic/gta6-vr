@@ -224,7 +224,8 @@ stereo_steady = 0
 # The background is shown as it is right up to the edge; edges shimmer a little more than with
 # stereo_steady. Only the strip that one eye sees past the edge, which the game never drew, is filled;
 # it is as wide as the thing is nearer than what is behind it. 0 = off; 1 = the strip shows the
-# background beside it mirrored (try this first); 2 = repeated and softened; 3 = as stereo_fill,
+# background beside it mirrored; 2 = a band beside it as wide as the strip is stretched over both, sharp and
+# nothing turned round (the rest of the background is not bent); 3 = as stereo_fill,
 # stereo_fill_margin, stereo_fill_blur and stereo_fill_wide say. stereo_thin still counts. Not used
 # with stereo_alternate. Changes while playing. Builds only so far.
 stereo_whole = 0

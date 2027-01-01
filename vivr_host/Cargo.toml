@@ -44,3 +44,7 @@ cc = "1"
 [profile.release]
 opt-level = 2
 debug = false
+
+# The picture tests go over every pixel: optimised, but with the debug build's overflow and debug checks.
+[profile.test]
+opt-level = 2

@@ -69,8 +69,9 @@ const SHADER: &str = r#"
 #endif
 // The near side reaches WHOLE_OUT depth points past its edge, so that its whole soft rim goes with it: cut
 // nearer, its outline is saw-toothed and a thread of it stays behind. It begins where the moves have gone this
-// part (WHOLE_RIM) of the step; the two sides are looked for WHOLE_X and WHOLE_Y points around, farther than
-// WHOLE_OUT, or the strip is combed.
+// part (WHOLE_RIM) of the step; the two sides are looked for WHOLE_X (every second) and WHOLE_Y points around.
+// (0.5.128) Kept moves go over two or three points from one to the other: looked for 3 points around, the near
+// side was sometimes only a part of it, and single pixels in the strip showed the rim again.
 #ifndef WHOLE_RIM
 #define WHOLE_RIM 0.3
 #endif
@@ -78,7 +79,7 @@ const SHADER: &str = r#"
 #define WHOLE_OUT 1.5
 #endif
 #ifndef WHOLE_X
-#define WHOLE_X 3
+#define WHOLE_X 5
 #endif
 #ifndef WHOLE_Y
 #define WHOLE_Y 2
@@ -535,7 +536,7 @@ float4 ps_smooth(V i) : SV_Target {
         // (0.5.126) `stereo_whole`: the steadied moves, and the most and the least of them around.
         float2 range = c.xx;
         [unroll] for (int y = -WHOLE_Y; y <= WHOLE_Y; y++) {
-            [unroll] for (int x = -WHOLE_X; x <= WHOLE_X; x++) {
+            [unroll] for (int x = -WHOLE_X; x <= WHOLE_X; x += 2) {
                 float s = smooth_in(p + int2(x, y), last).x;
                 range = float2(max(range.x, s), min(range.y, s));
             }
@@ -590,13 +591,16 @@ float4 ps_steady(V i) : SV_Target {
     // The bend goes with the nearest thing it can be from, twice `steps` points away at the most.
     int2 p = clamp(int2(i.pos.xy), int2(0, 0), last);
     int2 best = p;
+    int2 behind = p;
     float most = -1.0;
+    float least = 2.0;
     [unroll] for (int y = -2; y <= 2; y += 2) {
         [unroll] for (int x = -2; x <= 2; x++) {
             int2 q = clamp(p + int2(x * (int)steps, y), int2(0, 0), last);
             float d = dep.Load(int3(q, 0));
             if (inverted == 0) d = 1.0 - d;
             if (d > most) { most = d; best = q; }
+            if (d < least) { least = d; behind = q; }
         }
     }
     float2 was = i.pos.xy + motion.Load(int3(best, 0)) * cam_forward.xy;
@@ -616,7 +620,11 @@ float4 ps_steady(V i) : SV_Target {
     // (Bilinear reads, one after the other for many pictures, would wash the bend out as the head turns.)
     float old = clamp(catmull_rom(hsrc, was / cam_right.zw).r, range.x - slack, range.y + slack);
     // (With `stereo_whole` the two differ by a whole step right at an edge, and that is all there is to it.)
-    float keep = cam_forward.w > 0.0 ? fill : fill * saturate(2.0 - abs(old - now) / max(cam_forward.z, 1e-6));
+    // (0.5.128) Beside something that moves by itself half as much at most: the game's motion is a part of a pixel
+    // off there, which adds up in what is kept, until the cut lies in the soft rim of a passing car.
+    float2 apart = (motion.Load(int3(best, 0)) - motion.Load(int3(behind, 0))) * cam_forward.xy;
+    float whole_keep = lerp(fill, min(fill, 0.5), saturate((length(apart) - 0.5) / 1.5));
+    float keep = cam_forward.w > 0.0 ? whole_keep : fill * saturate(2.0 - abs(old - now) / max(cam_forward.z, 1e-6));
     return float4(lerp(now, old, keep), 0.0, 0.0, 1.0);
 }
 #endif
@@ -1001,7 +1009,7 @@ pub(crate) struct Stereo {
     /// (0.5.124) `stereo_steady`: how much of the last picture's smooth moves is kept (0: none).
     pub steady: f32,
     /// (0.5.126) `stereo_whole`: nothing is bent, also with `smooth` 0; only the gap beside an edge is filled
-    /// (0: off, 1: mirrored, 2: repeated and softened, 3: as `fill`, `fill_wide`... say).
+    /// (0: off, 1: mirrored, 2: a band beside it stretched, 3: as `fill`, `fill_wide`... say).
     pub whole: u32,
     /// (0.5.118) `stereo_quick`: the same picture with fewer reads (`Renderer::quicken`).
     pub quick: bool,
@@ -1268,8 +1276,6 @@ pub(crate) const STEADY_MOST: f32 = 0.95;
 const WHOLE_KEPT: f32 = 0.92;
 /// What is shown in a gap is read this far (pixels of the eye's picture) past the near thing's rim.
 const WHOLE_MARGIN: f32 = 0.5;
-/// How far apart (the same pixels) the places are that a softened gap is made of.
-const WHOLE_BLUR: f32 = 2.0;
 /// The moves of two pictures are blended whole while they differ by less than this part of the largest move
 /// (2 pixels of 12), and not at all from twice that.
 const STEADY_LIMIT: f32 = 1.0 / 6.0;
@@ -3159,14 +3165,15 @@ impl Renderer {
             },
             ..*stereo
         };
-        // (0.5.126) `stereo_whole`: the gap mirrored, or repeated and softened (unsoftened it is a comb of
-        // stripes), or as the settings of the fill say.
+        // (0.5.126) `stereo_whole`: the gap mirrored, or (0.5.128) a band beside it as wide as the gap stretched
+        // over both, or as the settings of the fill say.
         let stereo = &if smooth && matches!(stereo.whole, 1 | 2) {
             let mirrored = stereo.whole == 1;
             Stereo {
-                fill: if mirrored { 1.0 } else { 0.0 },
+                fill: 1.0,
+                fill_wide: if mirrored { 0.0 } else { 1.0 },
                 fill_margin_px: WHOLE_MARGIN,
-                fill_blur_px: if mirrored { 0.0 } else { WHOLE_BLUR },
+                fill_blur_px: 0.0,
                 ..*stereo
             }
         } else {
