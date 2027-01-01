@@ -2,7 +2,7 @@
 # in the in-game VR menu (Ctrl+Alt+M); what the menu saves wins over this file.
 # Booleans: true/false. Numbers with a decimal point.
 [mod]
-# How you play (VR menu: Controllers > Controls).
+# How you play (VR menu: Controls, on its first page).
 # "motion"  = with your hands, as ever: every gesture below that is on counts.
 # "gamepad" = as a pad game seen in VR, on the headset's controllers held as a pad or on a real
 #             Xbox pad: the game's own buttons draw (weapon wheel), reload, throw, punch, open doors,
@@ -15,7 +15,7 @@
 # The mod writes the same line into vivr_host.toml when the game starts, so set it here.
 control_mode = "motion"
 
-# Where you see the game from (VR menu: Camera).
+# Where you see the game from (VR menu: On foot > Camera).
 # "first" = from the character's eyes, as ever.
 # "third" = from behind the character, as on a flat screen, on foot: the whole character is drawn
 #           (its head too, whatever body_shown and hide_clothes say). The right stick and the snap
@@ -32,7 +32,7 @@ camera = "first"
 third_distance = 2.5
 third_height = 0.35
 third_side = 0.30
-# The same choice in a vehicle (VR menu: Camera > Vehicle camera), on its own: any of the four
+# The same choice in a vehicle (VR menu: Vehicles > Camera), on its own: any of the four
 # pairs works.
 # "first" = from the driver's (or the passenger's) eyes, in the cabin.
 # "third" = from behind the vehicle: the view turns with the vehicle and stays level (with
@@ -48,7 +48,7 @@ veh_camera = "first"
 # how far above it (0.0 to 4.0 m).
 third_veh_distance = 5.0
 third_veh_height = 1.2
-# The game's slow-motion shot after a hard crash in a vehicle (VR menu: Camera > Crash cinematic).
+# The game's slow-motion shot after a hard crash in a vehicle (VR menu: Vehicles > Outside views > Crash cinematic).
 # The mod knows it by the game's clock (seated in a vehicle, with no menu and no weapon wheel
 # open, the clock running at about half its usual rate or less for half a second) right after
 # the vehicle's velocity changed by 3 m/s or more at once. Your own slow motion (both sticks
@@ -72,7 +72,7 @@ near_clip = 0.05
 # Where the camera sits when the head can't be read (metres ahead of the body, on foot / in a car).
 foot_forward = 0.18
 veh_forward = 0.08
-# How much of your character is drawn while VR is on (also VR menu > Body > Body shown):
+# How much of your character is drawn while VR is on (also VR menu > Settings > Body > Body shown):
 #   "none"   nothing (the whole character invisible)
 #   "hands"  only the hands and what they hold
 #   "arms"   only the arms and hands
@@ -96,7 +96,7 @@ follow_head = true
 # Where the eyes are from the head bone, in metres: forward and up.
 eye_forward = 0.10
 eye_up = 0.07
-# The same in a vehicle (also VR menu > Game > Vehicles > Seat height / Seat forward). Lower
+# The same in a vehicle (also VR menu > Vehicles > Seat height / Seat forward). Lower
 # veh_eye_up (down to -0.30) if you look out at the top of the windscreen, then recenter.
 veh_eye_forward = 0.10
 veh_eye_up = 0.02
@@ -202,7 +202,7 @@ back_on_respawn = true
 # Weapons fire at their real speed at any frame rate (from Fire Rate Fix, by lagman).
 fire_rate = true
 
-# Hands and weapons (all of them also in the VR menu).
+# Hands and weapons (most of them also in the VR menu).
 # On foot the game does not reload for you: magazine from the belt to the gun with your left hand.
 reload_only_hand = true
 # Pistols: draw the slide. Rifles: draw the bolt. Pump shotguns: work the pump. Shells one by one.
@@ -220,7 +220,7 @@ mag_drops = true
 # A sniper rifle at your eye shows its scope; how many times it brings things closer (2 to 10).
 scope = true
 scope_zoom = 4.0
-# Long guns held with both hands tremble less: 0 off, 1 light, 2 medium, 3 strong.
+# Long guns held with both hands tremble less: 0 off, 1 low, 2 medium, 3 high.
 virtual_stock = 2
 # The weapon wheel opens over the VR view (false: on a flat screen).
 wheel_3d = true

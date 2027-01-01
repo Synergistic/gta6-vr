@@ -1,5 +1,5 @@
 //! Each weapon moved and turned in the right hand to the player's liking (0.9.204, VR menu >
-//! Weapons > Weapon in hand). The game's own hold of the weapon ([`crate::pose`], `gh_hold`) is
+//! Settings > Weapons > Weapon in hand). The game's own hold of the weapon ([`crate::pose`], `gh_hold`) is
 //! what the values start from; they are kept per weapon in the mod's store, as the holds are.
 //!
 //! That a VR player needs this, and from the headset, is **LarpCity VR**'s idea (0.9.340, by

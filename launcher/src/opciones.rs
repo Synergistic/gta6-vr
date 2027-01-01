@@ -228,7 +228,7 @@ pub static PAGINAS: &[Pagina] = &[
                     ("Mira el dorso de tu muñeca izquierda, como un reloj: radar y munición.", "Look at the back of your left wrist, like a watch: radar and ammo.")),
                 op(&["ui_dash"], G, SI, OFF,
                     ("Radar en el salpicadero", "Radar on the dash"),
-                    ("En un vehículo el radar sale del panel y se queda en el salpicadero, como un GPS. Su sitio y tamaño: menú VR > HUD.", "In a vehicle the radar leaves the panel and sits on the dash, like a GPS screen. Its place and size: VR menu > HUD.")).si_falta(OFF),
+                    ("En un vehículo el radar sale del panel y se queda en el salpicadero, como un GPS. Su sitio y tamaño: menú VR > Settings > HUD and screens > Radar.", "In a vehicle the radar leaves the panel and sits on the dash, like a GPS screen. Its place and size: VR menu > Settings > HUD and screens > Radar.")).si_falta(OFF),
                 op(&["markers_in_world"], G, SI, ON,
                     ("Marcadores en su sitio", "Markers in their place"),
                     ("Cada marcador sale sobre el lugar que señala, no en el panel.", "Each marker shows over the place it points to, not on the panel.")),
@@ -327,7 +327,7 @@ pub static PAGINAS: &[Pagina] = &[
             Grupo { nombre: ("Tus medidas", "Your measures"), opciones: &[
                 op(&["player_height"], M, Tipo::Numero(1.2, 2.3, 0.01, 2, "m"), 0.0,
                     ("Altura", "Height"),
-                    ("La mide el menú VR del juego en Body > Calibrate; aquí la ajustas.", "The game's VR menu measures it in Body > Calibrate; fine-tune it here.")),
+                    ("La mide el menú VR del juego en Settings > Body > Calibrate; aquí la ajustas.", "The game's VR menu measures it in Settings > Body > Calibrate; fine-tune it here.")),
                 op(&["arm_length"], M, Tipo::Numero(0.4, 0.9, 0.01, 2, "m"), 0.0,
                     ("Largo del brazo", "Arm length"),
                     ("Del hombro a la muñeca. Se mide igual.", "From shoulder to wrist. Measured the same way.")),
@@ -398,7 +398,7 @@ pub static PAGINAS: &[Pagina] = &[
                     ("Armas largas a dos manos", "Long guns with both hands"),
                     ("La otra mano sujeta el cañón al acercarla.", "The other hand holds the barrel when you bring it close.")),
                 op(&["virtual_stock"], M, Tipo::Lista(&[
-                        (("No", "Off"), 0.0, "0"), (("Suave", "Light"), 1.0, "1"), (("Media", "Medium"), 2.0, "2"), (("Fuerte", "Strong"), 3.0, "3")]), 2.0,
+                        (("No", "Off"), 0.0, "0"), (("Poco", "Low"), 1.0, "1"), (("Medio", "Medium"), 2.0, "2"), (("Mucho", "High"), 3.0, "3")]), 2.0,
                     ("Culata virtual", "Virtual stock"),
                     ("Un arma larga a dos manos tiembla menos.", "A long gun held with both hands trembles less.")),
                 op(&["aim_dot"], M, Tipo::SiNo("auto", "off"), OFF,

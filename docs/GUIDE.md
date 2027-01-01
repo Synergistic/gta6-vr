@@ -40,7 +40,7 @@ that step is Steam Link: connect the headset first, then start the game.*
   keyboard: VR on, recentering and the settings are in the VR menu, which the controllers open.
   Every key can also be changed in a `[keys]` section of `vivr.toml` and `vivr_hud.toml`, for
   example `toggle = "Ctrl+Alt+V"` and `recenter = "Ctrl+Alt+R"`.
-- **Clothes:** with the body drawn (VR menu > Body > "Body shown"), a short-sleeved top looks best
+- **Clothes:** with the body drawn (VR menu > Settings > Body > "Body shown"), a short-sleeved top looks best
   for now (a long sleeve can stretch for a moment).
 
 ## The launcher (VODKA)
@@ -98,7 +98,7 @@ there: you write it in `vivr_host.toml` yourself.
    head.
 3. Stand (or sit) the way you will play, look straight ahead and choose **Recenter** in the menu
    (on the keyboard: **Numpad5**).
-4. The first time: VR menu > **Body** > **Calibrate**. Stand straight with your arms
+4. The first time: VR menu > **Settings** > **Body** > **Calibrate**. Stand straight with your arms
    out to the sides (a T), press **A** and hold still until the message says it is calibrated. This sets your height and arm
    length so the body and hands fit you. If the arms still look short or long, measure from the
    tip of your shoulder to your wrist and set it in **Body** > **Arm length** (it applies at once).
@@ -107,7 +107,7 @@ there: you write it in `vivr_host.toml` yourself.
 
 In cutscenes you are inside the scene, in 3D: you see it from where it is filmed, look around with
 your head, and every new shot starts in front of you. To see them on the flat screen instead, turn
-off **Picture** > **Scenes in 3D**. During phone calls, in shops and with other scripted cameras the
+off **Settings** > **HUD and screens** > **Scenes in 3D**. During phone calls, in shops and with other scripted cameras the
 headset goes back to the flat screen by itself, and returns to VR afterwards.
 
 ## Controls
@@ -125,7 +125,7 @@ button: they are your hands.
 |------------------|-------------|
 | Left stick | Walk (towards where you look; side and back step without turning). With `move_dir = "hand"` in `vivr_host.toml`: towards where the left hand points |
 | Left stick pressed | L3 |
-| Right stick | Turn (smooth, or snap turn if you set it in the menu). Pulled back: turn round (menu > Controllers > "Look back") |
+| Right stick | Turn (smooth, or snap turn if you set it in the menu). Pulled back: turn round (menu > On foot > "Look back") |
 | Right stick pressed | R3, for as long as you hold it |
 | Left trigger | Aim (LT) |
 | Right trigger | Shoot (RT) |
@@ -147,7 +147,7 @@ move doors, climb ladders and hold the steering wheel. The sections below say ho
 **The weapon wheel:** hold the left bumper and point with the right stick at what you want; the
 right bumper changes between weapons and items. Let go of the left bumper to take it. The wheel
 opens over the 3D view, on the game's panel; if you would rather have it on a flat screen, turn off
-menu > Controllers > "Weapon wheel in 3D".
+menu > Settings > Advanced > "Weapon wheel in 3D".
 
 **The markers:** with the direction pad held down, each of the game's markers is drawn over its
 place. Look at one to read about it. Setting it as the destination is the game's R3 (press the
@@ -165,7 +165,7 @@ were Quest Touch ones, with the [Quest Touch layout](#quest-touch-layout).
 
 ### Playing with a gamepad
 
-Menu > Controllers > "Controls" chooses how you play:
+Menu > "Controls" chooses how you play:
 
 - **Motion** (as it comes): with your hands, as the rest of this guide says.
 - **Gamepad:** with the game's own buttons, on the Steam Frame controllers held as a pad or on a real
@@ -174,7 +174,7 @@ Menu > Controllers > "Controls" chooses how you play:
   gesture settings are kept for when you go back to Motion.
 
 On foot, Gamepad mode walks, runs and turns just as Motion mode does: the stick goes where you
-look. An option changes that (menu > Controllers > "Look while running", off as it comes):
+look. An option changes that (menu > On foot > "Look while running", off as it comes):
 
 - **Running:** while you hold the left stick you can look around and keep running the same way. The
   right stick bends the path.
@@ -182,7 +182,7 @@ look. An option changes that (menu > Controllers > "Look while running", off as 
 
 *The fast turn and the free look have only been built so far: not yet tried in a headset.*
 
-"Body follows view" (menu > Controllers; as it comes, on in Gamepad mode, where it was tried in a headset and preferred, and off in Motion mode; "On" or "Off" set it for both) holds the body to where you look while you walk with empty hands, as it is with a weapon in your hands, so ahead goes that way at once; sprinting stays the game's own.
+"Body follows view" (menu > On foot; as it comes, on in Gamepad mode, where it was tried in a headset and preferred, and off in Motion mode; "On" or "Off" set it for both) holds the body to where you look while you walk with empty hands, as it is with a weapon in your hands, so ahead goes that way at once; sprinting stays the game's own.
 
 **A gamepad paired to the headset:** Steam Link does not pass it on to the PC during VR. A small
 program on the Steam Frame sends it over your home network instead, and brings the game's rumble back.
@@ -206,8 +206,7 @@ game's own rumble is still to be confirmed.*
 <img src="guide/two-hands.svg" alt="A long gun with the left hand under the barrel, and a pistol held with both hands" width="900">
 
 - **Two hands:** bring your left hand to the gun (under the barrel on a rifle, next to the right
-  hand on a pistol). It takes hold by itself and lets go when you move it away (menu > Weapons >
-  Holding them > "Two-handed weapons").
+  hand on a pistol). It takes hold by itself and lets go when you move it away (menu > Settings > Weapons > "Two-handed weapons").
 
 <img src="guide/two-hands-photo.jpg" alt="A pistol held with both hands in the game" width="640">
 
@@ -215,9 +214,9 @@ game's own rumble is still to be confirmed.*
 
 - **Reload by hand:** with the left hand, reach down to the belt and close the grip to take a magazine.
   Keep it closed and bring the magazine to the gun; open your hand on the way and you drop it. A ring shows where to go: amber means "over there", green means "you are there"
-  (menu > Weapons > Reloading > "Guide lights"). On foot the game no longer reloads for you; to have that back, turn
-  off Weapons > Reloading > "Reload only by hand". In a vehicle the game reloads as always.
-- **Each gun its own way** (menu > Weapons > Reloading, each can be turned off):
+  (menu > Settings > Controllers > "Guide lights"). On foot the game no longer reloads for you; to have that back, turn
+  off Settings > Weapons > Reloading > "Reload only by hand". In a vehicle the game reloads as always.
+- **Each gun its own way** (menu > Settings > Weapons > Reloading; the magazine that drops is `mag_drops` in `vivr.toml`):
   - The empty magazine drops by itself. To drop one that is not empty, press **X**
     and take another from the belt.
   - A **pistol** loaded from empty: draw the slide back with your left hand.
@@ -228,39 +227,40 @@ game's own rumble is still to be confirmed.*
     fast. Put the shells in while it hangs open, and lift the barrels from below to shut it. It does not
     fire while open. **X** opens and shuts it too.
 - **Virtual stock:** a long gun held with both hands trembles less, as with its stock at your
-  shoulder. Weapons > Holding them > "Virtual stock" says how much (Medium by default) or turns it off.
+  shoulder. Settings > Weapons > "Virtual stock" says how much (Medium by default) or turns it off.
 - **Straight bullets:** your bullets go exactly where the gun points, with no random spread.
-  Weapons > "Straight bullets": "Not shotguns" lets their pellets spread, "Off" leaves the game's own.
+  `no_spread` in `vivr.toml`, or the launcher ("Straight bullets"): 1 lets the pellets of shotguns spread, 0
+  leaves the game's own spread.
 - **Rifle scopes:** with a sniper rifle, bring it up to your eye and look along it: you see
   through the scope, and the bullet goes where the cross is. Lower the rifle to leave it.
-  Weapons > "Scope zoom" goes from 2 to 10 times; "Rifle scope" turns it off.
+  Settings > Weapons > Aiming > "Scope zoom" goes from 2 to 10 times; "Rifle scope" turns it off.
 - **Fists:** on foot with empty hands, hold a trigger to close that hand and swing it fast to punch
   (`fists = false` in `vivr.toml` turns it off). The left trigger alone still talks, loots and
   locks on.
-- **Knives and bats:** hold the right trigger and swing your arm fast to hit. Weapons > "Knives and bats"
+- **Knives and bats:** hold the right trigger and swing your arm fast to hit. Settings > Hands > "Knives and bats"
   turns it off, and then the trigger attacks.
-- **A weapon sits badly in your hand?** Take it, open the menu and go to Weapons > "Weapon in hand": move it
+- **A weapon sits badly in your hand?** Take it, open the menu and go to Settings > Weapons > "Weapon in hand": move it
   (ahead, up, right), turn it (muzzle up, to a side) or roll it, and you see it move. Each weapon keeps its
   own, also after you close the game. "Back to normal" undoes it.
 - **Aim dot:** Ctrl+Numpad0 shows or hides a dot where the bullet will hit (also in the menu:
-  Weapons > "Aim dot").
+  Settings > Weapons > Aiming > "Aim dot").
 
 ### Throwing and picking up
 
 <img src="guide/throw.svg" alt="Throwing: hold the trigger, swing your arm, let go of the trigger" width="900">
 
 - **Grenades and bottles:** hold the trigger, swing your arm and let go: they fly the way you throw
-  them. With the hand still, the game throws as usual (menu > Game > "Throw by hand").
+  them. With the hand still, the game throws as usual (menu > Settings > Hands > "Throw by hand").
 
 <img src="guide/pick-up.svg" alt="Picking things up: bring an empty hand, close the grip when it buzzes, swing and let go to throw" width="900">
 
 - **Loose things:** bring an empty hand to something small. If the controller buzzes, close the grip to
-  take it; swing and let go to throw it (menu > Game > "Pick things up").
+  take it; swing and let go to throw it (menu > Settings > Hands > "Pick things up").
 
 ### Doors
 
 - **By hand:** put an empty hand on a door, close the grip when the controller buzzes, and pull or push. The
-  door follows your hand. You can also push it with an open hand (menu > Game > "Doors by hand").
+  door follows your hand. You can also push it with an open hand (menu > Settings > Hands > "Doors by hand").
 - Locked doors stay locked. Walking into a door still opens it, as always.
 
 ### In a car
@@ -268,39 +268,39 @@ game's own rumble is still to be confirmed.*
 <img src="guide/car-photo.jpg" alt="The view from the driver's seat, hands on the wheel" width="640">
 
 - The view is the car's cabin; lean to look out of the window.
-- **Where you sit:** if you look out at the top of the windscreen, lower menu > Game > Vehicles >
+- **Where you sit:** if you look out at the top of the windscreen, lower menu > Vehicles >
   "Seat height" and recenter. "Seat forward" moves your eyes ahead or back.
 - **Getting in:** the view goes to the seat in one calm movement and waits there, instead of following
   the character's head (`veh_calm_entry = false` in `vivr.toml`: as before). *Built only so far: not yet
   tried in a headset.*
-- **Getting in seen from behind:** menu > Camera > "Getting in view" > Third person shows the character get in (and hotwire) from behind the vehicle, and puts you in the seat when it is ready; getting out the same. *Built only so far: not yet tried in a headset.*
-- **Bumpy roads:** the vehicle's fast shaking is kept out of your view; menu > Camera > "Steady ride" sets how much (Off, Low, Medium, High). *Built only so far: not yet tried in a headset.*
-- **Getting in, you do not see the character's back or neck:** its torso is not drawn until your view and its head are together again (menu > Game > Vehicles > "Hide torso on entry"). *Built only so far: not yet tried in a headset.*
-- **If the character leans into your view by itself:** menu > Game > Vehicles > "Hide torso on lean"
+- **Getting in seen from behind:** menu > Vehicles > Outside views > "Getting in view" > Third person shows the character get in (and hotwire) from behind the vehicle, and puts you in the seat when it is ready; getting out the same. *Built only so far: not yet tried in a headset.*
+- **Bumpy roads:** the vehicle's fast shaking is kept out of your view; menu > Vehicles > "Steady ride" sets how much (Off, Low, Medium, High). *Built only so far: not yet tried in a headset.*
+- **Getting in, you do not see the character's back or neck:** its torso is not drawn until your view and its head are together again (menu > Vehicles > Body and steering > "Hide torso on entry"). *Built only so far: not yet tried in a headset.*
+- **If the character leans into your view by itself:** menu > Vehicles > Body and steering > "Hide torso on lean"
   leaves its torso out meanwhile. *Built only so far: not yet tried in a headset.*
 - **After a hard crash** the game's slow-motion shot is on the flat screen, and then you are back in
-  first person. To stay in first person, turn off menu > Camera > "Crash cinematic". Your own bullet
+  first person. To stay in first person, turn off menu > Vehicles > Outside views > "Crash cinematic". Your own bullet
   time stays in VR.
 - **The pad drives as it is:** right trigger gas, left trigger brake, left stick steers. Getting in
   and out works as usual (the game's button for it).
 - **Steer by hand:** put a hand where the wheel is and close its grip. Turn it as you would turn
   the wheel. One hand is enough, and you can go hand over hand: while one holds on, the wheel stays turned.
-  Whichever of the left stick and the wheel is pushed further steers (menu > Game > Vehicles >
+  Whichever of the left stick and the wheel is pushed further steers (menu > Vehicles > Body and steering >
   "Steer by hand"). *With the Steam Frame controllers this has only been built so far: not yet
   tried in a headset.*
 - **The left grip** takes the wheel when that hand is at the wheel of a car, and your pistol anywhere
   else, for example by the window or raised to aim. To have the left grip only for the pistol, turn
-  off menu > Game > Vehicles > "Both hands on wheel". On motorbikes and boats only the right hand
+  off menu > Vehicles > Body and steering > "Both hands on wheel". On motorbikes and boats only the right hand
   steers.
 - **The pistol** stays in the left hand when you let go of the grip: point with it. In a vehicle
   the game shoots with RB, the right bumper. The pistol goes away when that hand takes the wheel,
   when you let go of the grip with the hand down in your lap, or after some 15 to 20 seconds without
   using it (`veh_gun_stays = false` in `vivr.toml`: as soon as you let go).
 - **Look back:** hold the right stick back to see what is behind you; let go to look ahead again
-  (menu > Controllers > "Look back").
-- **Motorbikes:** lean your body back to lift the front wheel (menu > Game > Vehicles > "Lean on
+  (menu > On foot > "Look back").
+- **Motorbikes:** lean your body back to lift the front wheel (menu > Vehicles > Body and steering > "Lean on
   the bike").
-- **Rain and dirt on the glass** can look torn with 3D depth. Menu > Game > Vehicles > "Flat far
+- **Rain and dirt on the glass** can look torn with 3D depth. Menu > Settings > Advanced > "Flat far
   scenery" shows what is farther than that many metres as one flat backdrop (0 = off; the menu
   suggests 6). *Built only so far: not yet tried in a headset.*
 
@@ -320,13 +320,14 @@ The other buttons are the game's own, in any vehicle on land or water:
 
 ### Third person
 
-Menu > Camera shows you the game from behind, with your head still free to look around. On foot
-("Camera") and in vehicles ("Vehicle camera") are two choices: you can have one without the other.
+"Camera" > Third person shows you the game from behind, with your head still free to look around. Menu >
+On foot and menu > Vehicles each have that row: you can have one without the other.
 
 - **On foot** you see the whole character. The right stick takes the view round it.
 - **In a vehicle** the view turns with it and stays level. Pull the right stick back to see it from in
   front.
-- **How far and how high** has its own rows in the same page for each; on foot also how far to a side.
+- **How far and how high:** On foot > "Third person view" (also how far to a side), and Vehicles > "Outside
+  views".
 - You play with the buttons: your hands do nothing. In a vehicle a grip closed where the wheel would be
   still steers; turn off "Steer by hand" if that gets in the way.
 - Walls do not stop the view yet: it goes through them.
@@ -338,7 +339,7 @@ Menu > Camera shows you the game from behind, with your head still free to look 
 - **Shooting:** only from armed ones. They start with no weapon chosen: hold the left bumper, point
   at a weapon with the right stick and let go. The right bumper shoots.
 - **Parachute:** A opens it while you fall. Each trigger is the brake of its side, and the view turns
-  with you (menu > Game > Vehicles > "Turn with the chute"). To shoot, hold the left trigger and
+  with you (menu > Vehicles > Body and steering > "Turn with the chute"). To shoot, hold the left trigger and
   press the right bumper: one bullet each time.
 
 ### Ladders
@@ -346,21 +347,21 @@ Menu > Camera shows you the game from behind, with your head still free to look 
 <img src="guide/ladder.svg" alt="Climbing: walk at the ladder, close a grip up high, pull down" width="900">
 
 - Walk straight at the ladder to take hold. Then close a grip and pull down to climb, hand over hand,
-  or use the left stick (menu > Game > "Climb by hand").
+  or use the left stick (menu > Settings > Hands > "Climb by hand").
 
 ### Phone, food and water
 
 - **Phone:** press up on the direction pad to take it out. Then the direction pad moves through it,
   **A** chooses and **B** goes back.
 - **Eating, drinking and diving** are the game's RB: the right bumper, while they are possible.
-- **Food from the chest** (menu > Game > "Food from chest"): close the left grip at the left of your chest
+- **Food from the chest** (menu > Settings > Hands > "Food from chest"): close the left grip at the left of your chest
   and go straight up to your mouth: the food comes out, the controller buzzes, and at your mouth you get
   health back. Let go before that and it goes back.
-- **Radar on the wrist** (menu > HUD > "Radar on wrist"): look at the back of your left wrist, like a watch,
+- **Radar on the wrist** (menu > Settings > HUD and screens > Radar > "Radar on wrist"): look at the back of your left wrist, like a watch,
   to see the radar and your ammunition.
-- **Radar on the dash** (menu > HUD > "Radar on the dash", off by default): in a vehicle the
-  radar leaves the panel and sits on the dash like a GPS screen, fixed in the cabin. The first row
-  of that page turns it on; the others move it ("To the right", "Height", "Ahead") and size it
+- **Radar on the dash** (menu > Settings > HUD and screens > Radar > "Radar on the dash", off by default): in a vehicle the
+  radar leaves the panel and sits on the dash like a GPS screen, fixed in the cabin. That row
+  turns it on; the ones below it move it ("To the right", "Height", "Ahead") and size it
   ("Size"). *Built only so far: not yet tried in a headset.*
 
 ### Your body in the room
@@ -368,9 +369,9 @@ Menu > Camera shows you the game from behind, with your head still free to look 
 <img src="guide/body.svg" alt="Crouch, walk in your room, or play seated" width="900">
 
 - Crouch and lean for real: the character crouches and leans with you.
-- **Sitting down:** menu > Body > "Play seated", once you are sitting straight. The character stands.
+- **Sitting down:** menu > Settings > Body > "Play seated", once you are sitting straight. The character stands.
 - Take real steps: the character walks with you until it is under your head again.
-- **How much of the body you see:** menu > Body > "Body shown": no body, hands only, arms only,
+- **How much of the body you see:** menu > Settings > Body > "Body shown": no body, hands only, arms only,
   torso and arms, or the full body. Clothes are not cut with it.
 
 ### Keyboard (NumLock on)
@@ -401,50 +402,51 @@ direction pad moves: up and down pick a row, left and right change its value. **
 and left goes back a page. With the keyboard: arrows, Enter, Backspace. You don't walk while the
 menu is open. Changes apply at once and are saved.
 
-The first page has VR on, Recenter and a row for each page, in this order:
+The first page has what is used most; a page is opened from the row of its name.
 
 | Page | What you set there |
 |------|--------------------|
-| VR on | VR on / off (as Numpad0) |
-| Recenter | Where you look becomes "ahead" (as Numpad5) |
-| Sharp and smooth | Frame lock, room at the sides, room when turning, room up and down |
-| Game | Pick things up, throw by hand, doors by hand, climb by hand, food from chest, and **Exit game** |
-| Game > Vehicles | Seat height, seat forward, flat far scenery, steer by hand, both hands on wheel, lean on the bike, hide torso on lean, turn with the chute |
-| Weapons | Aim dot, weapon kick, straight bullets, rifle scope and scope zoom, knives and bats |
-| Weapons > Weapon in hand | The weapon you hold: where it sits in your hand (ahead or back, up or down, right or left) and how it is turned (muzzle up or down, muzzle to a side, rolled to a side); back to normal |
-| Weapons > Reloading | Reload only by hand, pull the slide, pull the bolt, pump the shotgun, rounds one by one, open the barrels, empty one drops, magazine in hand, reload sounds, guide lights |
-| Weapons > Holding them | Two-handed weapons, virtual stock, long gun on back, fingers on each gun |
-| Body | **Calibrate** (height and arms), height, arm length, play seated, body shown (no body, hands only, arms only, torso and arms, full body), hide clothes, body follows you, turn the body and its turn angle |
-| Camera | First or third person on foot, its distance, height and side; the same for vehicles (vehicle camera, distance, height); crash cinematic |
-| HUD | The HUD panel: distance, size, height, follow your gaze, brightness. Radar on wrist, hide the crosshair, menu size |
-| HUD > Radar on the dash | Radar on the dash (on / off), to the right, height, ahead, size |
-| Picture | 3D depth and depth strength, more depth far away (people and streets get more, your hands about the same; built only so far), no camera effects (no motion blur, depth of field, vignette, aberration), scenes in 3D, flat screen distance and width |
-| Picture > Advanced | Mode (auto, screen, VR), HUD panel, picture size, delay, prediction, camera leads, crouch and lean, hide the head |
-| Controllers | Controls (Motion or Gamepad), vibration, vibration by gun, turn (smooth, or snap turns of 15° to 90°), look back, look while running, sidestep, weapon wheel in 3D, dead zone |
+| First page | VR on (as Numpad0), **Recenter** (where you look becomes "ahead", as Numpad5), **Controls** (Motion or Gamepad), the pages Picture, On foot, Vehicles and Settings, and **Exit game** |
+| Picture | 3D depth, depth strength, more depth far away, width, height and top of the view |
+| On foot | Camera (first or third person), turn (smooth, or snap turns of 15° to 90°), look back, body follows view, look while running |
+| On foot > Third person view | Distance, height, to the side |
+| Vehicles | Camera (first or third person), seat height, seat forward, steady ride |
+| Vehicles > Outside views | Distance and height of the third person view, getting in view, crash cinematic |
+| Vehicles > Body and steering | Hide torso on entry, hide torso on lean, steer by hand, both hands on wheel, lean on the bike, turn with the chute |
+| Settings | A list of the pages below: what you set once |
+| Settings > HUD and screens | Scenes in 3D, distance and width of the flat screen, menu size |
+| ... > HUD panel | Distance, size, height, follow your gaze, brightness |
+| ... > Radar | Radar on wrist; radar on the dash, and where it sits: to the right, height, ahead, size |
+| Settings > Body | **Calibrate** (height and arms), height, arm length, play seated, body shown |
+| Settings > Weapons | Two-handed weapons, virtual stock, weapon kick |
+| ... > Weapon in hand | The weapon you hold: where it sits in your hand and how it is turned; back to normal |
+| ... > Reloading | Reload only by hand, pull the slide, pull the bolt, pump the shotgun, rounds one by one, open the barrels |
+| ... > Aiming | Aim dot, hide the crosshair, rifle scope, scope zoom |
+| Settings > Hands | Pick things up, throw by hand, knives and bats, doors by hand, climb by hand, food from chest |
+| Settings > Controllers | Vibration, vibration by gun, dead zone, guide lights |
+| Settings > Advanced | Show the game (auto, screen, VR), HUD on its own panel, picture size, extra width in turns, flat far scenery, weapon wheel in 3D |
 
-Some of these pages:
+Some of these rows:
 
-- **Sharp and smooth** trades the width of the view and the frame rate for a sharper, steadier
-  picture. "Frame lock" holds the game to a whole part of the headset's refresh (half, a third or a
-  quarter; a third of 90 Hz is 30): steadier when the game runs a little faster than that, slower
-  when it does not. "Room at the sides" is how much wider than your eyes see the game draws to the
-  sides: lower is sharper, and under 1.00 the far sides are black, as in a diving mask. "Room when
-  turning" draws wider while you turn your head: more means less black at the edge in a fast turn.
-  It only does so in turns that need it, so that looking around slowly stays sharp; a little black may
-  show at the edge then if "Room at the sides" is near 1.00 (`square_turn_need = false` in
-  `vivr_host.toml`: in every turn). *Built only so far: not yet tried in a headset.*
-  "Room up and down" is the same for the height: under 1.00 black shows at the top or bottom.
-  `view_top` in `vivr_host.toml` (1.0; try 0.8) cuts only the top. *Built only so far: not yet tried in a headset.*
-- **Game > Vehicles** is where your eyes sit in a vehicle and what your hands do there. Lower "Seat
-  height" if you look out at the top of the windscreen, then recenter.
-- **Game > Exit game** closes the game from the headset. It asks twice: press A, then A again. The
+- **Picture > Width of the view** and **Height of the view** are how much the game draws: 1.00 is what your
+  eyes see. Lower is sharper, and under 1.00 black shows at the sides, or at the top and bottom. **Top of
+  the view** cuts only the top: try 0.80. *"Top of the view" is built only so far: not yet tried in a
+  headset.*
+- **Vehicles > Seat height:** lower it if you look out at the top of the windscreen, then recenter.
+- **Exit game** closes the game from the headset. It asks twice: press A, and a moment later A again. The
   game closes as it is, so save first.
-- **Picture > Advanced** is only for when something looks or works wrong, and is best left alone.
-  "Picture size" is for when the world moves with you or against you as you turn your head. "Delay"
-  is only used when the game's frames come without their head pose: then, if the picture shakes,
-  try 0 to 3. Scenes in 3D need "Camera leads" and "Crouch and lean" on.
-- **Body > Hide clothes** takes the character's clothes off while VR is on and puts them back
-  after. It does not work yet (see [Status](../README.md#status)).
+- **Settings > Advanced** is only for when something looks or works wrong, and is best left alone.
+  "Picture size" is for when the world moves with you or against you as you turn your head. "Extra width in
+  turns" draws wider while you turn your head fast, and only in turns that need it
+  (`square_turn_need = false` in `vivr_host.toml`: in every turn): more means less black at the edge.
+
+Settings that nobody changes while playing have no row, and are still in the files: in `vivr_host.toml`
+`fps_lock`, `delay_frames` and `predict_ms`; in `vivr.toml` `sharp` (no camera effects), `no_spread`,
+`hide_clothes` (it does not work yet, see [Status](../README.md#status)), `body_lean`, `turn_body`, `turn_angle`,
+`strafe`, `head_hide`, `head_position`, `camera_lead`, `mag_drops`, `mag_show`, `reload_sounds`,
+`gun_fingers` and `gun_on_back`. Most are also in the launcher. If you had changed one of the second list
+in the menu, it is in `settings.toml`, which wins: change it there. Third person and scenes in 3D need
+`head_position` and `camera_lead` on, as they come.
 
 The radar on the dash and "Flat far scenery" have only been built so far: not yet tried in a
 headset.
@@ -486,7 +488,7 @@ picking up, the steering wheel) is the same in this layout. What differs is belo
 | Controller | In the game |
 |------------|-------------|
 | Left stick | Walk (towards where you look; side and back step without turning) |
-| Right stick | Turn (smooth, or snap turn if you set it in the menu). Pulled back: turn round (menu > Controllers > "Look back") |
+| Right stick | Turn (smooth, or snap turn if you set it in the menu). Pulled back: turn round (menu > On foot > "Look back") |
 | Right trigger | Shoot (RT) |
 | Left trigger | Aim (LT) |
 | A, X, Y | The pad's A, X, Y (X and Y are on the left controller) |
@@ -567,12 +569,12 @@ the clothes stay and can be in the way.
 | Nothing in the headset | Put the headset on and connect it with Steam Link before starting the game. Check that SteamVR is the active OpenXR runtime (SteamVR's settings) and that `vivr_host.dll` is in the emulator's mods folder. |
 | The controllers do nothing | Keep the headset on and close the Steam menu: with it open the game is shown but does not get the controllers. On VODKA, the emulator may be reading pads through `SDL3.dll`: start it with the launcher or `play_vr_vodka.cmd`, or set the environment variable `LARP_SDL=0` (VODKA 0.7.7 or newer), or move `SDL3.dll` out of the VODKA folder. |
 | The picture shakes or doubles | Frame generation off in the emulator (F10). |
-| The world feels too big or zoomed | Menu > Picture > "3D depth" (needs DLSS as the emulator's upscaler). If the world moves with you or against you when you turn your head: Picture > Advanced > "Picture size". |
-| The picture is soft, or the far sides are black | Menu > Sharp and smooth > "Room at the sides": lower it for a sharper picture; under 1.00 the far sides are black. |
-| In a vehicle you look out at the top of the windscreen | Menu > Game > Vehicles > "Seat height": lower it, then recenter. |
-| Hands or body don't fit you | Menu > Body > Calibrate, then fine-tune Body > Arm length with a tape measure. |
+| The world feels too big or zoomed | Menu > Picture > "3D depth" (needs DLSS as the emulator's upscaler). If the world moves with you or against you when you turn your head: Settings > Advanced > "Picture size". |
+| The picture is soft, or the far sides are black | Menu > Picture > "Width of the view": lower it for a sharper picture; under 1.00 the far sides are black. |
+| In a vehicle you look out at the top of the windscreen | Menu > Vehicles > "Seat height": lower it, then recenter. |
+| Hands or body don't fit you | Menu > Settings > Body > Calibrate, then fine-tune "Arm length" there with a tape measure. |
 | The view points the wrong way | Menu > Recenter, or Numpad5. |
-| Motion sickness | Menu > Controllers > Turn: a snap turn. Keep the game's frame rate as high as you can. |
+| Motion sickness | Menu > On foot > "Turn": a snap turn. Menu > Vehicles > "Steady ride": High. Keep the game's frame rate as high as you can. |
 | The game closed | Keep `vivr_host.log` and `vivr.log` (see below). |
 
 More, seen on this project's own setup, is under [Troubleshooting](../README.md#troubleshooting)

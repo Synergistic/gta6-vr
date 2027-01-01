@@ -25,7 +25,8 @@ fov_margin = 1.00
 # The part of the view above the middle that is drawn (0.6 to 1.0; 1.0 = all of it). Less cuts only the
 # top: black shows there when you look up with your eyes, the bottom and the sides stay, and the same
 # pixels are spread over less height (sharper; 0.8 is a good first try). Changes while playing. It needs
-# square_view and a vivr.dll of the same release. Builds only so far.
+# square_view and a vivr.dll of the same release. Also in the VR menu: Picture > Top of the view.
+# Builds only so far.
 view_top = 1.0
 
 # The game's picture is 16:9, but each eye sees about a square: close to half of what is drawn is
@@ -236,7 +237,7 @@ host_timing = false
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"
 
 # --- Quest controllers as the game's pad --------------------------------------------------
-# How you play (VR menu: Controllers > Controls). The mod has the same line in vivr.toml and writes
+# How you play (VR menu: Controls, on its first page). The mod has the same line in vivr.toml and writes
 # its own here when the game starts: set it there, or in the menu.
 # "motion"  = with your hands, as ever: every setting below counts as it is.
 # "gamepad" = as a pad game seen in VR. The controllers are a pad as it is, and a real Xbox pad
@@ -359,8 +360,8 @@ ui_wrist = true
 # In a vehicle the radar leaves the panel and sits on the dash, like a GPS screen: fixed in the
 # cabin, it stays where it is as you move your head. Where: metres to the right of, above and
 # ahead of where your head was when you sat down, and how wide it is. Needs the vivr.dll built
-# with this host (it tells the host where the seat is). Also in the VR menu: HUD > Radar on the
-# dash.
+# with this host (it tells the host where the seat is). Also in the VR menu: Settings >
+# HUD and screens > Radar.
 ui_dash = false
 ui_dash_right = 0.30
 ui_dash_up = -0.32

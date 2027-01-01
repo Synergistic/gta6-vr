@@ -81,7 +81,7 @@ beside itself, so nothing is copied into the emulator. The
    see the game on a flat screen in the headset.
 3. Once you are playing, press **both sticks in for half a second**: the VR menu. Choose "VR on",
    look straight ahead, and choose "Recenter".
-4. The first time, calibrate on the menu's Body page: stand straight with your arms out to the
+4. The first time, calibrate on the menu's Settings > Body page: stand straight with your arms out to the
    sides, press **A** and hold still. This sets your height and arm length.
 
 On a keyboard: **Numpad0** turns VR on and off, **Numpad5** recenters, **Ctrl+Alt+M** opens the VR
@@ -125,19 +125,18 @@ Open it with both sticks held in, or Ctrl+Alt+M. The left stick or the direction
 chooses, **B** goes back. On a row that opens a page, right opens it and left goes back a page.
 You don't walk while it is open. Changes apply at once and are saved.
 
-It turns VR on and off, recenters and calibrates, and has pages for the picture, the HUD panel,
-the controllers, your body, the weapons and the game. Among them:
+The first page has what is changed in play; the rest is under Settings:
 
-- **Sharp and smooth:** how wide the game draws to the sides and how its frames are timed (the
-  frame lock, the room at the sides).
-- **Game > Vehicles:** where your eyes sit in a vehicle. Lower the seat height if you look out at
-  the top of the windscreen, then recenter.
-- **Game > Exit game:** closes the game from the headset. It asks twice, and the game closes as
-  it is, so save first.
+- **VR on**, **Recenter** and **Controls:** Motion (your hands) or Gamepad (the game's buttons).
+- **Picture:** 3D depth, and how wide and high the game draws (less is sharper).
+- **On foot:** first or third person, turning and walking.
+- **Vehicles:** first or third person, the seat, a steadier ride. Lower the seat height if you look
+  out at the top of the windscreen, then recenter.
+- **Settings:** the HUD and the radar, calibrating your body, weapons, hands, controllers.
+- **Exit game:** closes the game from the headset. It asks twice, and the game closes as it is, so
+  save first.
 
-- **Camera:** first or third person on foot and in vehicles, how far behind and how high, and
-  whether the game's slow-motion shot of a crash is shown.
-- **Controllers > Controls:** Motion (your hands) or Gamepad (the game's buttons).
+Every page is listed in the [play guide](docs/GUIDE.md#the-vr-menu).
 
 ### With a gamepad
 
@@ -175,7 +174,7 @@ Some of them:
 | `veh_eye_up`, `veh_eye_forward` | `vivr.toml` | Where your eyes sit in a vehicle (the menu's seat height). |
 | `square_margin` (1.2) | `vivr_host.toml` | How much wider than your eyes see the game draws to the sides, 0.7 to 1.5. Lower is sharper. Under 1.0 the far sides are always black, as in a diving mask. |
 | `square_turn_need` (on) | `vivr_host.toml` | The game draws wider only in head turns that need it, so slow looking around stays sharp. A little black may show at the edge if `square_margin` is near 1. `false`: wider in every turn. |
-| `view_top` (1.0) | `vivr_host.toml` | The part of the view above the middle that the game draws, 0.6 to 1.0. Lower cuts only the top and makes the rest sharper. Builds only so far. |
+| `view_top` (1.0) | `vivr_host.toml` | The part of the view above the middle that the game draws, 0.6 to 1.0. Lower cuts only the top and makes the rest sharper. Menu > Picture > "Top of the view". Builds only so far. |
 | `stereo_far_depth` (off) | `vivr_host.toml` | With 3D depth: more depth on people, cars and streets, about the same on your hands. Menu > Picture > "More depth far away". |
 | `stereo_quick` (on) | `vivr_host.toml` | The two eyes' pictures for about a fifth of the graphics card's work, with the same result. `false`: the older way, to compare. |
 | `control_mode` (`"motion"`) | `vivr.toml` | `"gamepad"`: the game's own buttons and no hand gestures. The mod copies it into `vivr_host.toml`. |
