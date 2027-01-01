@@ -7975,6 +7975,21 @@ static ROLL_FED: AtomicU32 = AtomicU32::new(0);
 /// taken.
 static ROLL_PREV: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static ROLL_FLIPS: AtomicU32 = AtomicU32::new(0);
+/// With it, per arm: how much of a whole turn is in that twist (radians, f32 bits; see
+/// [`twist_next`]), when it was taken (us; 0: never) and for which skeleton. And how many times
+/// a forearm wound past [`TWIST_KEEP`] was brought back the short way.
+static ROLL_WIND: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static ROLL_US: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static ROLL_SKEL: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+static ROLL_UNWINDS: AtomicU32 = AtomicU32::new(0);
+/// A twist kept on its side past half a turn goes no farther than this (radians, 205 degrees:
+/// about what a forearm with its shoulder gives): past it the forearm goes round the short way.
+pub const TWIST_KEEP: f32 = 3.578;
+/// That takes this long (s) for a whole turn: nothing flips in one frame.
+const TWIST_UNWIND_S: f32 = 0.3;
+/// A twist older than this (s) is not gone on from (the hand was not given, a scene, a stall):
+/// the short way is taken anew.
+const TWIST_STALE_S: f32 = 0.25;
 static ROLL_SKIPPED: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static ROLL_NO_PARENT: AtomicU32 = AtomicU32::new(0);
 
@@ -8011,6 +8026,41 @@ pub fn twist_angle(tw: [f32; 4], a: Vec3, prev: f32) -> f32 {
         }
     }
     t.clamp(-1.5 * core::f32::consts::PI, 1.5 * core::f32::consts::PI)
+}
+
+/// The forearm's twist for this call: `plain` is the hand's twist the short way (radians, -pi to
+/// pi), `prev` the twist and the whole turn in it of the last call (`None`: none to go on from),
+/// `dt` the time since (s). Returns (the twist, the turn in it, whether an unwinding began).
+///
+/// Near half a turn the short way flips side from one call to the next: the side of the last
+/// call is kept (a whole turn is added), up to [`TWIST_KEEP`]. Past that the added turn is taken
+/// out again over [`TWIST_UNWIND_S`], and the forearm ends the short way round. Seen in a
+/// headset before this: the side was kept up to 270 degrees and never given back, also from a
+/// twist remembered from a minute before, and the forearm stayed wound up.
+pub fn twist_next(plain: f32, prev: Option<(f32, f32)>, dt: f32) -> (f32, f32, bool) {
+    let full = 2.0 * core::f32::consts::PI;
+    let Some((was, wind)) =
+        prev.filter(|p| p.0.is_finite() && p.1.is_finite() && plain.is_finite())
+    else {
+        return (plain, 0.0, false);
+    };
+    // The turn that keeps it next to the last call's.
+    let mut wind = wind + full * libm::roundf((was - (plain + wind)) / full);
+    if wind.abs() > full + 0.01 {
+        wind = full.copysign(wind);
+    }
+    let whole = wind.abs() < 1.0e-3 || (wind.abs() - full).abs() < 1.0e-3;
+    if whole && (plain + wind).abs() <= TWIST_KEEP {
+        return (plain + wind, wind, false);
+    }
+    // Too far round, or on its way back: the added turn goes out by degrees.
+    let step = full / TWIST_UNWIND_S * dt.clamp(0.0, 0.1);
+    wind = if wind.abs() <= step {
+        0.0
+    } else {
+        wind - step.copysign(wind)
+    };
+    (plain + wind, wind, whole)
 }
 
 /// How much of the hand's twist a bone at `p` takes: how far along the forearm from `elbow` to
@@ -8060,13 +8110,28 @@ unsafe fn roll_forearm(
     let Some(tw) = twist_about(turn, a) else {
         return;
     };
-    let prev = f32::from_bits(ROLL_PREV[k].load(Ordering::Relaxed));
-    let theta = twist_angle(tw, a, prev);
     let plain = twist_angle(tw, a, f32::NAN);
-    if (theta - plain).abs() > 1.0 {
+    // What the last call left, if it is this skeleton's and fresh: not after the hand was not
+    // given for a while, a scene, a stall or another body.
+    let now = viper_rt::sys::now_us();
+    let since = now.saturating_sub(ROLL_US[k].swap(now.max(1), Ordering::Relaxed));
+    let dt = since as f32 / 1_000_000.0;
+    let same = ROLL_SKEL[k].swap(skel, Ordering::Relaxed) == skel;
+    let prev = (same && since != now && dt <= TWIST_STALE_S).then(|| {
+        (
+            f32::from_bits(ROLL_PREV[k].load(Ordering::Relaxed)),
+            f32::from_bits(ROLL_WIND[k].load(Ordering::Relaxed)),
+        )
+    });
+    let (theta, wind, unwinds) = twist_next(plain, prev, dt);
+    if unwinds {
+        ROLL_UNWINDS.fetch_add(1, Ordering::Relaxed);
+    }
+    if wind != 0.0 && prev.is_some_and(|p| p.1 == 0.0) {
         ROLL_FLIPS.fetch_add(1, Ordering::Relaxed);
     }
     ROLL_PREV[k].store(theta.to_bits(), Ordering::Relaxed);
+    ROLL_WIND[k].store(wind.to_bits(), Ordering::Relaxed);
     let deg = theta.abs().to_degrees();
     ROLL_LAST[k].store(deg.to_bits(), Ordering::Relaxed);
     if deg > f32::from_bits(ROLL_MAX[k].load(Ordering::Relaxed)) {
@@ -8178,7 +8243,7 @@ fn roll_note() -> String {
         t
     };
     format!(
-        " | forearm roll ({}): L {} calls, {} bones (bone:share{}), {} more not turned, twist now {:.0} deg, most {:.0}; R {} calls, {} bones ({}), {} more not turned, twist now {:.0} deg, most {:.0}; side kept near half a turn {} times; written into the frame {}, no parent {}",
+        " | forearm roll ({}): L {} calls, {} bones (bone:share{}), {} more not turned, twist now {:.0} deg, most {:.0}; R {} calls, {} bones ({}), {} more not turned, twist now {:.0} deg, most {:.0}; side kept near half a turn {} times, wound past 205 deg and brought back the short way {} times; written into the frame {}, no parent {}",
         if ROLL_ON.load(Ordering::Relaxed) { "on" } else { "off" },
         l(&ROLL_CALLS[0]),
         l(&ROLL_BONES[0]),
@@ -8193,6 +8258,7 @@ fn roll_note() -> String {
         f(&ROLL_LAST[1]),
         f(&ROLL_MAX[1]),
         l(&ROLL_FLIPS),
+        l(&ROLL_UNWINDS),
         l(&ROLL_FED),
         l(&ROLL_NO_PARENT),
     )
@@ -8234,6 +8300,80 @@ mod roll_tests {
         // Small ones are themselves.
         let t3 = twist_angle(q(-30.0), a, 0.0);
         assert!((t3.to_degrees() + 30.0).abs() < 0.1);
+    }
+
+    /// The hand's twist the short way, of a twist of `deg` in all.
+    fn short(deg: f32) -> f32 {
+        let full = 360.0;
+        let d = deg - full * libm::roundf(deg / full);
+        d.to_radians()
+    }
+
+    #[test]
+    fn a_twist_remembered_from_long_ago_is_not_gone_on_from() {
+        // The hand was at 170 degrees, was not given for a while, and comes back at -20: with
+        // the old twist to go on from it would be near it only by a whole turn more. Nothing to
+        // go on from: the short way.
+        assert_eq!(
+            twist_next(short(-20.0), None, 50.0),
+            (short(-20.0), 0.0, false)
+        );
+        // (What tells it so: `roll_forearm` gives none after `TWIST_STALE_S` or another body.)
+        // Not numbers: the same.
+        let (t, w, _) = twist_next(0.3, Some((f32::NAN, 0.0)), 0.03);
+        assert_eq!((t, w), (0.3, 0.0));
+    }
+
+    #[test]
+    fn near_half_a_turn_nothing_jumps_and_a_rest_just_past_it_stays() {
+        // Back and forth over half a turn, 170 to 190 degrees: the twist follows, a few degrees
+        // a call, and never flips side.
+        let (mut prev, mut last) = (None, short(170.0));
+        for k in 0..200 {
+            let deg = 180.0 - 10.0 * libm::cosf(k as f32 * 0.3);
+            let (t, w, began) = twist_next(short(deg), prev, 0.033);
+            assert!(!began);
+            assert!(
+                (t.to_degrees() - deg).abs() < 0.01,
+                "{} for {deg}",
+                t.to_degrees()
+            );
+            assert!((t - last).abs() < 0.2);
+            (prev, last) = (Some((t, w)), t);
+        }
+        // Resting at 185: it stays 185, a whole turn from the short way, so the wrist's end of
+        // the forearm is where the hand is.
+        for _ in 0..300 {
+            let (t, w, began) = twist_next(short(185.0), prev, 0.033);
+            assert!(!began && (t.to_degrees() - 185.0).abs() < 0.01);
+            assert!((w.abs() - 2.0 * core::f32::consts::PI).abs() < 1e-3);
+            prev = Some((t, w));
+        }
+    }
+
+    #[test]
+    fn a_hand_turned_round_and_round_never_winds_the_forearm_up() {
+        // Four whole turns one way, 3 degrees a call at uneven frame times, then at rest.
+        let (mut prev, mut unwinds, mut most, mut last) = (None, 0, 0.0f32, 0.0f32);
+        let mut jump = 0.0f32;
+        for k in 0..800 {
+            let deg = (k.min(480) as f32) * 3.0;
+            let dt = [0.028, 0.04, 0.033, 0.06][k % 4];
+            let (t, w, began) = twist_next(short(deg), prev, dt);
+            unwinds += u32::from(began);
+            most = most.max(t.abs());
+            jump = jump.max((t - last).abs());
+            (prev, last) = (Some((t, w)), t);
+        }
+        assert_eq!(unwinds, 4);
+        // Never past the margin (but for the call that finds it there), never a flip: the most
+        // from one call to the next is the hand's own 3 degrees and the unwinding's 72 (a whole
+        // turn in 0.3 s, over a 60 ms frame).
+        assert!(most < TWIST_KEEP + 0.06, "{}", most.to_degrees());
+        assert!(jump < 1.4, "{}", jump.to_degrees());
+        // At rest (1440 degrees = none) it ends the short way, with no turn left in it.
+        let (t, w) = prev.unwrap();
+        assert!(t.abs() < 1e-3 && w == 0.0, "{t} {w}");
     }
 
     #[test]
