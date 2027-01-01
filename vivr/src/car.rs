@@ -358,15 +358,17 @@ const ENTRY_MOVING: f32 = 0.03;
 /// (`veh_entry_path`, run 39: "the camera should gradually move down to the dash like we're
 /// hotwiring, and gradually move up to the ultimate player seat position like we 'lean up'";
 /// the view had gone to the seat "in 4 movements ... 137 cm in all".) With the character not
-/// drawn the view need not go where its head goes. To the seat as ever; if the engine has then
-/// stayed off for [`OWN_DIP_AFTER_US`] (a hotwire: a car with its key runs before that and gets
-/// no dip), one slow sink by [`OWN_DIP`] from the seat's place (vehicle axes: ahead and down,
-/// towards the dash and well inside the cabin), held there; when the engine starts, or after
-/// [`ENTRY_OFF_US`] without it, one slow rise to where the view ends: the learnt seat, or for a
-/// model not ridden yet the head itself as it sits up, so that nothing is left to correct.
+/// drawn the view need not go where its head goes. To the seat as ever. Only when the character
+/// itself bends to the wires (run 41: "it makes the camera do the hotwire dip even when the
+/// hotwire doesn't need to happen": the engine off was the wrong sign; its own head low for
+/// [`OWN_DIP_US`] is the sign now), one slow sink by [`OWN_DIP`] from the seat's place (vehicle
+/// axes: ahead and down, towards the dash and well inside the cabin), held there whatever the
+/// head does down there; when the engine starts or the head is up again, one slow rise to where
+/// the view ends: the learnt seat, or for a model not ridden yet the head itself as it sits up,
+/// so that nothing is left to correct. A car with its key, or one left off, has no dip.
 /// The sink and the rise go no faster than [`OWN_SPEED`] (m/s), their speed changing by
 /// [`OWN_ACCEL`] (m/s2) at most, eased at both ends. Only the place: never the head's turn.
-const OWN_DIP_AFTER_US: u64 = 2_000_000;
+const OWN_DIP_US: u64 = 300_000;
 const OWN_DIP: Vec3 = Vec3::new(0.0, 0.10, -0.16);
 pub const OWN_SPEED: f32 = 0.25;
 pub const OWN_ACCEL: f32 = 0.5;
@@ -452,32 +454,15 @@ impl Entry {
             down > ENTRY_LOW_M * k || (ahead > ENTRY_AHEAD_M * k && down > ENTRY_LOW_M * 0.4 * k)
         };
         match (self.dip, self.head) {
-            // (`veh_entry_path`) The view's own way: down once the engine has stayed off, held
-            // beside the seat's place (not where the head is), up when the engine runs.
-            (None, _) if self.own => {
-                if self.released != 0 || engine || self.dips != 0 {
-                    self.low_since = 0;
-                } else if self.low_since == 0 {
-                    self.low_since = now_us.max(1);
-                } else if now_us.saturating_sub(self.low_since) >= OWN_DIP_AFTER_US {
-                    self.dip = Some(usual + OWN_DIP);
-                    self.dips += 1;
-                    self.slow = true;
-                }
-            }
-            (Some(_), _) if self.own => {
-                if engine || since >= ENTRY_OFF_US {
-                    self.dip = None;
-                    self.low_since = 0;
-                } else {
-                    self.dip = Some(usual + OWN_DIP);
-                }
-            }
             (None, Some(h)) if self.released == 0 && !engine && low(h, 1.0) => {
+                // (`veh_entry_path`) The view's own way: sooner, and to a place beside the
+                // seat's, not where the head is.
+                let after = if self.own { OWN_DIP_US } else { ENTRY_DIP_US };
                 if self.low_since == 0 {
                     self.low_since = now_us.max(1);
-                } else if now_us.saturating_sub(self.low_since) >= ENTRY_DIP_US {
-                    self.dip = Some(h);
+                } else if now_us.saturating_sub(self.low_since) >= after {
+                    self.dip = Some(if self.own { usual + OWN_DIP } else { h });
+                    self.slow = self.own;
                     self.dips += 1;
                     self.up_since = 0;
                 }
@@ -761,15 +746,17 @@ pub fn fading(now_us: u64) -> bool {
 /// starting the car") Getting into a vehicle the arms are the character's own, whatever the view:
 /// from the first sign after a press of the enter button on foot (the game's task of getting in
 /// runs, pedask.rs `ENTERING`: from the walk to the door on; run 38: it is over as the character
-/// is in, a theft's too) until the character sits as it drives for [`ARMS_SETTLE_US`] (lib.rs
+/// is in, a theft's too) until the character sits upright in the seat ([`SeatSign`]; before run
+/// 41: as it drives for 1 s, which waited for the engine) (lib.rs
 /// says when: the engine runs, or it is a passenger). Given up at the door (the task ends) it is
 /// over at once. In the seat no task tells the wires of a hotwire from sitting there (46, 153
 /// and 156 run with the engine on too; that hotwire took 5.3 s): with the engine still off it
 /// ends after [`ARMS_SEAT_US`], and whatever happens after [`ARMS_MOST_US`] at the door or in
 /// the seat. If the task cannot be asked, it begins in the seat.
-pub const ARMS_SETTLE_US: u64 = 1_000_000;
 const ARMS_PRESS_US: u64 = 8_000_000;
 const ARMS_SEAT_US: u64 = 10_000_000;
+/// A bend to the wires this long (us) after it sat is the same getting in.
+const ARMS_BEND_US: u64 = 6_000_000;
 const ARMS_MOST_US: u64 = 25_000_000;
 /// Calls further apart than this (us) are not one getting in.
 const ARMS_GAP_US: u64 = 1_000_000;
@@ -785,10 +772,96 @@ pub fn arms_end_word(end: u8) -> &'static str {
     match end {
         ARMS_SEATED => "until the character sat as it drives",
         ARMS_GIVEN_UP => "until getting in was given up at the door",
-        ARMS_ENGINE_OFF => "until 10 s in the seat with the engine still off",
+        ARMS_ENGINE_OFF => "until 10 s in the seat without sitting upright",
         ARMS_LONG => "until it took too long (25 s)",
         ARMS_OUT => "until the character was out again",
         _ => "-",
+    }
+}
+
+/// (Run 41: "the hands show up way too late, they should show up as soon as I'm seated. I get
+/// in my personal car and don't hit start yet ... I should see my hands at this point".) The
+/// engine was the wrong sign of sitting. This is the character's own: its head (the ped's axes,
+/// read though it is not drawn) upright at the seat's place for [`SIT_US`]. The seat's place is
+/// the one learnt for the model; for a model not ridden yet, where the head first stays still
+/// for [`SIT_US`] (so a character that bends to the wires without sitting first is taken to
+/// sit there: only the first ride in a model). Bent: the head down or ahead and down from that
+/// place for [`BEND_US`] (the wires), until it is up again.
+pub const SIT_US: u64 = 400_000;
+const BEND_US: u64 = 300_000;
+/// Upright is no further than this (m) from the seat's place; still is within this (m).
+const SIT_NEAR_M: f32 = 0.25;
+const SIT_STILL_M: f32 = 0.03;
+
+#[derive(Clone, Copy, Debug)]
+pub struct SeatSign {
+    place: Option<Vec3>,
+    still_at: Vec3,
+    still_us: u64,
+    up_us: u64,
+    low_us: u64,
+    low: bool,
+    last_us: u64,
+}
+
+impl SeatSign {
+    pub const NEW: SeatSign = SeatSign {
+        place: None,
+        still_at: Vec3::new(0.0, 0.0, 0.0),
+        still_us: 0,
+        up_us: 0,
+        low_us: 0,
+        low: false,
+        last_us: 0,
+    };
+
+    fn bent(h: Vec3, p: Vec3, k: f32) -> bool {
+        let (down, ahead) = (p.z - h.z, h.y - p.y);
+        down > ENTRY_LOW_M * k || (ahead > ENTRY_AHEAD_M * k && down > ENTRY_LOW_M * 0.4 * k)
+    }
+
+    /// One call in a vehicle: the head (`None`: not in one, or not read) and the model's learnt
+    /// seat. Gives (sits upright, bent to the wires).
+    pub fn step(&mut self, now_us: u64, head: Option<Vec3>, learnt: Option<Vec3>) -> (bool, bool) {
+        let gap = self.last_us != 0 && now_us.saturating_sub(self.last_us) > ARMS_GAP_US;
+        let Some(h) = head.filter(|h| h.is_finite() && !gap) else {
+            *self = SeatSign::NEW;
+            self.last_us = if head.is_some() { now_us.max(1) } else { 0 };
+            return (false, false);
+        };
+        self.last_us = now_us.max(1);
+        if self.still_us == 0 || (h - self.still_at).length() > SIT_STILL_M {
+            self.still_at = h;
+            self.still_us = now_us.max(1);
+        }
+        let place = match learnt.filter(|p| p.is_finite()).or(self.place) {
+            Some(p) => p,
+            None if now_us.saturating_sub(self.still_us) >= SIT_US => {
+                // (It has sat there that long already.)
+                self.up_us = self.still_us;
+                h
+            }
+            None => return (false, false),
+        };
+        self.place = Some(place);
+        if !Self::bent(h, place, 1.0) {
+            self.low_us = 0;
+        } else if self.low_us == 0 {
+            self.low_us = now_us.max(1);
+        } else if now_us.saturating_sub(self.low_us) >= BEND_US {
+            self.low = true;
+        }
+        let up = !Self::bent(h, place, 0.5) && (h - place).length() <= SIT_NEAR_M;
+        if !up {
+            self.up_us = 0;
+        } else if self.up_us == 0 {
+            self.up_us = now_us.max(1);
+        }
+        let sat = self.up_us != 0 && now_us.saturating_sub(self.up_us) >= SIT_US;
+        if sat {
+            self.low = false;
+        }
+        (sat, self.low)
     }
 }
 
@@ -801,8 +874,10 @@ pub struct ArmsSeen {
     pub inside: bool,
     /// The game's task of getting into a vehicle runs (false: not, or it cannot be asked).
     pub task: bool,
-    /// The character has sat as it drives for [`ARMS_SETTLE_US`].
+    /// The character sits upright in the seat ([`SeatSign`]) with the task over.
     pub settled: bool,
+    /// The character is bent to the wires ([`SeatSign`]) with the engine off.
+    pub low: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -814,6 +889,9 @@ pub struct EntryArms {
     since_us: u64,
     in_us: u64,
     last_us: u64,
+    /// When it last ended seated (us; 0: not in this ride): a bend to the wires within
+    /// [`ARMS_BEND_US`] of that is the same getting in, and it goes on until it sits up.
+    sat_us: u64,
     done: Option<(u64, u8)>,
 }
 
@@ -825,6 +903,7 @@ impl EntryArms {
         since_us: 0,
         in_us: 0,
         last_us: 0,
+        sat_us: 0,
         done: None,
     };
 
@@ -850,6 +929,9 @@ impl EntryArms {
         if gap {
             self.state = 0;
         }
+        if gap || !s.inside {
+            self.sat_us = 0;
+        }
         // (Out of a vehicle with the button still down is no press.)
         let edge = s.pressed && !self.was_pressed && !s.inside;
         self.was_pressed = s.pressed || s.inside;
@@ -859,6 +941,12 @@ impl EntryArms {
                 if edge {
                     self.state = 1;
                     self.press_us = now_us;
+                } else if s.low && self.sat_us != 0 && since(self.sat_us) < ARMS_BEND_US {
+                    // It sat for a moment and bends to the wires now: still getting in.
+                    self.state = 2;
+                    self.sat_us = 0;
+                    self.since_us = now_us;
+                    self.in_us = now_us.max(1);
                 }
             }
             1 => {
@@ -885,6 +973,7 @@ impl EntryArms {
                     }
                     if s.settled {
                         self.end(ARMS_SEATED, now_us);
+                        self.sat_us = now_us.max(1);
                     } else if !s.task && since(self.in_us) > ARMS_SEAT_US {
                         self.end(ARMS_ENGINE_OFF, now_us);
                     } else if since(self.in_us) > ARMS_MOST_US {
@@ -3667,7 +3756,39 @@ mod arms_tests {
             inside,
             task,
             settled,
+            low: false,
         }
+    }
+
+    #[test]
+    fn a_bend_to_the_wires_after_sitting_is_the_same_getting_in() {
+        let (mut a, mut now) = (EntryArms::NEW, 1_000_000u64);
+        run(&mut a, &mut now, 2, seen(true, false, false, false));
+        assert!(run(&mut a, &mut now, 80, seen(false, false, true, false)));
+        assert!(run(&mut a, &mut now, 20, seen(false, true, true, false)));
+        // It sits: the arms and the body are back at once.
+        assert!(!run(&mut a, &mut now, 1, seen(false, true, false, true)));
+        assert_eq!(a.take().map(|d| d.1), Some(ARMS_SEATED));
+        // 1 s later it bends to the wires, for 6 s: unseen again until it sits up.
+        assert!(!run(&mut a, &mut now, 40, seen(false, true, false, true)));
+        let low = ArmsSeen {
+            low: true,
+            ..seen(false, true, false, false)
+        };
+        assert!(run(&mut a, &mut now, 240, low));
+        assert!(!run(&mut a, &mut now, 1, seen(false, true, false, true)));
+        assert_eq!(a.take().map(|d| d.1), Some(ARMS_SEATED));
+        // A lean long after (driving) is nothing.
+        run(&mut a, &mut now, 300, seen(false, true, false, true));
+        assert!(!run(&mut a, &mut now, 40, low));
+        // Thrown out while bent: over at once.
+        let (mut a, mut now) = (EntryArms::NEW, 1_000_000u64);
+        run(&mut a, &mut now, 2, seen(true, false, false, false));
+        run(&mut a, &mut now, 20, seen(false, true, true, false));
+        run(&mut a, &mut now, 1, seen(false, true, false, true));
+        assert!(run(&mut a, &mut now, 40, low));
+        assert!(!run(&mut a, &mut now, 1, seen(false, false, false, false)));
+        assert_eq!(a.take().map(|d| d.1), Some(ARMS_OUT));
     }
 
     #[test]
@@ -3793,26 +3914,43 @@ mod own_path_tests {
     }
 
     #[test]
+    fn the_players_own_car_left_off_has_no_dip() {
+        // (Run 41: "I get in my personal car and don't hit start yet ... it makes the camera do
+        // the hotwire dip even when the hotwire doesn't need to happen".) The head sits
+        // upright, nodding a little; the engine stays off for 20 s.
+        let mut now = 1_000_000u64;
+        let mut e = Entry::begin(door(), true, now, 7).with_own(true);
+        let nod = USUAL + Vec3::new(0.01, 0.04, -0.03);
+        for _ in 0..10 {
+            run(&mut e, &mut now, 1.0, Some(USUAL), false, true);
+            run(&mut e, &mut now, 1.0, Some(nod), false, false);
+        }
+        assert_eq!((e.dips, e.moves), (0, 1));
+        assert!((e.at() - USUAL).length() < 0.005);
+    }
+
+    #[test]
     fn a_hotwire_sinks_once_slowly_and_rises_once_to_where_it_ends() {
-        // A model not ridden yet: the head ends 6 cm from the usual place, and meanwhile it is
-        // down at the wires and nods there (none of that is followed).
+        // A model not ridden yet: the head ends 6 cm from the usual place. It sits for a
+        // moment, bends to the wires for 6 s and nods there (none of that is followed).
         let sits = USUAL + Vec3::new(0.03, -0.04, 0.03);
         let wires = USUAL + Vec3::new(0.10, 0.30, -0.25);
         let mut now = 1_000_000u64;
         let mut e = Entry::begin(door(), false, now, 7).with_own(true);
-        // To the seat first, as fast as ever; nothing more for the first 2 s.
-        let (fast, _) = run(&mut e, &mut now, 1.9, Some(wires), false, false);
+        // To the seat first, as fast as ever, while the character is on its way.
+        let (fast, _) = run(&mut e, &mut now, 2.5, Some(USUAL), false, false);
         assert!(fast > OWN_SPEED && fast <= ENTRY_SPEED + 0.01);
         assert!((e.at() - USUAL).length() < 0.01 && e.dips == 0);
-        // The engine stays off: one slow sink ahead and down, held there whatever the head does.
-        let (fast, hard) = run(&mut e, &mut now, 3.0, Some(wires), false, true);
+        // It bends: the view's sink begins 0.3 s after, slowly, ahead and down, and is held.
+        assert!(run(&mut e, &mut now, 0.25, Some(wires), false, false).0 < 0.02);
+        let (fast, hard) = run(&mut e, &mut now, 4.0, Some(wires), false, true);
         assert!(fast <= OWN_SPEED + 0.005, "{fast}");
         assert!(hard <= OWN_ACCEL + 0.05, "{hard}");
         let down = e.at() - USUAL;
         assert!((down - OWN_DIP).length() < 0.005, "{down:?}");
         assert!(down.y < CABIN_AHEAD_M && -down.z < CABIN_DOWN_M);
         let nod = wires + Vec3::new(0.0, 0.05, -0.08);
-        assert!(run(&mut e, &mut now, 0.5, Some(nod), false, false).0 < 0.01);
+        assert!(run(&mut e, &mut now, 3.0, Some(nod), false, false).0 < 0.01);
         // The engine starts and the character sits up: one slow rise, to the head itself.
         let (fast, hard) = run(&mut e, &mut now, 4.0, Some(sits), true, true);
         assert!(
@@ -3828,19 +3966,92 @@ mod own_path_tests {
     }
 
     #[test]
-    fn an_engine_that_never_starts_does_not_keep_the_view_down() {
+    fn a_hotwire_given_up_brings_the_view_up_with_the_head() {
+        let wires = USUAL + Vec3::new(0.10, 0.30, -0.25);
         let mut now = 1_000_000u64;
         let mut e = Entry::begin(door(), true, now, 7).with_own(true);
-        run(&mut e, &mut now, 6.0, Some(USUAL), false, true);
+        run(&mut e, &mut now, 2.5, Some(USUAL), false, false);
+        run(&mut e, &mut now, 5.0, Some(wires), false, true);
         assert!(((e.at() - USUAL) - OWN_DIP).length() < 0.005);
-        // 8 s after getting in: up again, once, and no second dip.
+        // The head is up again with the engine still off: up, once.
         run(&mut e, &mut now, 6.0, Some(USUAL), false, true);
         assert!((e.at() - USUAL).length() < 0.01);
         assert_eq!((e.dips, e.moves), (1, 3));
-        // Without `veh_entry_path` nothing of this: the head that is not low gives no dip.
-        let mut e = Entry::begin(door(), true, now, 7);
-        run(&mut e, &mut now, 6.0, Some(USUAL), false, true);
-        assert_eq!(e.dips, 0);
+    }
+}
+
+#[cfg(test)]
+mod sign_tests {
+    use super::*;
+
+    const DT: u64 = 25_000;
+    const SEAT: Vec3 = Vec3::new(0.01, -0.17, 0.61);
+
+    fn run(
+        g: &mut SeatSign,
+        now: &mut u64,
+        secs: f32,
+        h: Vec3,
+        learnt: Option<Vec3>,
+    ) -> (bool, bool) {
+        let mut out = (false, false);
+        for _ in 0..(secs * 1e6 / DT as f32) as u32 {
+            *now += DT;
+            out = g.step(*now, Some(h), learnt);
+        }
+        out
+    }
+
+    #[test]
+    fn the_own_car_left_off_sits_after_four_tenths_of_a_second() {
+        // (Run 41, the rides at 43.6 and 65.8 s: the seat at (0.011, -0.171, 0.606).)
+        let (mut g, mut now) = (SeatSign::NEW, 1_000_000u64);
+        // On the way in the head is low and to a side: nothing.
+        let way = SEAT + Vec3::new(-0.30, 0.05, -0.20);
+        assert_eq!(run(&mut g, &mut now, 1.0, way, Some(SEAT)), (false, true));
+        // Upright, 2 cm off the learnt place: sat after 0.4 s, no engine asked.
+        let h = SEAT + Vec3::new(0.01, 0.01, -0.01);
+        assert_eq!(run(&mut g, &mut now, 0.3, h, Some(SEAT)), (false, true));
+        assert_eq!(run(&mut g, &mut now, 0.2, h, Some(SEAT)), (true, false));
+        // A nod of 4 cm is not a bend.
+        let nod = SEAT + Vec3::new(0.0, 0.05, -0.04);
+        assert_eq!(run(&mut g, &mut now, 2.0, nod, Some(SEAT)), (true, false));
+    }
+
+    #[test]
+    fn a_hotwire_is_bent_until_the_head_is_up_again() {
+        let (mut g, mut now) = (SeatSign::NEW, 1_000_000u64);
+        assert!(run(&mut g, &mut now, 0.6, SEAT, Some(SEAT)).0);
+        // Down and ahead to the wires for 7 s, nodding there.
+        let wires = SEAT + Vec3::new(0.08, 0.28, -0.22);
+        assert_eq!(
+            run(&mut g, &mut now, 0.2, wires, Some(SEAT)),
+            (false, false)
+        );
+        assert_eq!(run(&mut g, &mut now, 0.2, wires, Some(SEAT)), (false, true));
+        let nod = wires + Vec3::new(0.0, 0.03, -0.05);
+        assert_eq!(run(&mut g, &mut now, 7.0, nod, Some(SEAT)), (false, true));
+        // Up again: bent until it has sat for 0.4 s.
+        assert_eq!(run(&mut g, &mut now, 0.3, SEAT, Some(SEAT)), (false, true));
+        assert_eq!(run(&mut g, &mut now, 0.2, SEAT, Some(SEAT)), (true, false));
+    }
+
+    #[test]
+    fn a_model_not_ridden_yet_sits_where_the_head_first_stays_still() {
+        let (mut g, mut now) = (SeatSign::NEW, 1_000_000u64);
+        // Moving in: no place yet.
+        for i in 0..20 {
+            now += DT;
+            let h = SEAT + Vec3::new(-0.4 + 0.02 * i as f32, 0.0, -0.1);
+            assert_eq!(g.step(now, Some(h), None), (false, false));
+        }
+        assert!(!run(&mut g, &mut now, 0.3, SEAT, None).0);
+        assert!(run(&mut g, &mut now, 0.2, SEAT, None).0);
+        let wires = SEAT + Vec3::new(0.08, 0.28, -0.22);
+        assert_eq!(run(&mut g, &mut now, 1.0, wires, None), (false, true));
+        // The head not read, or calls that stopped: nothing is known any more.
+        assert_eq!(g.step(now + DT, None, None), (false, false));
+        assert!(!run(&mut g, &mut now, 0.2, SEAT, None).0);
     }
 }
 

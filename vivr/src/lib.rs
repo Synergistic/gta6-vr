@@ -2003,6 +2003,9 @@ struct Config {
     /// drawn at all (the game's own alpha), from the first sign of it until it sits as it
     /// drives (car.rs `EntryArms`, the same time as the arms').
     veh_entry_unseen: bool,
+    /// (`veh_hand_idles`; off) With `arms_in_vehicle`: the game's idle gestures of a driver (a
+    /// hand to the lap) are left to play. Off, they are switched off (pose.rs `idle_tick`).
+    veh_hand_idles: bool,
     /// (`veh_entry_path`, car.rs `Entry`) With `veh_entry_unseen`: the view's own way into the
     /// seat (down towards the dash while the engine is off, up as it starts), not the head's.
     veh_entry_path: bool,
@@ -2217,6 +2220,7 @@ impl Config {
         veh_entry_hide: true,
         veh_entry_arms: true,
         veh_entry_unseen: false,
+        veh_hand_idles: false,
         veh_entry_path: false,
         veh_trunk_back: 0.0,
         veh_ride: bumps::MEDIUM,
@@ -2422,6 +2426,7 @@ impl Config {
             veh_entry_hide: bool_setting(m, "veh_entry_hide", true),
             veh_entry_arms: bool_setting(m, "veh_entry_arms", true),
             veh_entry_unseen: bool_setting(m, "veh_entry_unseen", false),
+            veh_hand_idles: bool_setting(m, "veh_hand_idles", false),
             veh_entry_path: bool_setting(m, "veh_entry_path", false),
             veh_trunk_back: f32_setting(m, "veh_trunk_back", 0.0, 0.0, TRUNK_BACK_MOST_M),
             veh_entry_third: m
@@ -3164,6 +3169,14 @@ struct Frame {
     /// the hand go to its controller or puts it back on the wheel. And what the log was last
     /// told of that.
     car_taps: [car::HandTap; 2],
+    /// (`veh_hand_idles`) Whether each of the game's own hands was on the wheel at the last
+    /// call, and the lines written of one leaving it.
+    /// (car.rs `SeatSign`) The character's own sign of sitting: what it last said, and when.
+    seat_sign: car::SeatSign,
+    seat_sign_now: (bool, bool),
+    seat_sign_us: u64,
+    own_on_rim: [bool; 2],
+    rim_notes: u32,
     car_free_told: [bool; 2],
     /// 0.9.193: how high the left hand is from the seat's eye point (m), and whether it held the
     /// wheel and had its grip closed at the last look (for the log).
@@ -3550,6 +3563,11 @@ impl Frame {
             entry_arms: car::EntryArms::NEW,
             entry_arms_lines: 0,
             car_taps: [car::HandTap::NEW; 2],
+            seat_sign: car::SeatSign::NEW,
+            seat_sign_now: (false, false),
+            seat_sign_us: 0,
+            own_on_rim: [false; 2],
+            rim_notes: 0,
             car_free_told: [false; 2],
             left_up: None,
             left_was: [false; 2],
@@ -5145,6 +5163,35 @@ impl Frame {
         // The game's own hands are on the wheel: they say how far its place goes.
         let eyes = self.applied_off.unwrap_or(t.base);
         let own = pose::own_hands().map(|h| h - eyes);
+        // (`veh_hand_idles`) Driving with the hands the game's: its idle gestures (a hand to
+        // the lap, to the gear lever, out of the window) are switched off by the game's own
+        // attributes, as on foot (pose.rs `idle_tick`). What a hand then still does away from
+        // the wheel is written down a few times: that says whether the switch is enough.
+        let keeps =
+            !t.on_foot && t.drives && self.config.arms_in_vehicle && !self.config.veh_hand_idles;
+        if keeps {
+            pose::block_car_idles(now_us);
+        }
+        for k in 0..2 {
+            let on = car::own_on_wheel(own[k]);
+            let was = core::mem::replace(&mut self.own_on_rim[k], on);
+            let games = keeps && !t.armed && !self.car_taps[k].free();
+            if games && was && !on && own[k].is_finite() && self.rim_notes < 12 {
+                self.rim_notes += 1;
+                self.car_say(alloc::format!(
+                    "veh_hand_idles: the game took its {} hand off the wheel, to ({:.2}, {:.2}, {:.2}) from the eyes (its idle gestures are {})",
+                    ["left", "right"][k],
+                    own[k].x,
+                    own[k].y,
+                    own[k].z,
+                    if pose::idles_blocked() {
+                        "switched off"
+                    } else {
+                        "not switched off: the switch was not found"
+                    },
+                ));
+            }
+        }
         let place = car::Place::CAR.with(own);
         let quiet = holster::car_quiet(now_us);
         let at = at.filter(|v| t.drives && !vrmenu::is_open() && car::may_take(t.armed, quiet, *v));
@@ -5662,6 +5709,15 @@ impl Frame {
         let following = lead_on && cfg.veh_follow && self.car.following(now_us);
         // (`veh_calm_entry`) Getting in, the view goes to the seat by itself (car.rs `Entry`).
         let entering = self.entry_tick(t, head, following, lead_on, now_us);
+        // (car.rs `SeatSign`) The character's own sign of sitting upright, and of bending to
+        // the wires: its head against the seat's place. Read though it is not drawn.
+        {
+            let veh = self.ride_veh;
+            let inside = self.car.is_inside() && viper_rt::engine::plausible(veh);
+            let learnt = inside.then(|| self.seats.of(ride::model(veh))).flatten();
+            self.seat_sign_now = self.seat_sign.step(now_us, head.filter(|_| inside), learnt);
+            self.seat_sign_us = now_us;
+        }
         // The head is not followed (the way it was) for a getting in the view goes or went
         // through by itself, nor is the eye point taken from the head at the end of it.
         let following = following
@@ -6770,13 +6826,20 @@ impl Frame {
             // SAFETY: inside the hook; the local player's ped, checked to read as an entity.
             unsafe { pedask::ENTERING.look(t.ped, now_us) };
         }
+        let task = self.entry_arms.asks() && pedask::ENTERING.yes(now_us);
+        let sign = if now_us.saturating_sub(self.seat_sign_us) < TRUNK_TOLD_US {
+            self.seat_sign_now
+        } else {
+            (false, false)
+        };
         let seen = car::ArmsSeen {
             pressed: !inside && control_now(viper::controls::ENTER) >= 0.5,
             inside,
-            task: self.entry_arms.asks() && pedask::ENTERING.yes(now_us),
-            settled: self.seat_settled_us != 0
-                && now_us.saturating_sub(self.seat_settled_us) >= car::ARMS_SETTLE_US
-                && now_us.saturating_sub(self.seat_told_us) < TRUNK_TOLD_US,
+            task,
+            // (Run 41) Sitting is the character's own sign (car.rs `SeatSign`), engine on
+            // or off, once the task of getting in is over; not known, the time limits end it.
+            settled: sign.0 && !task,
+            low: sign.1 && !car::engine_on(),
         };
         let busy = self.entry_arms.step(seen, now_us);
         control::set_busy(busy && cfg.veh_entry_arms);

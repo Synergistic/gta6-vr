@@ -1286,9 +1286,15 @@ mod game {
             // The game's own way only: seated, the instant ones dropped the gun for good.
             // SAFETY: the local player's ped, on the home thread.
             let (r, _) = unsafe { draw(&me, ped, gun, h.car_tries > 1) };
+            // (Runs 7 to 40: 57 draws and never "in the hand after": either the read of the
+            // hand fails seated or the draw does. What the game said before this try tells.)
             Some(alloc::format!(
-                "vr car gun: grip: draw {} -> {r:?}",
-                name_of(h, gun)
+                "vr car gun: grip: draw {} -> {r:?} (try {}; before it the game said: weapon in the hand {:?}, armed {:?}, the hook's gun in the hand {})",
+                name_of(h, gun),
+                h.car_tries,
+                me.weapon_in_hand().map(|w| w.map(|w| w.hash())),
+                me.is_armed(),
+                crate::reload::armed(now_us)
             ))
         })
         .flatten()

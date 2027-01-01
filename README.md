@@ -197,9 +197,10 @@ Some of them:
 | `veh_exit_out` (off) | `vivr.toml` | Getting out of a car stays first person, with the view turned at once to face away from the car; never from behind. |
 | `veh_ride` (`"medium"`) | `vivr.toml` | Driving, the vehicle's fast shaking on bumps is kept out of the view (`"off"`, `"low"`, `"medium"`, `"high"`); your own head is never smoothed. |
 | `veh_entry_hide` (on) | `vivr.toml` | Getting in, hides the torso until your view and the character's head are together again. |
-| `veh_entry_unseen` (off) | `vivr.toml` | Being tested: getting into a vehicle in first person, your character is not drawn at all until it sits as it drives; then all of it is back at once. |
+| `veh_entry_unseen` (off) | `vivr.toml` | Being tested: getting into a vehicle in first person, your character is not drawn at all until it sits upright in the seat, engine on or off; then all of it is back at once. |
 | `veh_entry_path` (off) | `vivr.toml` | Being tested, with `veh_entry_unseen`: the view goes into the seat by a way of its own: down towards the dash while a hotwire lasts, then one slow rise as the engine starts. |
-| `veh_entry_arms` (on) | `vivr.toml` | Getting into a vehicle the arms are the character's own (the door, a driver pulled out, a hotwire) until it sits as it drives; hand gestures do nothing meanwhile. |
+| `veh_entry_arms` (on) | `vivr.toml` | Getting into a vehicle the arms are the character's own (the door, a driver pulled out, a hotwire) until it sits upright in the seat; hand gestures do nothing meanwhile. |
+| `veh_hand_idles` (off) | `vivr.toml` | With `arms_in_vehicle`: off, the game's idle gestures of a driver (a hand to the lap) are switched off so a hand on the wheel stays there; on, they play. |
 | `arms_in_vehicle` (off) | `vivr.toml` | Being tested: in a vehicle both hands start on the wheel (the game's arms); a short press of a hand's grip lets that hand follow its controller, and another puts it back. A grip held closed is what it always was (the pistol, steering by hand). Off: both arms are the game's unless a gun is out. |
 | `veh_trunk_back` (0) | `vivr.toml` | Being tested: seated in a car, with the motion controllers, the character's trunk leans back by this many metres (0.10 to 0.25), clothes and all, so its chest and collar are out of your view. Nothing is hidden. 0 is off. |
 | `net_pad` (off) | `vivr_host.toml` | Takes the gamepad paired to the headset. It needs `net_pad_key`, which is set by hand; `net_pad_port` and `net_pad_rumble` go with it. |

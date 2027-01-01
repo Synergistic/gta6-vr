@@ -807,6 +807,21 @@ const IDLE_BLOCKS: [u32; 2] = [0xC166_3F52, 0x74E8_792A];
 /// The attribute stays until removed.
 const BB_KEEP: u16 = 0x8000;
 static IDLE_ALLOW: AtomicU32 = AtomicU32::new(0);
+/// (`veh_hand_idles`, run 40: "I attached the hand to the wheel and right after that a game
+/// animation played where she put her hand on her lap".) The hook last said (us; 0: never) that
+/// the player drives with the hands the game's on the wheel (`arms_in_vehicle`): the same two
+/// attributes are kept set then, though no arm is posed here.
+static IDLE_CAR_US: AtomicU64 = AtomicU64::new(0);
+
+/// From the hook, each call that the game's idle gestures are not wanted in the vehicle.
+pub fn block_car_idles(now: u64) {
+    IDLE_CAR_US.store(now.max(1), Ordering::Relaxed);
+}
+
+/// Whether the attributes are set on the player's blackboard now (for the log).
+pub fn idles_blocked() -> bool {
+    IDLE_BB.load(Ordering::Relaxed) != 0
+}
 /// 0 not looked at yet, 1 the three functions are as expected, 2 they are not (nothing done).
 static IDLE_CODE: AtomicU32 = AtomicU32::new(0);
 /// The blackboard the attributes were set on here (0: none).
@@ -2519,8 +2534,10 @@ unsafe fn idle_blackboard(ped: usize) -> usize {
 pub unsafe fn idle_tick(ped: usize, now: u64) {
     let wrote = WROTE_US.load(Ordering::Relaxed);
     // 0.9.112: also while the VR view is on, on foot, with no arms posed (no controllers).
+    let car = IDLE_CAR_US.load(Ordering::Relaxed);
     let want = IDLE_ALLOW.load(Ordering::Relaxed) == 0
         && ((wrote != 0 && now.saturating_sub(wrote) < BLOCK_ARMS_US)
+            || (car != 0 && now.saturating_sub(car) < BLOCK_ARMS_US)
             || crate::body::on_foot_lately(now));
     let ours = IDLE_BB.load(Ordering::Relaxed);
     if !want && ours == 0 {
