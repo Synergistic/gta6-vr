@@ -545,7 +545,11 @@ float4 ps_smooth(V i) : SV_Target {
         float2 mid = float2(p) + 0.5;
         float m0 = max(src.SampleLevel(smp, (mid - to.xy) / cam_right.zw, 0).r, src.SampleLevel(smp, (mid + to.xy) / cam_right.zw, 0).r);
         float m1 = max(src.SampleLevel(smp, (mid - to.yx) / cam_right.zw, 0).r, src.SampleLevel(smp, (mid + to.yx) / cam_right.zw, 0).r);
-        c.x = max(c.x, max(m0, m1));
+        // (Slantwise too, or sloping edges and corners are cut nearer than the others.)
+        float2 slant = 0.7071 * WHOLE_OUT * float2(1.0, -1.0);
+        float m2 = max(src.SampleLevel(smp, (mid - slant.xx) / cam_right.zw, 0).r, src.SampleLevel(smp, (mid + slant.xx) / cam_right.zw, 0).r);
+        float m3 = max(src.SampleLevel(smp, (mid - slant.xy) / cam_right.zw, 0).r, src.SampleLevel(smp, (mid + slant.xy) / cam_right.zw, 0).r);
+        c.x = max(max(c.x, max(m0, m1)), max(m2, m3));
         return float4(c.x, range, 1.0);
     }
     float m = c.x;
