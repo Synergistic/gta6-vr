@@ -277,9 +277,15 @@ enum Thing {
 /// metre from the head, which goes with it and sways. `t`: the time in pictures.
 struct Scene;
 
+thread_local! {
+    /// How far the board goes in a picture, and half its width (metres, 18 points each).
+    static BOARD_GOES: std::cell::Cell<f32> = const { std::cell::Cell::new(0.15) };
+    static BOARD_HALF: std::cell::Cell<f32> = const { std::cell::Cell::new(0.4) };
+}
+
 impl Scene {
     fn board(t: f32) -> f32 {
-        -0.6 + 0.15 * t
+        -0.45 + BOARD_GOES.get() * (t - 1.0)
     }
 
     /// In the head's axes (right, up).
@@ -308,7 +314,7 @@ impl Scene {
         let (o, d) = (seen.place(), less(out(1.0), seen.place()));
         if d[1] > 0.0 {
             let p = out((4.0 - o[1]) / d[1]);
-            if (p[0] - Self::board(t)).abs() < 0.4 && (0.6..2.2).contains(&p[2]) {
+            if (p[0] - Self::board(t)).abs() < BOARD_HALF.get() && (0.6..2.2).contains(&p[2]) {
                 return (p, Thing::Board);
             }
         }
@@ -674,6 +680,58 @@ fn the_next_picture_is_told_from_the_last() {
             }
             assert!(agree[1] * 100 > agree[0] * 92, "{agree:?}");
         }
+    }
+}
+
+/// On the software card: a car that passes close by goes on by nearly its own length. All of it is there,
+/// at its place, its front too, and it is not seen where it was. (Of something much narrower than its way a tenth
+/// can be missing: it is looked for at single points.)
+#[test]
+fn a_very_fast_thing_arrives_whole() {
+    let _one = one_software_card();
+    BOARD_GOES.set(2.2);
+    BOARD_HALF.set(1.2);
+    let at = |seq: u32| picture(seq, [0.0, 0.0, 1.5], 0.0, 0.0, [0.0; 3]);
+    let (then, now) = (at(100), at(106));
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        let mut card = Card::new();
+        let frame = card.frame(&now, 1.0, &then);
+        let pair = Pair::of(then, now).unwrap();
+        let later = pair.later(1.0, [0.0; 3]).unwrap();
+        let (made, _) = card.moved(&frame, &pair, &later);
+        let want = Scene::colors(&now, 2.0);
+        // (The board is the only red there is but the hand.)
+        let is = |x: usize, y: usize, t: f32| {
+            let at = [(x as f32 + 0.5) / W as f32, (y as f32 + 0.5) / H as f32];
+            Scene::hit(&now, t, at).1
+        };
+        let (mut there, mut arrived, mut near, mut left) = (0, 0, 0.0, 0);
+        for y in 4..H - 4 {
+            for x in 4..W - 4 {
+                let around = [(x - 4, y), (x + 4, y), (x, y - 4), (x, y + 4), (x, y)];
+                let all = |t: f32, what: Thing| around.iter().all(|(x, y)| is(*x, *y, t) == what);
+                let i = y * W + x;
+                let red = made[i * 4] > 150;
+                if all(2.0, Thing::Board) {
+                    there += 1;
+                    arrived += usize::from(red);
+                    near += off(&made, &want, i);
+                } else if all(2.0, Thing::World) && all(1.0, Thing::Board) {
+                    left += usize::from(red);
+                }
+            }
+        }
+        println!(
+            "{arrived} of {there} arrived, off by {:.1}; {left} where it was",
+            near / there as f32
+        );
+        assert!(
+            there > 500 && arrived * 100 > there * 95,
+            "{arrived} of {there}"
+        );
+        assert!(near / (there as f32) < 12.0, "{}", near / there as f32);
+        assert_eq!(left, 0);
     }
 }
 

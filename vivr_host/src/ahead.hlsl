@@ -50,15 +50,20 @@ int2 inside(float2 p) { return int2(clamp(floor(p), 0, used - 1)); }
 
 // --- 1: how each point moves ---
 
-// What is very fast (a car that passes close by) goes on by less than it went: what it would uncover is not in
-// the picture, and a guess that wide shows. It grows ever slower past FREE points in a picture and never gets
-// to MOST, without a step, so that a thing that is only partly so fast does not tear.
-static const float FREE = 32;
-static const float MOST = 64;
+// The distances below are for a depth of 1280 points across: in a finer one all goes by more of them.
+float finer() { return max(used.x / 1280, 1); }
+
+// What is very fast goes on by less than it went: what it would uncover is not in the picture. It grows ever
+// slower past FREE points in a picture and never gets to MOST, without a step, so that a thing that is only
+// partly so fast does not tear. A car that passes close by goes by 50 to 140 points: held back it stands
+// behind its place and jumps there with each new picture, a double of it for an eye that follows it. (Measured
+// on a taxi: off by 23 of 255 with 32 and 64, by 15 with these, and the gaps behind it are no worse.)
+static const float FREE = 96;
+static const float MOST = 192;
 float2 tamed(float2 v) {
-    float l = length(v);
-    if (l <= FREE) return v;
-    return v / l * (FREE + (MOST - FREE) * (1 - exp((FREE - l) / (MOST - FREE))));
+    float l = length(v), least = FREE * finer(), most = MOST * finer();
+    if (l <= least) return v;
+    return v / l * (least + (most - least) * (1 - exp((least - l) / (most - least))));
 }
 
 float light(float2 at) {
@@ -116,7 +121,8 @@ float4 ps_moves(V i) : SV_Target {
     float2 went = known ? seen(turned, at, 0) - at - m : 0;
     float stays = held > 0 ? smoothstep(near_plane / (held * 1.3), near_plane / held, z) : 0;
     float2 move = lerp(as_still, tamed(went) * part * (1 - stays), own);
-    return float4(clamp(move, -96, 96), z, own);
+    // (The halves of the texture are an eighth of a point apart there.)
+    return float4(clamp(move, -256, 256), z, own);
 }
 
 // --- 2: what lands at a point of the later picture ---
@@ -136,23 +142,31 @@ bool between(float2 p, out float2 move) {
 
 // What lands at `p`, the nearest of them: `by` leads from where it is now to `p`; its depth.
 bool lands(float2 p, out float2 by, out float nearest) {
-    static const float2 around[9] = {
+    // (What is further off than the first nine counts only if it is so fast that it may get here: the front of a
+    // car that passes close by was cut off without them. To the sides only: above and below found next to nothing
+    // more on the same car, for as much of the card again.)
+    static const float2 around[13] = {
         float2(0, 0), float2(-6, 0), float2(6, 0), float2(0, -6), float2(0, 6),
-        float2(-20, 0), float2(20, 0), float2(0, -20), float2(0, 20)
+        float2(-20, 0), float2(20, 0), float2(0, -20), float2(0, 20),
+        float2(-44, 0), float2(44, 0), float2(-88, 0), float2(88, 0)
     };
-    float3 first[9];
+    float3 first[13];
     float apart = 0;
-    [unroll] for (int a = 0; a < 9; a++) {
-        first[a] = move_at(p + around[a]);
+    [unroll] for (int a = 0; a < 13; a++) {
+        float2 off = a < 9 ? around[a] : around[a] * finer();
+        first[a] = move_at(p + off);
+        if (a >= 9 && length(first[a].xy) < 0.5 * length(off)) first[a] = float3(first[0].xy, -2);
         float2 d = abs(first[a].xy - first[0].xy);
         apart = max(apart, max(d.x, d.y));
     }
     by = first[0].xy;
     nearest = -1;
     // (Where all around moves alike, as nearly everywhere, one look is enough.)
-    int looks = apart < 0.5 ? 1 : 9;
+    int looks = apart < 0.5 ? 1 : 13;
     [loop] for (int n = 0; n < looks; n++) {
-        // (Something landed already: only what is nearer can be before it.)
+        // (What goes as the middle does was looked at with it.)
+        if (n > 0 && all(abs(first[n].xy - first[0].xy) < 0.5)) continue;
+        // (Something landed already: only what is nearer can be before it. Nor what cannot get here.)
         if (first[n].z <= nearest * 1.02) continue;
         float2 g = first[n].xy, last = 0;
         float3 l = move_at(p - g);
@@ -209,11 +223,11 @@ bool landed(float2 p, out float2 by, out float z) {
 // Beside a gap, in the later picture: how far from `p` along `way` something lands that is farther than `here`
 // (1e6: not there), and where what is as far past the gap's edge as `p` is before it comes from, seen from `p`.
 float beside(float2 p, float2 way, float here, out float2 by) {
-    static const float steps[12] = { 1, 2, 3, 4, 6, 8, 11, 15, 20, 27, 36, 48 };
+    static const float steps[15] = { 1, 2, 3, 4, 6, 8, 11, 15, 20, 27, 36, 48, 64, 88, 120 };
     float missed = 0, far = here * 0.9, z, n = 0;
     float2 m;
     by = 0;
-    [loop] for (int s = 0; s < 12; s++) {
+    [loop] for (int s = 0; s < 15; s++) {
         float2 q = p + way * steps[s];
         if (any(q < 0) || any(q >= used)) break;
         if (landed(q, m, z)) {
@@ -224,7 +238,7 @@ float beside(float2 p, float2 way, float here, out float2 by) {
         missed = steps[s];
     }
     if (n == 0) return 1e6;
-    [loop] for (int t = 0; t < 4; t++) {
+    [loop] for (int t = 0; t < 5; t++) {
         if (n - missed <= 1.01) break;
         float middle = (n + missed) * 0.5;
         if (landed(p + way * middle, m, z) && z <= far) { n = middle; by = m; } else missed = middle;
