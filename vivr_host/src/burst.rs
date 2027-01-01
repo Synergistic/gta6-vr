@@ -87,6 +87,8 @@ struct Note {
     head_now: u32,
     depth_serial: u64,
     depth_frame: u32,
+    /// The view DLSS was given with it (Ray Reconstruction only): which frame it is really of.
+    view: Option<[f32; 16]>,
     jitter: [f32; 2],
     mv_scale: [f32; 2],
     used: (u32, u32),
@@ -422,6 +424,7 @@ pub(crate) unsafe fn record(
         head_now,
         depth_serial: depth.serial,
         depth_frame: depth.frame.map_or(0, |f| f.count),
+        view: depth::view_of(depth.serial),
         jitter: depth.jitter,
         mv_scale: depth.mv_scale,
         used: depth.used,
@@ -540,6 +543,9 @@ fn info(n: &Note, l: &Layout, number: usize, first: Instant) -> String {
         "color = {color}\ncolor_width = {cw}\ncolor_height = {ch}\ncolor_format = {cf}\ndepth = {depth}\ndepth_width = {dw}\ndepth_height = {dh}\ndepth_used_width = {}\ndepth_used_height = {}\ndepth_serial = {}\nfov_deg = {}\naspect = {}\nshift_x = {}\nshift_y = {}\neye = {}\njitter = {:?}\nmv_scale = {:?}\ndepth_frame = {}\ndepth_camera = {:?}\nmotion = {motion}\n",
         n.used.0, n.used.1, n.depth_serial, of.fov_deg, of.aspect, of.shift[0], of.shift[1], of.eye, n.jitter, n.mv_scale, n.depth_frame, of.cam
     );
+    if let Some(view) = n.view {
+        text.push_str(&format!("view_given = {view:?}\n"));
+    }
     text.push_str(&format!(
         "burst = {number}\nstamp = {}\npresent = {}\npresent_us = {}\npose_seq = {}\npose_seq_now = {}\nhead_driven = {}\n",
         of.stamp,

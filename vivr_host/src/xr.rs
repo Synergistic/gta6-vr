@@ -3971,8 +3971,9 @@ impl<'a> Session<'a> {
                 .map(|n| n.swap(0, Ordering::Relaxed))
                 .collect();
             log!(
-                "stats: upscalings known by their view with the game 0/1/2/3+ frames ahead: {}/{}/{}/{}; not known {}",
-                ahead[0], ahead[1], ahead[2], ahead[3], ahead[4]
+                "stats: upscalings known by their view with the game 0/1/2/3+ frames ahead: {}/{}/{}/{}; not known {}{}",
+                ahead[0], ahead[1], ahead[2], ahead[3], ahead[4],
+                crate::depth::view_line(ahead[4], crate::depth::VIEW_OFF.load(Ordering::Relaxed))
             );
             log!(
                 "stats: hitches: {} noted; pictures of another camera covered {}; pictures without depth skipped {}",

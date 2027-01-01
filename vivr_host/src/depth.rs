@@ -244,7 +244,7 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
         guarded("the DLSS hook (view_top)", || {
             let newest = frame.map_or(0, |f| f.count);
             let cam = world_to_view(params)
-                .and_then(|v| crate::cam::drawn_with(&v, newest))
+                .and_then(|v| crate::cam::drawn_with(&v, newest).ok())
                 .map(|(_, c)| c);
             clip = cam.and_then(|c| crate::center::told(params, &c, &mut matrix));
         });
@@ -275,6 +275,30 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
 /// and those whose view is none of the frames the mod told of (or that came without one).
 pub(crate) static VIEW_AHEAD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 pub(crate) static VIEW_UNKNOWN: AtomicU64 = AtomicU64::new(0);
+/// Of the last one of those, how far the nearest frame's camera was off, in its turn and in its place (m), as bits
+/// of two f32 (the turn above). 0: none (see `view_line`).
+pub(crate) static VIEW_OFF: AtomicU64 = AtomicU64::new(0);
+/// The views of the last copies by their serial number, for a burst.
+static VIEWS: Mutex<[(u64, [f32; 16]); 4]> = Mutex::new([(0, [0.0; 16]); 4]);
+
+/// The view the engine gave with the depth copy `serial`, while a burst is taken.
+pub(crate) fn view_of(serial: u64) -> Option<[f32; 16]> {
+    let views = VIEWS.try_lock().ok()?;
+    let (n, view) = views[serial as usize % views.len()];
+    (n == serial && n != 0).then_some(view)
+}
+
+/// Why the last view that is no frame's is not (for the log; `off`: `VIEW_OFF`).
+pub(crate) fn view_line(unknown: u64, off: u64) -> String {
+    if unknown == 0 {
+        return String::new();
+    }
+    if off == 0 {
+        return " (the last came without a view, or the mod told of no frame)".into();
+    }
+    let [turn, place] = [(off >> 32) as u32, off as u32].map(f32::from_bits);
+    format!(" (the last: the nearest frame's camera is off by {turn:.4} in its turn and {place:.3} m in its place)")
+}
 
 /// (0.5.113) The frame an upscaling is really of. `newest`, the newest one the game has built, is often
 /// already the next one, of the other eye: in a cutscene each eye got the other's picture by turns, and
@@ -293,10 +317,18 @@ unsafe fn drawn_frame(
     if !crate::config::get().label_by_draw {
         return newest;
     }
-    let found = world_to_view(params).and_then(|v| crate::cam::drawn_with(&v, f.count));
-    let Some((count, cam)) = found else {
-        VIEW_UNKNOWN.fetch_add(1, Ordering::Relaxed);
-        return newest;
+    let found = world_to_view(params)
+        .ok_or(None)
+        .and_then(|v| crate::cam::drawn_with(&v, f.count));
+    let (count, cam) = match found {
+        Ok(f) => f,
+        Err(off) => {
+            VIEW_UNKNOWN.fetch_add(1, Ordering::Relaxed);
+            let bits = |v: f64| u64::from((v as f32).to_bits());
+            let off = off.map_or(0, |[turn, place]| (bits(turn) << 32) | bits(place));
+            VIEW_OFF.store(off, Ordering::Relaxed);
+            return newest;
+        }
     };
     let ahead = f.count.wrapping_sub(count) as usize;
     VIEW_AHEAD[ahead.min(3)].fetch_add(1, Ordering::Relaxed);
@@ -341,6 +373,12 @@ unsafe fn on_evaluate(
     if let Err(e) = copy_depth(&mut st, list, params, frame) {
         st.failed = true;
         log!("depth: no more copies in this run (the picture in the headset stays flat): {e}");
+    }
+    // (To check `drawn_frame` without the game.)
+    if crate::burst::armed() {
+        if let (Some(view), Ok(mut views)) = (world_to_view(params), VIEWS.try_lock()) {
+            views[st.serial as usize % 4] = (st.serial, view);
+        }
     }
 }
 
@@ -948,4 +986,76 @@ unsafe fn copy_depth(
         *SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(depth);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::cam::tests::{given, told, turning};
+    use crate::shm::GameFrame;
+
+    /// A map as the game's (its overloads the other way round) with a view in it and nothing else.
+    #[repr(C)]
+    struct Given {
+        table: *const usize,
+        view: *const [f32; 16],
+    }
+
+    unsafe extern "system" fn no(_: *const c_void, _: *const c_char, _: *mut *mut c_void) -> u32 {
+        0xBAD0_0000
+    }
+
+    unsafe extern "system" fn view(
+        this: *const c_void,
+        name: *const c_char,
+        out: *mut *mut c_void,
+    ) -> u32 {
+        assert_eq!(CStr::from_ptr(name), c"WorldToViewMatrix");
+        *out = (*this.cast::<Given>()).view as *mut c_void;
+        NGX_SUCCESS
+    }
+
+    /// The whole way from the map to the label: as the game gives it in play, with its next frame built already.
+    #[test]
+    fn a_picture_for_both_eyes_gets_its_own_head_pose() {
+        let all = turning();
+        for (count, c) in &all {
+            told(*count, c, [0; 4]);
+        }
+        let mut table = [no as *const () as usize; 16];
+        table[15] = view as *const () as usize;
+        let label = |view: *const [f32; 16], built: usize| {
+            let (count, c) = all[built];
+            let newest = GameFrame {
+                count,
+                seq: c.pose_seq,
+                fov_deg: c.fov_deg,
+                eye: 0,
+            };
+            let map = Given {
+                table: table.as_ptr(),
+                view,
+            };
+            // SAFETY: a map of our own with the one method that is asked.
+            let f = unsafe { drawn_frame((&raw const map).cast(), Some(newest)) }.unwrap();
+            (f.count, f.seq, f.eye)
+        };
+        // (The frame drawn, the newest one built.)
+        for (drawn, built) in [(2, 2), (1, 2), (0, 1), (0, 2)] {
+            for forward in [false, true] {
+                let want = (all[drawn].0, all[drawn].1.pose_seq, 0);
+                assert_eq!(label(&given(&all[drawn].1, forward), built), want);
+            }
+        }
+        // No view: the newest one, as before.
+        assert_eq!(label(std::ptr::null(), 2).0, all[2].0);
+    }
+
+    #[test]
+    fn the_log_says_why_a_view_is_not_known() {
+        assert_eq!(view_line(0, 7), "");
+        assert!(view_line(3, 0).contains("without a view"));
+        let off = (u64::from(2.0f32.to_bits()) << 32) | u64::from(0.001f32.to_bits());
+        assert!(view_line(3, off).contains("2.0000 in its turn and 0.001 m"));
+    }
 }
