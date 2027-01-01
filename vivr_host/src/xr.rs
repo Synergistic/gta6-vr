@@ -151,6 +151,8 @@ api! {
     stop_haptic_feedback: StopHapticFeedback = "xrStopHapticFeedback",
 }
 
+#[path = "xr_between.rs"]
+mod between;
 #[path = "xr_eyes.rs"]
 mod eyes;
 #[path = "xr_input.rs"]
@@ -863,6 +865,8 @@ struct Session<'a> {
     /// The distance between the eyes, metres, as the runtime last said.
     ipd: f32,
     shown: Option<Shown>,
+    /// (0.5.125) `move_between` (xr_between.rs).
+    between: between::Between,
     last_serial: u64,
     history: Vec<(u32, Pose)>,
     head: Option<Pose>,
@@ -1100,6 +1104,7 @@ impl<'a> Session<'a> {
             ui_placed_at: None,
             ipd: 0.0,
             shown: None,
+            between: Default::default(),
             last_serial: 0,
             history: vec![(0, Pose::IDENTITY); HISTORY],
             head: None,
@@ -1655,6 +1660,7 @@ impl<'a> Session<'a> {
         self.last_head_seq = seq;
         if seq != 0 && head.is_some() {
             self.history[(seq as usize >> 1) % HISTORY] = (seq, pose);
+            crate::burst::head(seq, pose);
             if gaze_wanted(cfg) {
                 crate::gaze::head(seq, pose.q);
             }
@@ -2451,6 +2457,7 @@ impl<'a> Session<'a> {
             ),
             thin: cfg.stereo_thin,
             smooth: cfg.stereo_smooth,
+            steady: cfg.stereo_steady,
             quick: cfg.stereo_quick,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
@@ -2780,6 +2787,8 @@ impl<'a> Session<'a> {
                     shared.next_read += 1;
                     let value = shared.next_read;
                     shared.busy_until[frame.slot] = value;
+                    shared.held = (stereo && cfg.move_between != config::MoveBetween::Off)
+                        .then_some(frame.slot);
                     // Alternate-eye stereo: the other eye's own last picture is read too.
                     if stereo && cfg.stereo_alternate && frame.eye != 0 {
                         if let Some(o) = shared.other.clone().filter(|o| {
@@ -2932,7 +2941,7 @@ impl<'a> Session<'a> {
                 self.stats.ui_pictures += 1;
             }
         }
-        let Some((frame, _, _)) = taken else {
+        let Some((frame, fence, _)) = taken else {
             // The picture went away in between (a new swap chain): the image was released as it
             // was; nothing new to show.
             return Ok(());
@@ -2948,6 +2957,7 @@ impl<'a> Session<'a> {
         }
         self.last_serial = frame.serial;
         self.stats.pictures += 1;
+        self.keep_between(cfg, stereo, &frame, fence);
         if frame.head_driven && frame.pose_seq != 0 {
             let old = self.last_head_seq.wrapping_sub(frame.pose_seq) / 2;
             if old < 1000 {
@@ -3133,7 +3143,11 @@ impl<'a> Session<'a> {
         self.marks.look();
         let began = Instant::now();
         if render {
+            let before = self.stats.pictures;
             self.take_picture(&cfg)?;
+            if cfg.move_between != config::MoveBetween::Off && self.stats.pictures == before {
+                self.draw_between(&cfg)?;
+            }
         }
         self.cuts.picture_took = began.elapsed();
         timed(&mut self.stats.loop_picture, self.cuts.picture_took);
@@ -3859,7 +3873,8 @@ impl<'a> Session<'a> {
                     cfg.dlss_center
                 );
             }
-            if cfg.host_timing {
+            if cfg.times_card() {
+                let between = self.between.report(cfg.move_between, secs);
                 // (0.5.117) What this DLL takes from the card, which the game fills.
                 let (n, draw, draw_least) = crate::cardtime::DRAWS.take();
                 let (copies, copy, copy_least) = crate::cardtime::COPIES.take();
@@ -3867,7 +3882,7 @@ impl<'a> Session<'a> {
                 let drawn: f64 = draw.iter().sum();
                 let all = n as f64 * drawn + copies as f64 * copy[0] + depths as f64 * depth[0];
                 log!(
-                    "stats: host_timing: for each game picture the card took {:.2} ms on the headset's draws ({:.2} stereo_smooth, {:.2} the rest before the eyes, {:.2} the two eyes, {:.2} the interface; least {:.2}; {n} measured), {:.2} ms copying it (least {:.2}; {copies}) and {:.2} ms copying its depth (least {:.2}; {depths}): {:.1} ms of the card in each second, {:.3} ms for each headset frame; a headset frame without a new picture draws nothing here",
+                    "stats: host_timing: for each game picture the card took {:.2} ms on the headset's draws ({:.2} stereo_smooth, {:.2} the rest before the eyes, {:.2} the two eyes, {:.2} the interface; least {:.2}; {n} measured), {:.2} ms copying it (least {:.2}; {copies}) and {:.2} ms copying its depth (least {:.2}; {depths}): {:.1} ms of the card in each second, {:.3} ms for each headset frame; a headset frame without a new picture {between}",
                     drawn,
                     draw[0],
                     draw[1],
@@ -3880,6 +3895,14 @@ impl<'a> Session<'a> {
                     depth_least,
                     all / f64::from(secs),
                     all / f64::from(s.frames.max(1))
+                );
+            }
+            if cfg.stereo_steady > 0.0 {
+                let joined = crate::render::STEADIED.swap(0, Ordering::Relaxed);
+                let anew = crate::render::STARTED_ANEW.swap(0, Ordering::Relaxed);
+                log!(
+                    "stats: stereo_steady {}: the moves of {joined} pictures joined to those before, {anew} begun anew",
+                    cfg.stereo_steady
                 );
             }
             if self.square != 0.0 {

@@ -226,23 +226,33 @@ static ENGINE_US: AtomicU64 = AtomicU64::new(0);
 const ENGINE_FRESH_US: u64 = 1_000_000;
 
 /// The engine of one vehicle, as the timer sees it run after run: whether it has just started
-/// (off at the last run in the same vehicle, on now).
+/// (off at the last run in the same vehicle, on now) for the first time since the player got in.
+/// Only then does the character sit up from the wires or the key. One that stalls in a crash and
+/// starts again is not that: the view went with the thrown body (the player, 31-12-2026).
 #[derive(Clone, Copy, Debug)]
 pub struct Engine {
     last: Option<(usize, bool)>,
+    /// The vehicle whose engine has run since the player got in (0: none).
+    ran: usize,
 }
 
 impl Engine {
-    pub const NEW: Engine = Engine { last: None };
+    pub const NEW: Engine = Engine { last: None, ran: 0 };
 
     /// One run: the player's vehicle (0: none) and whether its engine is on (`None`: not read).
     pub fn step(&mut self, vehicle: usize, on: Option<bool>) -> bool {
         let now = on.filter(|_| vehicle != 0).map(|on| (vehicle, on));
         let started = matches!(
             (self.last, now),
-            (Some((was, false)), Some((veh, true))) if was == veh
+            (Some((was, false)), Some((veh, true))) if was == veh && self.ran != veh
         );
         self.last = now;
+        if self.ran != vehicle {
+            self.ran = 0;
+        }
+        if let Some((veh, true)) = now {
+            self.ran = veh;
+        }
         started
     }
 }
@@ -732,11 +742,7 @@ impl Place {
     /// the wheel while they are the game's.
     pub fn with(mut self, own: [Vec3; 2]) -> Self {
         for h in own {
-            let there = h.is_finite()
-                && h.x.abs() <= OWN_SIDE_M
-                && (0.0..=WHEEL_AHEAD_M[1]).contains(&h.y)
-                && (OWN_LOW_M..=WHEEL_UP_M[1]).contains(&h.z);
-            if there {
+            if own_on_wheel(h) {
                 let [side, near, low] = WHEEL_ROUND_M;
                 let [side_most, near_most, low_most] = WHEEL_MOST_M;
                 self.side = self.side.max((h.x.abs() + side).min(side_most));
@@ -746,6 +752,15 @@ impl Place {
         }
         self
     }
+}
+
+/// Whether a hand of the game's own (from the seat's eye point, vehicle axes) is on the wheel:
+/// not on the door, on the lap or on the gear lever.
+pub fn own_on_wheel(h: Vec3) -> bool {
+    h.is_finite()
+        && h.x.abs() <= OWN_SIDE_M
+        && (0.0..=WHEEL_AHEAD_M[1]).contains(&h.y)
+        && (OWN_LOW_M..=WHEEL_UP_M[1]).contains(&h.z)
 }
 
 /// Whether a hand at `at` (from the seat's eye point, vehicle axes) is at the wheel; `was`: it was.
@@ -1870,6 +1885,22 @@ mod tests {
         assert!(!e.step(0, None));
         assert!(!e.step(0x2000, Some(true)));
         assert!(!e.step(0x2000, None));
+        // Stalled in a crash and running again in the same ride: not a start, hot-wired before or
+        // got into with the engine running. Out and in again: counted anew.
+        for first in [false, true] {
+            let mut e = Engine::NEW;
+            assert!(!e.step(0x1000, Some(first)));
+            assert_eq!(e.step(0x1000, Some(true)), !first);
+            for _ in 0..2 {
+                assert!(!e.step(0x1000, Some(false)));
+                assert!(!e.step(0x1000, None));
+                assert!(!e.step(0x1000, Some(false)));
+                assert!(!e.step(0x1000, Some(true)));
+            }
+            assert!(!e.step(0, None));
+            assert!(!e.step(0x1000, Some(false)));
+            assert!(e.step(0x1000, Some(true)));
+        }
         // (The only test that uses this static.) Told to the per-call update once, and not late.
         assert!(!take_engine_start(1_000_000));
         engine_started(1_000_000);

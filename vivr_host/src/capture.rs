@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGISwapChain1, IDXGISwapChain3};
 
+use crate::burst;
 use crate::depth::{self, Depth};
 use crate::dump;
 use crate::log;
@@ -106,6 +107,9 @@ pub(crate) struct Shared {
     /// Alternate-eye stereo: the newest picture drawn for the other eye than `latest`'s (its
     /// slot is kept while it is this).
     pub other: Option<Frame>,
+    /// (0.5.125) `move_between`: the slot of the picture the headset thread draws again until it takes
+    /// another (none: off).
+    pub held: Option<usize>,
     /// Per slot: the headset thread's reads of it are done once `read_fence` reaches this.
     pub busy_until: [u64; SLOTS],
     pub next_read: u64,
@@ -119,6 +123,7 @@ pub(crate) static SHARED: Mutex<Shared> = Mutex::new(Shared {
     latest: None,
     previous: None,
     other: None,
+    held: None,
     busy_until: [0; SLOTS],
     next_read: 0,
 });
@@ -273,6 +278,7 @@ pub(crate) fn swap_chain_made(chain: IDXGISwapChain1, queue: ID3D12CommandQueue)
         // Pictures of the old swap chain are no longer offered.
         shared.latest = None;
         shared.previous = None;
+        shared.held = None;
         shared.copy_fence = None;
     }
 
@@ -601,7 +607,8 @@ pub(crate) unsafe fn on_present(chain: *mut std::ffi::c_void) {
     };
 
     dump::poll(cap.presents);
-    if !(WANT_FRAMES.load(Ordering::Relaxed) || dump::armed()) || cap.failed {
+    burst::poll(cap.presents);
+    if !(WANT_FRAMES.load(Ordering::Relaxed) || dump::armed() || burst::armed()) || cap.failed {
         return;
     }
     // The depth of this picture: the newest copy whose list the card was given before now. One
@@ -648,6 +655,7 @@ unsafe fn copy_frame(
         shared.latest = None;
         shared.previous = None;
         shared.other = None;
+        shared.held = None;
         shared.busy_until = [0; SLOTS];
         drop(shared);
         cap.gpu = Some(gpu);
@@ -695,6 +703,7 @@ unsafe fn copy_frame(
             if Some(s) != newest
                 && Some(s) != before
                 && Some(s) != other
+                && Some(s) != shared.held
                 && shared.busy_until[s] <= read_done
             {
                 pick = Some(s);
@@ -768,6 +777,27 @@ unsafe fn copy_frame(
     } else {
         None
     };
+    // (0.5.125) One of a burst of pictures (`burst.rs`).
+    if burst::armed() {
+        burst::record(
+            &gpu.device,
+            &gpu.list,
+            &back,
+            &desc,
+            depth.as_ref(),
+            burst::Of {
+                present: cap.presents,
+                stamp: then.count,
+                pose_seq: then.seq,
+                head_driven: then.driven,
+                eye: then.eye,
+                fov_deg: then.fov_deg,
+                aspect,
+                shift: cap.drawn_shift,
+                cam,
+            },
+        );
+    }
     gpu.list.ResourceBarrier(&[
         transition(
             &back,
@@ -797,6 +827,7 @@ unsafe fn copy_frame(
     if let Some(d) = dumping {
         dump::finish(d, gpu.fence.clone(), gpu.next_fence);
     }
+    burst::sent(&gpu.fence, gpu.next_fence);
 
     let frame = Frame {
         tex: tex.clone(),

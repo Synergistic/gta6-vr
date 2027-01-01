@@ -298,7 +298,7 @@ static PAGES: &[Page] = &[
         rows: VIEW_SIZE_ROWS,
     },
     Page {
-        title: "Light for tests",
+        title: "Being tested",
         rows: SAME_LIGHT_ROWS,
     },
 ];
@@ -452,6 +452,8 @@ static VEH_BODY_ROWS: &[Item] = &[
         "Close the right grip at the steering wheel and turn it with your hand."),
     flag("Both hands on wheel", "wheel_two_hands", H, true,
         "In a car the left grip takes the wheel too. Away from the wheel it still draws your pistol."),
+    flag("Horn on the wheel", "wheel_horn", M, false,
+        "Driving a car, push an open hand onto the middle of the steering wheel: the horn sounds while it stays. With nitrous, that fires instead."),
     flag("Lean on the bike", "bike_lean", M, true,
         "On a motorbike or bicycle, lean forward or back to move the rider's weight."),
     flag("Turn with the chute", "chute_turns", M, true,
@@ -909,13 +911,16 @@ static ADVANCED_ROWS: &[Item] = &[
         "In a vehicle, past this distance there is no 3D depth. Try 6 if rain on the glass looks torn. 0 is off."),
     flag("Weapon wheel in 3D", "wheel_3d", M, true,
         "The weapon wheel opens over the VR view. Off: on the flat screen."),
-    page("Light for tests", SAME_LIGHT,
-        "The same time of day and weather at every launch, to compare picture settings."),
+    page("Being tested", SAME_LIGHT,
+        "New picture settings to try, and the same light and weather at every launch to compare them."),
 ];
 
 // (samelight.rs. The numbers: the minute of the day + 1, and the weather's kind. A time or a
 // weather of the file that is not one of these is shown as the nearest and stays until changed.)
 static SAME_LIGHT_ROWS: &[Item] = &[
+    // (In the file 0 to 0.95: another number is shown as the nearer of the two.)
+    pick("Steady edges", "stereo_steady", H, &[("Off", 0.0, "0"), ("On", 0.85, "0.85")], 0.0,
+        "Less shimmer, like hot air, beside poles and people. Needs Calm edges on. Does nothing at depth strength 0."),
     pick("Time of day", "test_time", M,
         &[("Runs", 0.0, "off"), ("Morning", 541.0, "09:00"), ("Noon", 721.0, "12:00"),
             ("Evening", 1111.0, "18:30"), ("Night", 1381.0, "23:00")], 0.0,
@@ -1801,6 +1806,7 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "scope" => b(crate::scope::on()),
         "scope_zoom" => crate::scope::zoom(),
         "wheel_3d" => b(crate::wheel::on()),
+        "wheel_horn" => b(crate::horn::on()),
         "scenes_3d" => b(crate::scene::on()),
         "look_back" => b(crate::lookback::on()),
         "test_time" => crate::samelight::time_value(),
@@ -1947,6 +1953,7 @@ fn set_switch(key: &str, v: f32) -> bool {
         "gun_rumble" => crate::kick::set_rumble(on),
         "scope" => crate::scope::set_on(on),
         "wheel_3d" => crate::wheel::set_on(on),
+        "wheel_horn" => crate::horn::set_on(on),
         "scenes_3d" => crate::scene::set_on(on),
         "look_back" => crate::lookback::set_on(on),
         // (The script's next run sets the clock or the weather, or lets them go: samelight.rs.)
@@ -2868,7 +2875,7 @@ mod tests {
             // at "Normal".
             let most = match n as u8 {
                 0 => 8,
-                PICTURE | ADJUST | ADVANCED => 7,
+                PICTURE | ADJUST | ADVANCED | VEH_BODY => 7,
                 _ => visible_rows(1.5),
             };
             assert!(!p.rows.is_empty() && p.rows.len() <= most, "{}", p.title);

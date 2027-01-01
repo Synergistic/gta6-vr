@@ -65,7 +65,7 @@ third_place = "game"
 # wall lets them. false = the view goes through walls, as before.
 third_walls = true
 # The same light at every launch, to compare picture settings (VR menu: Settings > Advanced >
-# Light for tests; changing them there works while playing):
+# Being tested; changing them there works while playing):
 # test_time:    "" = the game's clock runs as always. "HH:MM" (for example "12:00") = a few
 #               seconds after you are in the game the clock is set to that time and stopped there.
 # test_weather: "" = the weather changes as always. Or one weather, held: "Sunny", "Clear",
@@ -77,7 +77,7 @@ third_walls = true
 test_time = ""
 test_weather = ""
 # Less traffic while playing, to compare the game's speed on one spot without a relaunch (VR
-# menu: Settings > Advanced > Light for tests > Traffic): the part of the moving and parked
+# menu: Settings > Advanced > Being tested > Traffic): the part of the moving and parked
 # vehicles that is left, 0.0 to 1.0 (or "50%"). 1.0 = what the launch gave, and then the mod asks
 # the game for nothing. It cannot go above what the launch gave (the emulator's own traffic
 # setting stays on top). Vehicles already out drive on and are not replaced, so the streets follow
@@ -314,6 +314,14 @@ veh_entry_view = "first"
 # always). With this on, getting out is never seen from behind. Not on bikes, boats or aircraft,
 # nor when the character is pulled or thrown out or the car still moves: those are as before.
 veh_exit_out = false
+# The horn by hand: driving a car or a lorry (Motion mode, first person, no weapon out), push an
+# open hand onto the middle of the steering wheel; the horn sounds for as long as the hand stays
+# there, with a short buzz as it begins. A hand passing across the wheel, one lying there without
+# a push, and one with its grip closed (it steers) do not sound it. Not on bikes or in aircraft.
+# The horn is the game's left stick click, so a vehicle with nitrous fires that instead. Needs a
+# host that presses it (one that writes version 3 in VRG1); with an older one the log says so and
+# nothing sounds. Off until it has been tried.
+wheel_horn = false
 # Driving on a bumpy road (cars, trucks, boats; first person): the vehicle's fast shaking is kept
 # out of your view, as "lock to horizon" does in driving simulators. The quick part of its
 # nodding, rolling and hopping is removed and the cabin moves a little around you; hills, kerbs

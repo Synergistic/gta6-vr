@@ -97,6 +97,7 @@ mod handback;
 mod hands;
 mod head;
 mod holster;
+mod horn;
 mod jumps;
 mod kick;
 mod lead;
@@ -954,6 +955,13 @@ impl GameLink {
         self.base != 0 && self.rd32(0) == GAME_MAGIC && self.rd32(4) >= 2
     }
 
+    /// (`wheel_horn`, horn.rs) The host sounds the horn when asked at offset 56: it says so with
+    /// the block's version, 3 or later. An older one compares that word with 1 (the pause) and
+    /// is never given anything else there.
+    fn sounds_horn(&self) -> bool {
+        self.base != 0 && self.rd32(0) == GAME_MAGIC && horn::known_to(self.rd32(4))
+    }
+
     fn try_open(&mut self, now: u64) {
         if self.base != 0 || now < self.next_try_ms {
             return;
@@ -1077,6 +1085,8 @@ impl GameLink {
         self.try_open(now);
         self.calls = self.calls.wrapping_add(1);
         let now_us = viper_rt::sys::now_us();
+        // (`wheel_horn`) The horn is let go once the calls that see the hands have stopped.
+        viewport::set_horn(horn::asked(now_us));
         let phone = phone::out(now_us);
         let strafe = if strafe { GAME_STRAFE } else { 0 }
             | GAME_SEAT_TOLD
@@ -3125,6 +3135,8 @@ struct Frame {
     seat_paused: u64,
     /// 0.9.192: how many times the left hand's coming to the wheel was logged.
     wheel_notes: u32,
+    /// (`wheel_horn`) The horn by a push onto the wheel's middle, in this vehicle.
+    horn: horn::Horn,
     /// 0.9.193: how high the left hand is from the seat's eye point (m), and whether it held the
     /// wheel and had its grip closed at the last look (for the log).
     left_up: Option<f32>,
@@ -3501,6 +3513,7 @@ impl Frame {
             seat_eye: None,
             seat_paused: 0,
             wheel_notes: 0,
+            horn: horn::Horn::new(),
             left_up: None,
             left_was: [false; 2],
             cockpit_on: false,
@@ -5015,25 +5028,30 @@ impl Frame {
     /// 0.9.192: whether the left controller is at the steering wheel (car.rs), for the host: its grip
     /// takes the wheel there, and the gun anywhere else.
     fn left_at_wheel(&mut self, now_us: u64, t: Target, hands: Option<Hands>, pose: Option<Pose>) {
-        let at = hands
-            .and_then(|h| h.pos[0])
-            .zip(pose.filter(|p| p.flags & FLAG_POSITION != 0))
-            .zip(self.veh_frame)
-            .map(|((h, p), b)| {
-                let from_head = [h[0] - p.pos[0], h[1] - p.pos[1], h[2] - p.pos[2]];
-                let v = turn(-self.center_yaw, xr_to_game(from_head)) * self.scales().1;
-                let lean = if self.config.head_position && self.verify.ok() {
-                    self.car_lean
-                } else {
-                    Vec3::new(0.0, 0.0, 0.0)
-                };
-                // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
-                let axes = unsafe { viper_rt::engine::basis(t.ped) };
-                car::on_seat(b, axes, lean + v)
-            });
+        let hand = |k: usize| {
+            hands
+                .and_then(|h| h.pos[k])
+                .zip(pose.filter(|p| p.flags & FLAG_POSITION != 0))
+                .zip(self.veh_frame)
+                .map(|((h, p), b)| {
+                    let from_head = [h[0] - p.pos[0], h[1] - p.pos[1], h[2] - p.pos[2]];
+                    let v = turn(-self.center_yaw, xr_to_game(from_head)) * self.scales().1;
+                    let lean = if self.config.head_position && self.verify.ok() {
+                        self.car_lean
+                    } else {
+                        Vec3::new(0.0, 0.0, 0.0)
+                    };
+                    // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
+                    let axes = unsafe { viper_rt::engine::basis(t.ped) };
+                    car::on_seat(b, axes, lean + v)
+                })
+        };
+        let (at, right) = (hand(0), hand(1));
         self.left_up = at.map(|v| v.z);
         // The wheel is where it was, though the eyes are lower.
         let at = at.map(|v| v + self.duck_off());
+        let right = right.map(|v| v + self.duck_off());
+        self.wheel_horn(now_us, t, hands, [at, right]);
         self.left_grips(at);
         let quiet = holster::car_quiet(now_us);
         let at = at.filter(|v| t.drives && !vrmenu::is_open() && car::may_take(t.armed, quiet, *v));
@@ -5049,6 +5067,51 @@ impl Frame {
             self.car_say(alloc::format!(
                 "the left hand is at the wheel: ({:.2}, {:.2}, {:.2}) from the eyes; the game's own hands at ({:.2}, {:.2}, {:.2}) and ({:.2}, {:.2}, {:.2})",
                 at.x, at.y, at.z, l.x, l.y, l.z, r.x, r.y, r.z
+            ));
+        }
+    }
+
+    /// (`wheel_horn`, horn.rs) A hand pushed onto the middle of the steering wheel sounds the
+    /// horn. `at`: each hand the headset gives, from the seat's eye point (vehicle axes).
+    fn wheel_horn(&mut self, now_us: u64, t: Target, hands: Option<Hands>, at: [Option<Vec3>; 2]) {
+        if !horn::on() {
+            viewport::set_horn(0);
+            return;
+        }
+        // A car or a lorry at its wheel (doors, and no aircraft: `drives`, `ride`), Motion mode
+        // and first person (`gesture`), no weapon out, the VR menu closed.
+        let may = t.drives
+            && self.ride == ride::Ride::Other
+            && control::gesture(true)
+            && !t.armed
+            && !vrmenu::is_open();
+        let eyes = self.applied_off.unwrap_or(t.base);
+        let own = pose::own_hands().map(|h| h - eyes);
+        let grips = [0, 1].map(|k: usize| {
+            (k == 0 && self.hands.steers())
+                || hands
+                    .and_then(|h| h.buttons[k])
+                    .is_none_or(|b| b.grip >= horn::GRIP_CLOSED)
+        });
+        let seen = horn::Seen {
+            may,
+            between: horn::between(own, own.map(car::own_on_wheel)),
+            hands: at,
+            grips,
+        };
+        let (by, began) = self.horn.step(seen, now_us);
+        let host = self.game.sounds_horn();
+        horn::ask(by, host, now_us);
+        viewport::set_horn(horn::asked(now_us));
+        // The first time in a vehicle is logged (a note for the timer: nothing is written here).
+        if began && !core::mem::replace(&mut self.horn.told, true) {
+            let (k, hub) = (by.unwrap_or(0), self.horn.hub().unwrap_or(eyes));
+            let h = at[k].unwrap_or(hub);
+            self.car_say(alloc::format!(
+                "the horn: the {} hand pushed the wheel's middle at ({:.2}, {:.2}, {:.2}) from the eyes, the middle taken at ({:.2}, {:.2}, {:.2}){}",
+                if k == 0 { "left" } else { "right" },
+                h.x, h.y, h.z, hub.x, hub.y, hub.z,
+                if host { "" } else { "; this host does not sound it (VRG1 version 3 is needed)" }
             ));
         }
     }
@@ -5998,6 +6061,7 @@ impl Frame {
                 .map(|slot| (self.ride_veh, slot, self.ride, now_us));
             self.ride_veh = veh.unwrap_or(0);
             pose::forget_own_hands();
+            self.horn.forget();
             self.ride = ride::of(self.ride_veh);
             let line = alloc::format!("rides {:?}", self.ride);
             self.car_say(line);
@@ -9051,6 +9115,8 @@ fn register(m: &mut Mod) {
     lead::set_seated(bool_setting(m, "seated", false));
     fingers::set_gun_poses(bool_setting(m, "gun_fingers", true));
     wheel::set_on(bool_setting(m, "wheel_3d", true));
+    // (`wheel_horn`, horn.rs) The horn by a push onto the wheel's middle.
+    horn::set_on(bool_setting(m, "wheel_horn", false));
     scene::set_on(bool_setting(m, "scenes_3d", true));
     scene::set_tilt(bool_setting(m, "scenes_tilt", false));
     bodysize::set_on(bool_setting(m, "drawn_size", false));
@@ -10602,6 +10668,8 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
     samelight::release(g);
     // (`traffic`) And the game's own amount of vehicles.
     traffic::release(g);
+    // (`wheel_horn`) And no horn is left sounding.
+    viewport::set_horn(0);
     // The game's own settings back (postfx.rs), retried while its settings manager is busy (at
     // unload, postfx::unload tries once: no task may outlive this copy of the mod).
     if !unloading {

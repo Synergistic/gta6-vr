@@ -40,6 +40,11 @@ pub fn entorno(a: &Ajustes, mods: &Path) -> Vec<(&'static str, OsString)> {
         ("LARP_DARK_EDGES", "0"),
         ("LARP_HEAT_HAZE", "0"),
         ("LARP_MIP_BIAS", "auto-soft"),
+        // What the card was doing, kept for the report of a graphics crash. "1" also notes
+        // every draw and turns off savings of the emulator's (barriers put together), which
+        // costs frame time in every frame; "hw" is the light form, the driver's own record
+        // only. It stays "1" until the host has been seen to find the HUD's plane without it
+        // (vivr_host titleui.rs: with "0" it did not).
         ("LARP_D3D12_DRED", "1"),
     ] {
         v.push((k, x.into()));

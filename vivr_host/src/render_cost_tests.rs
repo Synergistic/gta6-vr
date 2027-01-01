@@ -91,6 +91,20 @@ fn quick_eyes_are_the_same_eyes() {
                 assert!(most <= 2, "{most} at {at:?}, {n:?}: {how:?}");
             }
         }
+        // (0.5.125, `move_between = "redraw"`) Drawn again after others, a picture is the same one.
+        let how = Stereo { smooth: 3, ..s };
+        let first = b.pictures(&device, &frame, &how);
+        let other = b.pictures(&device, &frame, &hows[1]);
+        assert!(compare(&first[0], &other[0], w as usize).0 > 100);
+        b.n += 1;
+        assert!(b.r.idle() && b.r.ready());
+        b.r.draw_again([0, 0], &frame, &how, &b.fence, b.n).unwrap();
+        assert!(b.r.wait_idle(20_000) && b.r.idle());
+        for (eye, first) in b.eyes.iter().zip(&first) {
+            let state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            let again = download(&device, &queue, eye, state);
+            assert_eq!(compare(&again, first, w as usize).0, 0);
+        }
     }
 }
 
@@ -276,6 +290,223 @@ fn smooth_eyes_are_the_same_when_quick() {
     }
 }
 
+/// On the software card: a picture of a wall with stripes and a bar close by before it, `moved` pixels further
+/// right than in the first one. Its depth has `jitter`, and its motion says how far all of it came (`came`,
+/// pixels).
+unsafe fn striped(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    jitter: [f32; 2],
+    (moved, came): (f32, f32),
+    serial: u64,
+) -> Frame {
+    let inside = |x: f32, y: f32| (300.0 + 0.2 * y..420.0 + 0.2 * y).contains(&(x - moved));
+    let mut color = Vec::new();
+    for y in 0..360 {
+        for x in 0..1280 {
+            let at = x as f32 + 0.5;
+            let bar = (0..8)
+                .filter(|n| inside(x as f32 + (*n as f32 + 0.5) / 8.0, y as f32 + 0.5))
+                .count() as f32;
+            let wall = 130.0 + 90.0 * ((at - moved) * 0.5).sin();
+            let c = (wall + (40.0 - wall) * bar / 8.0) as u8;
+            color.extend([c, c, c, 255]);
+        }
+    }
+    let mut depth = Vec::new();
+    for y in 0..180 {
+        for x in 0..640 {
+            let at = |n: i32, j: f32| (n as f32 + 0.5 - j) * 2.0;
+            let d = if inside(at(x, jitter[0]), at(y, jitter[1])) {
+                0.5f32
+            } else {
+                0.0
+            };
+            depth.extend(d.to_le_bytes());
+        }
+    }
+    // Half floats: where it was is 1 / scale away, in depth points.
+    let half = |v: f32| windows_half(v).to_le_bytes();
+    let motion: Vec<u8> = (0..640 * 180)
+        .flat_map(|_| [half(-came / 2.0 / 4.0), half(0.0)])
+        .flatten()
+        .collect();
+    let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+    let mut frame = plain_frame(
+        upload(device, queue, 1280, 360, rgba, &color),
+        (1280, 360),
+        rgba,
+    );
+    let tex = upload(device, queue, 640, 180, DXGI_FORMAT_R32_FLOAT, &depth);
+    let motion = upload(device, queue, 640, 180, DXGI_FORMAT_R16G16_FLOAT, &motion);
+    frame.depth = Some(Depth {
+        jitter,
+        serial,
+        motion: Some(motion),
+        mv_scale: [4.0, 4.0],
+        ..plain_depth(tex, (640, 180), (640, 180))
+    });
+    frame
+}
+
+/// A half float with the value `v` (small ones and 0, which is all that is asked for here; not a number too).
+fn windows_half(v: f32) -> u16 {
+    if v.is_nan() {
+        return 0x7E00;
+    }
+    let bits = v.to_bits();
+    let exponent = (bits >> 23 & 0xFF) as i32 - 112;
+    if exponent <= 0 {
+        return 0;
+    }
+    (bits >> 16 & 0x8000) as u16 | (exponent as u16) << 10 | (bits >> 13 & 0x3FF) as u16
+}
+
+/// How much two pictures of `striped` differ, the second seen `came` pixels further right (means of 255).
+fn trembles(a: &[u8], b: &[u8], came: usize) -> f64 {
+    let (mut sum, mut n) = (0u64, 0u64);
+    for y in 10..350 {
+        for x in 250..560 {
+            let at = |x: usize| (y * 1280 + x) * 4;
+            sum += u64::from(a[at(x)].abs_diff(b[at(x + came)]));
+            n += 1;
+        }
+    }
+    sum as f64 / n as f64
+}
+
+/// `stereo_steady`: the bend beside something near keeps still from picture to picture, also while all of
+/// it moves, and is where it is without it on average. A cut, a picture left out, another setting or no
+/// motion: as without it at once.
+#[test]
+fn steadied_moves_keep_the_bend_still() {
+    let _one = super::tests::one_software_card();
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        let device = software_card();
+        let mut b = Bench::new(&device, 1280, 360, None);
+        let queue = b.r.queue().clone();
+        let plain = Stereo {
+            k: 6.0 / 0.5 / 1280.0,
+            max_shift: 12.0 / 1280.0,
+            steps: 8,
+            knee: 0.0,
+            smooth: 3,
+            steady: 0.0,
+            quick: true,
+            ..play(1280.0 / 360.0, 1280, 360, 640)
+        };
+        let steady = Stereo {
+            steady: 0.85,
+            ..plain
+        };
+        let jitters = [[-0.4, 0.3], [0.4, -0.3], [0.1, 0.45], [-0.2, -0.1]];
+        // Standing still, then 3 pixels further right in each picture (1.5 depth points).
+        for came in [0usize, 3] {
+            let frames: Vec<Frame> = (0..20)
+                .map(|n| {
+                    let moved = (n * came) as f32;
+                    striped(
+                        &device,
+                        &queue,
+                        jitters[n % 4],
+                        (moved, came as f32),
+                        n as u64 + 1,
+                    )
+                })
+                .collect();
+            let run = |b: &mut Bench, how: &Stereo| {
+                let all: Vec<_> = frames.iter().map(|f| b.pictures(&device, f, how)).collect();
+                // The last four changes: how much each eye's picture trembles beyond the game's own.
+                let seen: f64 = (16..20)
+                    .flat_map(|n| [0, 1].map(|e| (n, e)))
+                    .map(|(n, e)| {
+                        trembles(
+                            &all[n - 1][e][(n * came - came) * 4..],
+                            &all[n][e][(n * came - came) * 4..],
+                            came,
+                        )
+                    })
+                    .sum();
+                (seen / 8.0, all)
+            };
+            let (was, old) = run(&mut b, &plain);
+            assert!(
+                came > 0
+                    || b.r.smooth.as_ref().unwrap().memory.is_none() && b.r.steady_code.is_none()
+            );
+            let (is, new) = run(&mut b, &steady);
+            println!(
+                "{came} pixels a picture: trembles {was:.3} without, {is:.3} with stereo_steady"
+            );
+            assert!(is < 0.45 * was, "{came}: {was} {is}");
+            // The first and the last are where they are without it, but for that.
+            for n in [0, 19] {
+                for (a, q) in new[n].iter().zip(&old[n]) {
+                    let off = compare(a, q, 1280).1;
+                    assert!(off < 0.5, "{came}, picture {n}: {off}");
+                }
+            }
+        }
+
+        let frame =
+            |n: usize, serial: u64| striped(&device, &queue, jitters[n], (0.0, 0.0), serial);
+        let same = |a: &[Vec<u8>; 2], q: &[Vec<u8>; 2]| {
+            a.iter().zip(q).all(|(a, q)| compare(a, q, 1280).0 <= 2)
+        };
+        let last = frame(1, 31);
+        // (As it is with nothing before it.)
+        b.pictures(&device, &last, &plain);
+        let want = b.pictures(&device, &last, &steady);
+        let cam = |x: f32| {
+            let mut m = [0.0; 16];
+            (m[0], m[5], m[10], m[12]) = (1.0, 1.0, 1.0, x);
+            Some(crate::cam::Cam {
+                eye: 0,
+                fov_deg: 100.0,
+                near: 0.05,
+                far: 1000.0,
+                pose_seq: 0,
+                m,
+                aspect: 0.0,
+                shift: [0.0; 2],
+            })
+        };
+        // (What was shown before it, and whether that counts.)
+        let turned = Stereo {
+            knee: 0.5,
+            ..steady
+        };
+        let mut first = frame(0, 30);
+        let mut next = frame(1, 31);
+        let mut shown = |a: &Frame, how: &Stereo, c: &Frame| {
+            b.pictures(&device, a, how);
+            b.pictures(&device, c, &steady)
+        };
+        assert!(!same(&shown(&first, &steady, &next), &want));
+        assert!(same(&shown(&first, &turned, &next), &want));
+        assert!(same(&shown(&frame(0, 29), &steady, &next), &want));
+        (first.cam, next.cam) = (cam(0.0), cam(1.0));
+        assert!(!same(&shown(&first, &steady, &next), &want));
+        // The same picture again is the same picture, however often it is drawn.
+        let once = shown(&first, &steady, &next);
+        assert!(same(&shown(&next, &steady, &next), &once));
+        next.cam = cam(9.0);
+        assert!(same(&shown(&first, &steady, &next), &want));
+        // No motion, or one that is not a number.
+        next.cam = first.cam;
+        let nan: Vec<u8> = (0..640 * 180 * 2)
+            .flat_map(|_| windows_half(f32::NAN).to_le_bytes())
+            .collect();
+        let nan = upload(&device, &queue, 640, 180, DXGI_FORMAT_R16G16_FLOAT, &nan);
+        next.depth.as_mut().unwrap().motion = Some(nan);
+        assert!(same(&shown(&first, &steady, &next), &want));
+        next.depth.as_mut().unwrap().motion = None;
+        let none = shown(&first, &steady, &next);
+        assert!(same(&none, &b.pictures(&device, &next, &plain)));
+    }
+}
+
 /// The settings of play (stereo_strength 0.2, stereo_max 0.015...) for a picture of this shape.
 fn play(aspect: f32, w: u32, h: u32, used: u32) -> Stereo {
     let num = |k: &str, d: f32| {
@@ -304,6 +535,7 @@ fn play(aspect: f32, w: u32, h: u32, used: u32) -> Stereo {
         flat: crate::math::flat_depths(0.05, num("VR_FAR", 0.0)),
         thin: 2,
         smooth: num("VR_SMOOTH", 0.0) as u32,
+        steady: num("VR_STEADY", 0.0),
         quick: false,
         afw_baseline: 0.0,
         blurred: false,
@@ -362,9 +594,30 @@ unsafe fn load(device: &ID3D12Device, queue: &ID3D12CommandQueue, dir: &PathBuf)
     let aspect = info_value(&info, "aspect").unwrap();
     let used = (get("depth_used_width"), get("depth_used_height"));
     let depth = upload(device, queue, dw, dh, DXGI_FORMAT_R32_FLOAT, &file("depth"));
+    let motion = info.contains("\nmotion = ").then(|| {
+        upload(
+            device,
+            queue,
+            dw,
+            dh,
+            DXGI_FORMAT_R16G16_FLOAT,
+            &file("motion"),
+        )
+    });
+    let two = |k: &str| {
+        let line = info.split(k).nth(1)?.split(']').next()?;
+        let mut v = line.split('[').nth(1)?.split(',').map(|v| v.trim().parse());
+        Some([v.next()?.ok()?, v.next()?.ok()?])
+    };
     let color = upload(device, queue, w, h, format, &file("color"));
     Frame {
-        depth: Some(plain_depth(depth, (dw, dh), used)),
+        depth: Some(Depth {
+            serial: get("depth_serial").into(),
+            motion,
+            jitter: two("\njitter").unwrap_or([0.0; 2]),
+            mv_scale: two("\nmv_scale").unwrap_or([1.0; 2]),
+            ..plain_depth(depth, (dw, dh), used)
+        }),
         aspect,
         ..plain_frame(color, (w, h), format)
     }
@@ -478,6 +731,74 @@ fn crop(p: &[u8], w: usize, h: usize, at: (usize, usize), side: usize) -> Vec<u8
         .flat_map(|y| (0..side * 4).map(move |x| ((y0 + y / 4) * w + x0 + x / 4) * 4))
         .flat_map(|i| [p[i], p[i + 1], p[i + 2], 255])
         .collect()
+}
+
+/// `cargo test --release steady_eyes -- --ignored --nocapture`: the eyes of pictures in a row (`VR_DUMPS`: folders
+/// with the folders a, b, c... of `vivr_host.dump2`), without and with `stereo_steady` (`VR_STEADY`), written to
+/// `VR_OUT` as they are (4 bytes a pixel), and what each takes on the card.
+#[test]
+#[ignore]
+fn steady_eyes() {
+    let dumps = std::env::var("VR_DUMPS").unwrap();
+    let out = PathBuf::from(std::env::var("VR_OUT").unwrap());
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        LoadLibraryW(w!("d3d12.dll")).unwrap();
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+        let device = device.unwrap();
+        for (i, dir) in dumps.split(';').map(PathBuf::from).enumerate() {
+            let first = Renderer::new(&device).unwrap();
+            let mut frames: Vec<Frame> = ('a'..='z')
+                .map(|c| dir.join(c.to_string()))
+                .take_while(|d| d.join("estereo_info.txt").is_file())
+                .map(|d| load(&device, first.queue(), &d))
+                .collect();
+            let (w, h) = (frames[0].width, frames[0].height);
+            let used = frames[0].depth.as_ref().unwrap().used.0;
+            let how = Stereo {
+                quick: true,
+                ..play(frames[0].aspect, w, h, used)
+            };
+            for (what, steady) in [("plain", 0.0), ("steady", how.steady)] {
+                let how = Stereo { steady, ..how };
+                let mut b = Bench::new(&device, w, h, None);
+                // (`VR_PLAIN=1`: without sharpening, which makes the game's own trembling larger too.)
+                if std::env::var("VR_PLAIN").is_ok_and(|v| v == "1") {
+                    b.r.source = shader_source(&crate::config::Config {
+                        sharpen: 0.0,
+                        ..crate::config::Config::DEFAULT
+                    });
+                }
+                for (n, f) in frames.iter().enumerate() {
+                    for (e, p) in b.pictures(&device, f, &how).iter().enumerate() {
+                        std::fs::write(out.join(format!("{i}_{what}_{n}_{e}.raw")), p).unwrap();
+                    }
+                }
+                // Each a picture of its own again and again, for the time.
+                let mut all = Vec::new();
+                for n in 0..120u64 {
+                    let f = n as usize % frames.len();
+                    let d = frames[f].depth.as_mut().unwrap();
+                    (d.serial, d.made) = (1000 + n, Instant::now());
+                    b.give(&frames[f], &how);
+                    assert!(b.r.wait_idle(20_000));
+                    all.extend(b.r.last_time());
+                }
+                let mid = [0, 1].map(|k| {
+                    let mut v: Vec<f64> = all[20..].iter().map(|t| t[k]).collect();
+                    v.sort_by(f64::total_cmp);
+                    v[v.len() / 2]
+                });
+                println!(
+                    "{} {what}: {:.3} ms before the eyes, {:.3} ms the eyes",
+                    dir.display(),
+                    mid[0],
+                    mid[1]
+                );
+            }
+        }
+    }
 }
 
 #[test]

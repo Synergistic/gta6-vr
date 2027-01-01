@@ -38,6 +38,15 @@ pub(crate) enum CenterFollow {
     Eyes,
 }
 
+/// (0.5.125) What a headset frame without a new picture of the game does (`move_between`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MoveBetween {
+    /// Nothing: the headset turns the last picture with the head.
+    Off,
+    /// The last picture is drawn again as it was, to measure what that costs.
+    Redraw,
+}
+
 /// How the game is played (`control_mode`; the mod has the same setting, control.rs there).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ControlMode {
@@ -141,6 +150,10 @@ pub(crate) struct Config {
     /// thing's to that of what is behind it, which is stretched there and not torn (0: off, up to 8; 3 was
     /// the best in recorded pictures). `stereo_thin` then works by degrees. render.rs, `ps_smooth`.
     pub stereo_smooth: u32,
+    /// (0.5.124) With `stereo_smooth`: how much of the last picture's moves sideways is kept in the next
+    /// one's, so that the bend beside an edge does not tremble (0: off, up to 0.95; 0.85 was the best in
+    /// recorded and made-up pictures). The picture itself is never blended. render.rs, `ps_steady`.
+    pub stereo_steady: f32,
     /// (0.5.18) Depth stereo: the nearest depth of the 2 x 2 around each point (steadier edges
     /// with the game's jittered depth). render.rs.
     pub stereo_depth_nearest: bool,
@@ -271,6 +284,8 @@ pub(crate) struct Config {
     /// (0.5.117) Measures on the card what this DLL's own work takes: the copies of each picture and
     /// of its depth, the eyes' pictures (in the log's stats). cardtime.rs.
     pub host_timing: bool,
+    /// (0.5.125) xr_between.rs. Read live.
+    pub move_between: MoveBetween,
     /// (0.5.62) With pure alternate eyes: the other eye of every frame is made by us (othereye.rs)
     /// and not by PureDark's add-on, which is then only for what this cannot do. Read live.
     pub own_other_eye: bool,
@@ -364,6 +379,7 @@ impl Config {
         stereo_car_far: 0.0,
         stereo_thin: 0,
         stereo_smooth: 0,
+        stereo_steady: 0.0,
         stereo_depth_nearest: true,
         fine_filter: true,
         sharpen: 0.3,
@@ -412,6 +428,7 @@ impl Config {
         dlss_center_follow_fast: false,
         dlss_timing: false,
         host_timing: false,
+        move_between: MoveBetween::Off,
         own_other_eye: false,
         ui_panel: true,
         ui_capture: true,
@@ -445,6 +462,11 @@ pub(crate) const FAR_DEPTH_MAX: f32 = 0.004;
 pub(crate) const FAR_DEPTH_KNEE: f32 = 1.0;
 
 impl Config {
+    /// (0.5.125) What this DLL does on the card is measured: asked for, or to say what `move_between` costs.
+    pub(crate) fn times_card(&self) -> bool {
+        self.host_timing || self.move_between != MoveBetween::Off
+    }
+
     /// The depth's strength, the most a close thing moves and the knee, as the eyes' pictures
     /// are made with them: the set ones, or with `stereo_far_depth` twice the strength (1 at
     /// most, and never less than the set one), no more than [`FAR_DEPTH_MAX`], and the knee on.
@@ -682,6 +704,9 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .ok()
                 .map(|x| c.stereo_smooth = x.min(crate::render::SMOOTH_MOST))
                 .is_some(),
+            "stereo_steady" => parse_f32(v, 0.0, crate::render::STEADY_MOST)
+                .map(|x| c.stereo_steady = x)
+                .is_some(),
             "ready_pictures" | "imagenes_listas" => {
                 parse_bool(v).map(|x| c.ready_pictures = x).is_some()
             }
@@ -847,6 +872,17 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             },
             "dlss_timing" => parse_bool(v).map(|x| c.dlss_timing = x).is_some(),
             "host_timing" => parse_bool(v).map(|x| c.host_timing = x).is_some(),
+            "move_between" => match (v.to_ascii_lowercase().as_str(), parse_bool(v)) {
+                ("redraw", _) => {
+                    c.move_between = MoveBetween::Redraw;
+                    true
+                }
+                (_, Some(false)) => {
+                    c.move_between = MoveBetween::Off;
+                    true
+                }
+                _ => false,
+            },
             "stereo_fill" => parse_f32(v, 0.0, 1.0).map(|x| c.stereo_fill = x).is_some(),
             "stereo_fill_margin" => parse_f32(v, 0.0, 16.0)
                 .map(|x| c.stereo_fill_margin = x)
@@ -1065,6 +1101,7 @@ pub(crate) fn load(first: bool) {
     );
     crate::log!("settings (0.5.116): stereo_thin={}", c.stereo_thin);
     crate::log!("settings (0.5.123): stereo_smooth={}", c.stereo_smooth);
+    crate::log!("settings (0.5.124): stereo_steady={}", c.stereo_steady);
     crate::log!(
         "settings (0.5.117): stereo_fill_wide={} stereo_knee={} stereo_steps_auto={} host_timing={}",
         c.stereo_fill_wide,
@@ -1072,6 +1109,7 @@ pub(crate) fn load(first: bool) {
         c.stereo_steps_auto,
         c.host_timing
     );
+    crate::log!("settings (0.5.125): move_between={:?}", c.move_between);
     crate::log!(
         "settings (0.5.118): stereo_quick={} square_turn_need={}",
         c.stereo_quick,
@@ -1201,11 +1239,24 @@ mod tests {
             ],
             [3, 8, 0, 0]
         );
+        let steady = |v: &str| parse(&format!("stereo_steady = {v}\n")).0.stereo_steady;
+        assert_eq!(
+            [steady("0.85"), steady("9"), steady("x")],
+            [0.85, 0.95, 0.0]
+        );
         assert!(!parse("hdr_off = false\n").0.hdr_off && parse("").0.hdr_off);
         // (0.5.117) Off unless asked for, and kept in their ranges.
         let c = parse("").0;
         assert!(c.stereo_fill_wide == 0.0 && c.stereo_knee == 0.0);
         assert!(!c.stereo_steps_auto && !c.host_timing);
+        // (0.5.125) Off unless asked for; its draws are always measured.
+        let between = |v: &str| parse(&format!("move_between = {v}\n"));
+        assert!(c.move_between == MoveBetween::Off && !c.times_card());
+        let (redraw, _, bad) = between("\"redraw\"");
+        assert!(redraw.move_between == MoveBetween::Redraw && redraw.times_card());
+        assert!(bad.is_empty() && between("false").2.is_empty());
+        assert_eq!(between("false").0.move_between, MoveBetween::Off);
+        assert_eq!(between("sideways").2.len(), 1);
         // (0.5.118) On unless turned off: the picture is the same.
         assert!(c.stereo_quick && !parse("stereo_quick = false").0.stereo_quick);
         assert!(c.square_turn_need && !parse("square_turn_need = false").0.square_turn_need);

@@ -61,6 +61,10 @@ fn any_original(slot: usize) -> Option<usize> {
 }
 
 pub(crate) unsafe fn write_ptr(at: *mut usize, value: usize) -> bool {
+    // One writer at a time (titleui.rs writes from the runtime's threads too): of two that open
+    // and close the same page in turn, the second would write to a page the first has closed.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut old = PAGE_PROTECTION_FLAGS(0);
     if VirtualProtect(at.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old).is_err() {
         return false;
@@ -486,6 +490,8 @@ unsafe extern "system" fn hook_execute_command_lists(
     // Before the lists go to the card: what is presented after this is drawn with them.
     if !crate::DISABLED.load(Ordering::Relaxed) {
         crate::depth::on_execute(count, lists);
+        // (titleui.rs) The lists' method tables, for the clear that names the HUD's resource.
+        crate::titleui::host_lists(count, lists);
     }
     let orig: ExecuteCommandLists = std::mem::transmute(orig);
     orig(this, count, lists)

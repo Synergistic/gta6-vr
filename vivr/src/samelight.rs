@@ -1,7 +1,7 @@
 //! (`test_time`, `test_weather`) The same light at every launch, to compare picture settings: the
 //! game's clock is set to a time of day and stopped there, and one weather is held, once the
 //! player's character has been in the game for a moment. Both are off unless asked for, and can
-//! be changed while playing (VR menu: Settings > Advanced > Light for tests). Off, the clock and
+//! be changed while playing (VR menu: Settings > Advanced > Being tested). Off, the clock and
 //! the weather go on by themselves at once.
 //!
 //! While a cutscene of the game's plays, both are the game's; they are set again after it. The

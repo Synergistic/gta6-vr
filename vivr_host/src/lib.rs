@@ -22,6 +22,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod afw;
+mod burst;
 mod cam;
 mod capture;
 mod cardtime;

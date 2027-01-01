@@ -65,6 +65,8 @@ impl Sum {
 /// The headset's draws for a game picture: `stereo_smooth`'s moves, what else comes before the eyes
 /// (`stereo_thin`'s depth, an eye made by another), the two eyes, the interface's panel.
 pub(crate) static DRAWS: Sum = Sum::new();
+/// (0.5.125) The same for the draws of a picture already shown (`move_between`).
+pub(crate) static EXTRAS: Sum = Sum::new();
 /// The copy of a game picture (and of its interface) at its present; one part.
 pub(crate) static COPIES: Sum = Sum::new();
 /// The copy of a picture's depth and motion where DLSS reads them; one part.
@@ -85,8 +87,8 @@ pub(crate) struct Timer {
     ticks: u64,
     next: usize,
     /// The slot was written by a list the card was given (so many pieces of work ago that it has
-    /// run).
-    used: [bool; SLOTS],
+    /// run): what it is counted in.
+    used: [Option<&'static Sum>; SLOTS],
     into: &'static Sum,
 }
 
@@ -98,7 +100,8 @@ pub(crate) struct Lazy {
 }
 
 impl Lazy {
-    /// The timer, while `host_timing` is on (`what`: whose it is, for the log).
+    /// The timer, while `host_timing` or `move_between` is on, for a piece of work counted in `into`
+    /// (`what`: whose it is, for the log).
     pub(crate) unsafe fn get(
         &mut self,
         device: &ID3D12Device,
@@ -106,7 +109,7 @@ impl Lazy {
         into: &'static Sum,
         what: &str,
     ) -> Option<&mut Timer> {
-        if self.failed || !(cfg!(test) || crate::config::get().host_timing) {
+        if self.failed || !(cfg!(test) || crate::config::get().times_card()) {
             return None;
         }
         if self.timer.is_none() {
@@ -117,6 +120,9 @@ impl Lazy {
                     crate::log!("host_timing: {what} not measured in this run: {why}");
                 }
             }
+        }
+        if let Some(t) = &mut self.timer {
+            t.into = into;
         }
         self.timer.as_mut()
     }
@@ -207,7 +213,7 @@ impl Timer {
             at: at as usize,
             ticks,
             next: 0,
-            used: [false; SLOTS],
+            used: [None; SLOTS],
             into,
         })
     }
@@ -224,9 +230,9 @@ impl Timer {
     pub(crate) unsafe fn start(&mut self, list: &ID3D12GraphicsCommandList) -> Running {
         let slot = self.next % SLOTS;
         self.next = self.next.wrapping_add(1);
-        if std::mem::take(&mut self.used[slot]) {
+        if let Some(into) = self.used[slot].take() {
             if let Some(p) = self.read(slot) {
-                self.into.add(p);
+                into.add(p);
             }
         }
         list.EndQuery(
@@ -272,7 +278,7 @@ impl Timer {
 
     /// The list with the readings of `slot` was given to the card.
     pub(crate) fn sent(&mut self, slot: usize) {
-        self.used[slot] = true;
+        self.used[slot] = Some(self.into);
     }
 
     /// (For the offline checks.) The parts of the piece of work in `slot` (ms), once the card

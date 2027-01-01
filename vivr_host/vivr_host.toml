@@ -211,6 +211,13 @@ stereo_thin = 0
 # stereo_depth_nearest do nothing. Not used with stereo_alternate. Changes while playing. Builds only so far.
 stereo_smooth = 0
 
+# (Test) With stereo_smooth: the stretch beside near things' edges is made from a depth that trembles a
+# little in every picture, which can look like hot air round poles. This much of the last picture's
+# stretch is kept in the next one, following the game's own motion (0 = off, up to 0.95; try 0.85). Where
+# something is uncovered or newly there, or after a cut, the new one is taken at once. The picture itself
+# is never blended, so nothing gets softer. Changes while playing. Builds only so far.
+stereo_steady = 0
+
 # (Test) With 3D depth: the gap one eye sees beside something close is filled with the background
 # beside it stretched over the gap, with no seam and no blur: what lies within this many widths of
 # the gap past the edge is spread over the gap and itself (0 = off: stereo_fill, stereo_fill_margin
@@ -252,6 +259,16 @@ stereo_far_depth = false
 # the game's pictures: its copy, the copy of its depth, the pictures of the two eyes ("stats:
 # host_timing: ..."). A few readings of the card's clock for each picture. Changes while playing.
 host_timing = false
+
+# The headset shows 90 pictures a second and the game gives far fewer: most of them are the last one once
+# more, turned with your head. "redraw" draws that picture's two eyes again each time. It looks exactly the
+# same: it is only to measure what such a draw costs while playing ("stats: move_between" and "stats:
+# host_timing" in vivr_host.log, with stats = true). Not with stereo_alternate. Changes while playing.
+# Builds only so far.
+move_between = false
+
+# (For the developers) 24 of the game's pictures in a row, with their depth, motion and head pose, are
+# written by making a file vivr_host.dump24 beside vivr_host.log; its text is the folder to write into.
 
 # Only to force an OpenXR runtime other than the one active in Windows:
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"

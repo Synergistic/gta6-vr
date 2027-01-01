@@ -25,6 +25,12 @@
 //! on the same thread (`CreateRenderTargetView`), names our texture's host
 //! resource. `larpui::latest` hands it to the capture like the one larp's patch hands over.
 //!
+//! The clear's hook is put in the method table of the runtime's own lists, each table there is
+//! ([`HostTables`]): the lists are seen where the runtime makes them, where it sends them to the
+//! card and where it opens them again. (Until then the hook was only in the table of a list of
+//! ours. With the runtime's `LARP_D3D12_DRED=0` no clear of the runtime's came through it in 600
+//! pictures: see [`host_counts`] for what the log says of each step.)
+//!
 //! (0.5.53) With an output other than 3840x2160 the runtime has the title draw its interface as a
 //! *plane* of its own instead (a second set of back buffers, `uiOverlay`): there is no composite,
 //! the title gives its `PresentX` two planes and the runtime lays one over the other. So the
@@ -45,7 +51,7 @@ use std::sync::Mutex;
 use windows::core::{Interface, GUID, HRESULT};
 use windows::Win32::Graphics::Direct3D12::{
     ID3D12CommandAllocator, ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource,
-    D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
@@ -89,7 +95,11 @@ const QUEUE_PRESENT_X_NEWER: usize = 32;
 const RES_DESC: usize = 10;
 const HEAP_CPU_START: usize = 9;
 // The host's (real Direct3D 12) device and lists.
+const HOST_CREATE_LIST: usize = 12;
 const HOST_CREATE_RTV: usize = 20;
+/// `ID3D12Device4::CreateCommandList1` (a list made closed, on no allocator).
+const HOST_CREATE_LIST_CLOSED: usize = 51;
+const HOST_LIST_RESET: usize = 10;
 const HOST_CLEAR_RTV: usize = 48;
 
 const IID_RESOURCE: GUID = GUID::from_u128(0x696442be_a72e_4059_bc79_5b5c98040fad);
@@ -195,6 +205,28 @@ static REDIRECTED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LEFT_OUT: AtomicU64 = AtomicU64::new(0);
 /// When the panel was last in the headset (GetTickCount64), written by the headset thread.
 static SHOWN_MS: AtomicU64 = AtomicU64::new(0);
+/// For the log, each step from the title's clear of its plane to the host's resource: the
+/// title's clears given our colour; on the host, views made, clears seen, of those the ones with
+/// our colour, and of those the ones whose view was not known.
+static TITLE_MARKED: AtomicU64 = AtomicU64::new(0);
+static HOST_VIEWS_MADE: AtomicU64 = AtomicU64::new(0);
+static HOST_CLEARS: AtomicU64 = AtomicU64::new(0);
+static HOST_MARKED: AtomicU64 = AtomicU64::new(0);
+static HOST_NO_VIEW: AtomicU64 = AtomicU64::new(0);
+
+/// Those counts as the log says them.
+fn host_counts() -> String {
+    let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+    format!(
+        "the game's clears of the plane given our colour: {}; on the host: {} method tables of lists watched, {} views made, {} clears seen, {} of them with our colour, {} of those without a known view",
+        n(&TITLE_MARKED),
+        HOST_LISTS.count(),
+        n(&HOST_VIEWS_MADE),
+        n(&HOST_CLEARS),
+        n(&HOST_MARKED),
+        n(&HOST_NO_VIEW)
+    )
+}
 
 /// Our texture on the title's side: resource, its view, size and format.
 #[derive(Clone, Copy)]
@@ -371,7 +403,8 @@ static S_DRAW: Slot = Slot::new();
 static S_SET_PIPELINE: Slot = Slot::new();
 static S_TARGETS: Slot = Slot::new();
 static S_HOST_CREATE_RTV: Slot = Slot::new();
-static S_HOST_CLEAR_RTV: Slot = Slot::new();
+static S_HOST_CREATE_LIST: Slot = Slot::new();
+static S_HOST_CREATE_LIST_CLOSED: Slot = Slot::new();
 
 /// The original of a title method in `slot` of the table `object` has (one we do not hook).
 unsafe fn method(object: This, slot: usize) -> usize {
@@ -1138,7 +1171,10 @@ unsafe fn take_plane(planes: &[Plane]) -> Option<usize> {
     {
         static TRIES: AtomicU32 = AtomicU32::new(0);
         if TRIES.fetch_add(1, Ordering::Relaxed) == 600 {
-            log!("ui: 600 pictures and the HUD plane's buffers are not all found on the host: the HUD stays in the picture");
+            log!(
+                "ui: 600 pictures and the HUD plane's buffers are not all found on the host: the HUD stays in the picture ({})",
+                host_counts()
+            );
         }
         return None;
     }
@@ -1191,6 +1227,7 @@ unsafe extern "system" fn hook_clear_rtv(
     let orig: ClearRtv = std::mem::transmute(S_CLEAR_RTV.original(table_of(this)));
     if handle != 0 && !color.is_null() && (count == 0 || rects.is_null()) {
         if let Some(k) = plane_of_view(handle) {
+            TITLE_MARKED.fetch_add(1, Ordering::Relaxed);
             let mut magic = MAGIC;
             magic[3] += 1 + k as u32;
             let magic = magic.map(f32::from_bits);
@@ -1215,8 +1252,63 @@ unsafe fn plane_found(k: usize, resource: usize) {
     if let Some(r) = ID3D12Resource::from_raw_borrowed(&(resource as *mut c_void)) {
         PLANE_HOLDS.lock().unwrap_or_else(|e| e.into_inner())[k] = Some(r.clone());
         p.host.store(resource, Ordering::Release);
-        log!("ui: the HUD plane's buffer {k} found on the host ({resource:#x}): the HUD goes to the panel");
+        log!(
+            "ui: the HUD plane's buffer {k} found on the host ({resource:#x}): the HUD goes to the panel ({})",
+            host_counts()
+        );
     }
+}
+
+/// Whether `resource`, which a view made on another thread names for the clear `of` (as
+/// [`magic_of`] gives it), is a texture as large as what that clear is of: the plane's buffer, or
+/// our texture. One that is not is not taken. The one taken already needs no look.
+unsafe fn as_large(of: usize, resource: usize) -> bool {
+    let (taken, size) = match of.checked_sub(1) {
+        Some(k) => {
+            let Some(p) = PLANES.get(k) else {
+                return false;
+            };
+            (
+                p.host.load(Ordering::Acquire),
+                p.size.load(Ordering::Acquire),
+            )
+        }
+        None => {
+            let taken = HOST_RAW.load(Ordering::Acquire);
+            if taken == resource {
+                return true;
+            }
+            let Some(ours) = *OURS.lock().unwrap_or_else(|e| e.into_inner()) else {
+                return false;
+            };
+            (taken, (ours.width << 32) | u64::from(ours.height))
+        }
+    };
+    if taken == resource {
+        return true;
+    }
+    let raw = resource as *mut c_void;
+    let Some(r) = ID3D12Resource::from_raw_borrowed(&raw) else {
+        return false;
+    };
+    let d = r.GetDesc();
+    let fits = size != 0
+        && d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && d.Width == (size >> 32)
+        && u64::from(d.Height) == (size & 0xffff_ffff);
+    if !fits {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !said(&SAID) {
+            log!(
+                "ui: a clear of the HUD's names, by a view made on another thread, a resource of {}x{} where the HUD's is {}x{}: not taken",
+                d.Width,
+                d.Height,
+                size >> 32,
+                size & 0xffff_ffff
+            );
+        }
+    }
+    fits
 }
 
 /// The runtime's resource of our own texture, named by its clear.
@@ -1393,6 +1485,268 @@ thread_local! {
     static VIEWS_MADE: RefCell<HostViews> = const { RefCell::new(HostViews::new()) };
 }
 
+/// How many views [`AllViews`] knows, and how many places it looks at for one.
+const ALL_VIEWS: usize = 8192;
+const ALL_VIEWS_TRIES: usize = 32;
+
+/// The host's render target views of every thread: handle and resource. For a clear that comes
+/// on another thread than the one that made its view (a list one thread began and another goes
+/// on in), and for a view made long ago on a thread that has made many since. A handle is the
+/// address of a place in a heap, so no two threads' views share one; a place written again
+/// (another view made there) takes the new resource. Never locked: the places are claimed with
+/// one compare-and-swap, and a table that is full only forgets (the clear is then not known,
+/// and nothing is handed over). (The runtime has 72 places for each of its threads.)
+struct AllViews {
+    made: [(AtomicUsize, AtomicUsize); ALL_VIEWS],
+}
+
+impl AllViews {
+    const fn new() -> Self {
+        Self {
+            made: [const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; ALL_VIEWS],
+        }
+    }
+
+    /// Where a handle is looked for first (handles are some tens of bytes apart).
+    fn first(handle: usize) -> usize {
+        ((handle as u64 >> 3).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as usize % ALL_VIEWS
+    }
+
+    /// A view made at `handle`, over whatever was there.
+    fn note(&self, handle: usize, resource: usize) {
+        if handle == 0 {
+            return;
+        }
+        let first = Self::first(handle);
+        for i in 0..ALL_VIEWS_TRIES {
+            let v = &self.made[(first + i) % ALL_VIEWS];
+            let at = v.0.load(Ordering::Acquire);
+            let mine = at == handle
+                || (at == 0
+                    && match v
+                        .0
+                        .compare_exchange(0, handle, Ordering::AcqRel, Ordering::Acquire)
+                    {
+                        Ok(_) => true,
+                        Err(now) => now == handle,
+                    });
+            if mine {
+                v.1.store(resource, Ordering::Release);
+                return;
+            }
+        }
+    }
+
+    /// The resource the view at `handle` shows (`None`: not known, or of nothing).
+    fn resource(&self, handle: usize) -> Option<usize> {
+        if handle == 0 {
+            return None;
+        }
+        let first = Self::first(handle);
+        for i in 0..ALL_VIEWS_TRIES {
+            let v = &self.made[(first + i) % ALL_VIEWS];
+            match v.0.load(Ordering::Acquire) {
+                0 => return None,
+                at if at == handle => return Some(v.1.load(Ordering::Acquire)).filter(|r| *r != 0),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+static ALL_VIEWS_MADE: AllViews = AllViews::new();
+
+/// How many method tables [`HostTables`] keeps (two or three are expected).
+const HOST_TABLES: usize = 64;
+
+/// The method tables of the host's command lists with our hooks in them, and what was there
+/// before: `ClearRenderTargetView` (to see the clear that names a resource) and `Reset` (to see
+/// the table a list has once it is open again). Direct3D 12 does not promise one table for all
+/// lists, and the table of a list of ours was not the runtime's lists' in every run. Read with
+/// no lock (the hooks are on the runtime's recording threads); written under one, a few times in
+/// a run.
+struct HostTables {
+    tables: [AtomicUsize; HOST_TABLES],
+    clears: [AtomicUsize; HOST_TABLES],
+    resets: [AtomicUsize; HOST_TABLES],
+    /// Tables looked at that are no graphics list's, or came when there was no room: not again.
+    passed: [AtomicUsize; HOST_TABLES],
+    writing: Mutex<()>,
+}
+
+impl HostTables {
+    const fn new() -> Self {
+        Self {
+            tables: [const { AtomicUsize::new(0) }; HOST_TABLES],
+            clears: [const { AtomicUsize::new(0) }; HOST_TABLES],
+            resets: [const { AtomicUsize::new(0) }; HOST_TABLES],
+            passed: [const { AtomicUsize::new(0) }; HOST_TABLES],
+            writing: Mutex::new(()),
+        }
+    }
+
+    /// The place of `table` (they are filled in order: the first empty one ends the search).
+    fn place(&self, table: usize) -> Option<usize> {
+        for (i, t) in self.tables.iter().enumerate() {
+            match t.load(Ordering::Acquire) {
+                0 => return None,
+                at if at == table => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn count(&self) -> usize {
+        self.tables
+            .iter()
+            .take_while(|t| t.load(Ordering::Acquire) != 0)
+            .count()
+    }
+
+    /// Whether `table` needs no more looking at: ours are in it, or it was passed by.
+    fn seen(&self, table: usize) -> bool {
+        self.place(table).is_some()
+            || self
+                .passed
+                .iter()
+                .map(|t| t.load(Ordering::Acquire))
+                .take_while(|t| *t != 0)
+                .any(|t| t == table)
+    }
+
+    /// Not to be looked at again (when there is room to remember it).
+    fn pass(&self, table: usize) {
+        let _g = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let free = self.passed.iter().find(|t| {
+            let now = t.load(Ordering::Acquire);
+            now == 0 || now == table
+        });
+        if let Some(free) = free {
+            free.store(table, Ordering::Release);
+        }
+    }
+
+    /// What was in the clear's (or the reset's) slot of `table` before our hook (0: not ours).
+    fn original(&self, table: usize, reset: bool) -> usize {
+        let of = if reset { &self.resets } else { &self.clears };
+        match self.place(table) {
+            Some(i) => of[i].load(Ordering::Acquire),
+            // (Cannot happen: a call comes through our hook only from a table it is in.)
+            None => of[0].load(Ordering::Acquire),
+        }
+    }
+
+    /// Puts our hooks in `table`, a graphics command list's, once. Whether it is watched now.
+    ///
+    /// # Safety
+    /// `table` is the method table of a live `ID3D12GraphicsCommandList`.
+    unsafe fn watch(&self, table: usize, clear: usize, reset: usize, seen: &str) -> bool {
+        if table == 0 {
+            return false;
+        }
+        if self.place(table).is_some() {
+            return true;
+        }
+        let _g = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        if self.place(table).is_some() {
+            return true;
+        }
+        let n = self.count();
+        if n >= HOST_TABLES {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !said(&SAID) {
+                log!("ui: the host's lists have more than {HOST_TABLES} method tables: the rest are not watched");
+            }
+            return false;
+        }
+        let at = table as *mut usize;
+        let (was_clear, was_reset) = (
+            at.add(HOST_CLEAR_RTV).read_volatile(),
+            at.add(HOST_LIST_RESET).read_volatile(),
+        );
+        // (Ours already, by a way this table does not know of: cannot happen; left alone.)
+        if was_clear == clear || was_reset == reset || was_clear == 0 || was_reset == 0 {
+            return false;
+        }
+        // The originals first, then the table's address (a call through the hook finds them),
+        // then the hooks.
+        self.clears[n].store(was_clear, Ordering::Release);
+        self.resets[n].store(was_reset, Ordering::Release);
+        self.tables[n].store(table, Ordering::Release);
+        let ok = crate::hooks::write_ptr(at.add(HOST_CLEAR_RTV), clear);
+        let ok2 = ok && crate::hooks::write_ptr(at.add(HOST_LIST_RESET), reset);
+        if n < 8 || !ok {
+            log!(
+                "ui: the host's lists: method table {table:#x} ({seen}), number {}: its clears are watched: {}",
+                n + 1,
+                if ok && ok2 {
+                    "yes"
+                } else if ok {
+                    "yes, but not its resets"
+                } else {
+                    "NO (the table could not be written)"
+                }
+            );
+        }
+        ok
+    }
+}
+
+static HOST_LISTS: HostTables = HostTables::new();
+
+/// A host object that may be a command list (as the device made it, or as it goes to the card):
+/// the method table of its graphics list interface gets our hooks, if it has not got them.
+///
+/// # Safety
+/// `raw` is null or a live COM object.
+unsafe fn watch_host_list(raw: This, seen: &str) {
+    if raw.is_null() {
+        return;
+    }
+    let table = table_of(raw);
+    if HOST_LISTS.seen(table) {
+        return;
+    }
+    // The object's own answer says whether it is a graphics list, and where that interface's
+    // table is (nothing is written into a table of another kind).
+    let list = windows::core::IUnknown::from_raw_borrowed(&raw)
+        .and_then(|u| u.cast::<ID3D12GraphicsCommandList>().ok());
+    let watched = match &list {
+        Some(list) => HOST_LISTS.watch(
+            table_of(list.as_raw()),
+            hook_host_clear_rtv as *const () as usize,
+            hook_host_reset as *const () as usize,
+            seen,
+        ),
+        None => false,
+    };
+    if !watched || list.as_ref().is_some_and(|l| l.as_raw() != raw) {
+        HOST_LISTS.pass(table);
+    }
+}
+
+/// From the hook of the host queue's `ExecuteCommandLists` (hooks.rs): the lists the runtime
+/// sends to the card. One it made before its device was watched is known from here on. A look
+/// at each list's table and no more, once its table is known.
+///
+/// # Safety
+/// `lists` is null or `count` pointers, each null or a live command list.
+pub(crate) unsafe fn host_lists(count: u32, lists: *const *mut c_void) {
+    if !enabled() || lists.is_null() {
+        return;
+    }
+    for i in 0..count.min(256) as usize {
+        let raw = *lists.add(i);
+        if !raw.is_null() && !HOST_LISTS.seen(table_of(raw)) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                watch_host_list(raw, "sent to the card")
+            }));
+        }
+    }
+}
+
 /// The host device the swap chain is made on: its render target views and clears are watched.
 pub(crate) fn host_device(device: &ID3D12Device) {
     if !enabled() {
@@ -1402,6 +1756,11 @@ pub(crate) fn host_device(device: &ID3D12Device) {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
+    watch_host_device(device);
+}
+
+/// The hooks of [`host_device`], whatever the settings say.
+fn watch_host_device(device: &ID3D12Device) {
     // SAFETY: a live device; a list of ours only to reach the lists' method table.
     unsafe {
         let ok = S_HOST_CREATE_RTV.patch(
@@ -1410,6 +1769,23 @@ pub(crate) fn host_device(device: &ID3D12Device) {
             hook_host_create_rtv as *const () as usize,
             "host CreateRenderTargetView",
         );
+        // The lists the runtime makes from now on, open or closed: their method tables.
+        let made = S_HOST_CREATE_LIST.patch(
+            table_of(device.as_raw()),
+            HOST_CREATE_LIST,
+            hook_host_create_list as *const () as usize,
+            "host CreateCommandList",
+        );
+        let made_closed = device
+            .cast::<windows::Win32::Graphics::Direct3D12::ID3D12Device4>()
+            .is_ok_and(|d| {
+                S_HOST_CREATE_LIST_CLOSED.patch(
+                    table_of(d.as_raw()),
+                    HOST_CREATE_LIST_CLOSED,
+                    hook_host_create_list_closed as *const () as usize,
+                    "host CreateCommandList1",
+                )
+            });
         let list: windows::core::Result<ID3D12GraphicsCommandList> = (|| {
             let alloc: ID3D12CommandAllocator =
                 device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
@@ -1417,16 +1793,20 @@ pub(crate) fn host_device(device: &ID3D12Device) {
         })();
         match list {
             Ok(list) => {
-                let ok2 = S_HOST_CLEAR_RTV.patch(
+                let ok2 = HOST_LISTS.watch(
                     table_of(list.as_raw()),
-                    HOST_CLEAR_RTV,
                     hook_host_clear_rtv as *const () as usize,
-                    "host ClearRenderTargetView",
+                    hook_host_reset as *const () as usize,
+                    "a list of ours",
                 );
                 let _ = list.Close();
+                // (Closed, it may have another table: the one it has when it is sent.)
+                watch_host_list(list.as_raw(), "a list of ours, closed");
                 log!(
-                    "ui: the host device is watched for our HUD texture: {}",
-                    if ok && ok2 { "yes" } else { "NO" }
+                    "ui: the host device is watched for our HUD texture: {} (the lists it makes: {}, those it makes closed: {})",
+                    if ok && ok2 { "yes" } else { "NO" },
+                    if made { "yes" } else { "NO" },
+                    if made_closed { "yes" } else { "NO" }
                 );
             }
             Err(e) => {
@@ -1448,6 +1828,71 @@ unsafe extern "system" fn hook_host_create_rtv(
     let orig: HostCreateRtv = std::mem::transmute(S_HOST_CREATE_RTV.original(table_of(this)));
     orig(this, resource, desc, handle);
     VIEWS_MADE.with_borrow_mut(|v| v.note(handle, resource as usize));
+    ALL_VIEWS_MADE.note(handle, resource as usize);
+    HOST_VIEWS_MADE.fetch_add(1, Ordering::Relaxed);
+}
+
+type HostCreateList =
+    unsafe extern "system" fn(This, u32, i32, This, This, *const GUID, *mut This) -> HRESULT;
+type HostCreateListClosed =
+    unsafe extern "system" fn(This, u32, i32, u32, *const GUID, *mut This) -> HRESULT;
+type HostReset = unsafe extern "system" fn(This, This, This) -> HRESULT;
+
+/// The list just made, if one was: watched before the runtime records into it.
+unsafe fn host_list_made(hr: HRESULT, out: *mut This, seen: &str) {
+    if hr.is_ok() && !out.is_null() {
+        let raw = *out;
+        let _ =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch_host_list(raw, seen)));
+    }
+}
+
+unsafe extern "system" fn hook_host_create_list(
+    this: This,
+    node_mask: u32,
+    kind: i32,
+    allocator: This,
+    state: This,
+    iid: *const GUID,
+    out: *mut This,
+) -> HRESULT {
+    let orig: HostCreateList = std::mem::transmute(S_HOST_CREATE_LIST.original(table_of(this)));
+    let hr = orig(this, node_mask, kind, allocator, state, iid, out);
+    host_list_made(hr, out, "made open");
+    hr
+}
+
+unsafe extern "system" fn hook_host_create_list_closed(
+    this: This,
+    node_mask: u32,
+    kind: i32,
+    flags: u32,
+    iid: *const GUID,
+    out: *mut This,
+) -> HRESULT {
+    let orig: HostCreateListClosed =
+        std::mem::transmute(S_HOST_CREATE_LIST_CLOSED.original(table_of(this)));
+    let hr = orig(this, node_mask, kind, flags, iid, out);
+    host_list_made(hr, out, "made closed");
+    hr
+}
+
+/// A host list is opened again: if it has another method table open than closed, that one is
+/// watched too, before anything is recorded through it.
+unsafe extern "system" fn hook_host_reset(this: This, allocator: This, state: This) -> HRESULT {
+    let orig = HOST_LISTS.original(table_of(this), true);
+    if orig == 0 {
+        // (Cannot happen: this hook is only in tables whose original is kept.)
+        return HRESULT(0x8000_4005_u32 as i32);
+    }
+    let orig: HostReset = std::mem::transmute(orig);
+    let hr = orig(this, allocator, state);
+    if HOST_LISTS.place(table_of(this)).is_none() {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            watch_host_list(this, "opened again")
+        }));
+    }
+    hr
 }
 
 unsafe extern "system" fn hook_host_clear_rtv(
@@ -1457,17 +1902,30 @@ unsafe extern "system" fn hook_host_clear_rtv(
     count: u32,
     rects: *const c_void,
 ) {
-    let orig: HostClearRtv = std::mem::transmute(S_HOST_CLEAR_RTV.original(table_of(this)));
+    let orig = HOST_LISTS.original(table_of(this), false);
+    if orig == 0 {
+        // (Cannot happen: this hook is only in tables whose original is kept.)
+        return;
+    }
+    let orig: HostClearRtv = std::mem::transmute(orig);
+    HOST_CLEARS.fetch_add(1, Ordering::Relaxed);
     if !color.is_null() {
         let c = std::slice::from_raw_parts(color, 4);
         if let Some(of) = magic_of([0, 1, 2, 3].map(|i| c[i].to_bits())) {
-            match VIEWS_MADE.with_borrow(|v| v.resource(handle)) {
+            HOST_MARKED.fetch_add(1, Ordering::Relaxed);
+            // The view as this thread made it; or, made on another thread, as any did (and then
+            // only a texture as large as the HUD's).
+            let resource = VIEWS_MADE
+                .with_borrow(|v| v.resource(handle))
+                .or_else(|| ALL_VIEWS_MADE.resource(handle).filter(|&r| as_large(of, r)));
+            match resource {
                 Some(resource) if of > 0 => plane_found(of - 1, resource),
                 Some(resource) => ours_found(resource),
                 None => {
+                    HOST_NO_VIEW.fetch_add(1, Ordering::Relaxed);
                     static SAID: AtomicBool = AtomicBool::new(false);
                     if !said(&SAID) {
-                        log!("ui: a clear of the HUD's came without its view on this thread: not found yet");
+                        log!("ui: a clear of the HUD's came without its view on any thread: not found yet");
                     }
                 }
             }
@@ -1511,6 +1969,249 @@ mod tests {
         v.note(0x10, 0);
         assert_eq!(v.resource(0x10), None);
         assert_eq!(v.resource(0x20), None);
+    }
+
+    #[test]
+    fn a_view_of_any_thread_is_known() {
+        static V: AllViews = AllViews::new();
+        assert_eq!(V.resource(0x5000), None);
+        // Views of two threads' heaps (their places 32 bytes apart), many of them.
+        for i in 0..2000usize {
+            V.note(0x7000_0000 + 32 * i, 0xA000 + i);
+            V.note(0x9_0000_0000 + 32 * i, 0xB000 + i);
+        }
+        let known = (0..2000usize)
+            .filter(|&i| {
+                V.resource(0x7000_0000 + 32 * i) == Some(0xA000 + i)
+                    && V.resource(0x9_0000_0000 + 32 * i) == Some(0xB000 + i)
+            })
+            .count();
+        // (A place with no room near it is forgotten, never answered wrongly.)
+        assert!(known > 1900, "{known}");
+        for i in 0..2000usize {
+            let r = V.resource(0x7000_0000 + 32 * i);
+            assert!(r.is_none() || r == Some(0xA000 + i));
+        }
+        // Another view made at the same place, then one of nothing; and from another thread.
+        V.note(0x7000_0000, 0xC0);
+        assert_eq!(V.resource(0x7000_0000), Some(0xC0));
+        V.note(0x7000_0000, 0);
+        assert_eq!(V.resource(0x7000_0000), None);
+        std::thread::spawn(|| V.note(0x7000_0000, 0xD0))
+            .join()
+            .unwrap();
+        assert_eq!(V.resource(0x7000_0000), Some(0xD0));
+        assert_eq!(V.resource(0), None);
+    }
+
+    #[test]
+    fn every_method_table_of_the_hosts_lists_gets_the_hooks_once() {
+        let t = HostTables::new();
+        // Three tables as lists have them: a word for each method.
+        let table = |mark: usize| {
+            let words: &'static mut [usize; 64] =
+                Box::leak(Box::new(std::array::from_fn(|i| mark + i)));
+            words.as_mut_ptr() as usize
+        };
+        let (a, b, c) = (table(0x1000), table(0x2000), table(0x3000));
+        let (clear, reset) = (0xC1EA, 0x4E5E);
+        let word = |table: usize, slot: usize| unsafe { (table as *const usize).add(slot).read() };
+        assert!(!t.seen(a) && t.count() == 0);
+        // SAFETY: tables of the test's own, long enough for both slots.
+        unsafe {
+            assert!(t.watch(a, clear, reset, "a test"));
+            assert!(t.watch(b, clear, reset, "a test"));
+            // Once: the second time nothing is read as an original that is ours.
+            assert!(t.watch(a, clear, reset, "a test"));
+        }
+        assert_eq!(t.count(), 2);
+        for (table, mark) in [(a, 0x1000), (b, 0x2000)] {
+            assert_eq!(word(table, HOST_CLEAR_RTV), clear);
+            assert_eq!(word(table, HOST_LIST_RESET), reset);
+            assert_eq!(t.original(table, false), mark + HOST_CLEAR_RTV);
+            assert_eq!(t.original(table, true), mark + HOST_LIST_RESET);
+            // No other method is touched.
+            assert_eq!(word(table, HOST_CLEAR_RTV + 1), mark + HOST_CLEAR_RTV + 1);
+            assert!(t.seen(table));
+        }
+        // A table that is no list's is passed by, and not written.
+        t.pass(c);
+        assert!(t.seen(c) && t.place(c).is_none());
+        assert_eq!(word(c, HOST_CLEAR_RTV), 0x3000 + HOST_CLEAR_RTV);
+        // No room left: the next table is left as it is.
+        for i in 0..HOST_TABLES {
+            // SAFETY: as above.
+            unsafe { t.watch(table(0x10_0000 * (i + 1)), clear, reset, "a test") };
+        }
+        assert_eq!(t.count(), HOST_TABLES);
+        let late = table(0x7700_0000);
+        // SAFETY: as above.
+        assert!(!unsafe { t.watch(late, clear, reset, "a test") });
+        assert_eq!(word(late, HOST_CLEAR_RTV), 0x7700_0000 + HOST_CLEAR_RTV);
+    }
+
+    /// On a real Direct3D 12: the plane's clear names its resource through a list made as the
+    /// runtime makes its own (closed, opened later) with the view made on another thread, and
+    /// the old way (an open list, the view of this thread) still does. Windows' software device,
+    /// or the card with `VIVR_TEST_CARD=1`; with `VIVR_TEST_DRED=1` Direct3D's device-removed
+    /// data is on as the runtime's `LARP_D3D12_DRED=1` turns it on (run this test alone then:
+    /// it is taken when the device is made). `--nocapture` shows the lists' method tables.
+    #[cfg(windows)]
+    #[test]
+    fn a_plane_is_found_through_the_runtimes_own_lists() {
+        let _one = crate::render::tests::one_software_card();
+        use crate::render::tests::{committed, tex_desc};
+        use windows::core::w;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+
+        let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+        let (dred, card) = (on("VIVR_TEST_DRED"), on("VIVR_TEST_CARD"));
+        // SAFETY: Direct3D 12 calls on objects made here.
+        unsafe {
+            LoadLibraryW(w!("d3d12.dll")).unwrap();
+            if dred {
+                let mut settings: Option<ID3D12DeviceRemovedExtendedDataSettings> = None;
+                D3D12GetDebugInterface(&mut settings).unwrap();
+                let settings = settings.unwrap();
+                settings.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+                settings.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+            }
+            let mut device: Option<ID3D12Device> = None;
+            if card {
+                D3D12CreateDevice(
+                    None::<&windows::core::IUnknown>,
+                    D3D_FEATURE_LEVEL_11_0,
+                    &mut device,
+                )
+                .unwrap();
+            } else {
+                let factory: IDXGIFactory4 = CreateDXGIFactory1().unwrap();
+                let warp: IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
+                D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+            }
+            let device = device.unwrap();
+            watch_host_device(&device);
+
+            let texture = |width: u32| {
+                committed(
+                    &device,
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    &tex_desc(
+                        width,
+                        64,
+                        DXGI_FORMAT_R8G8B8A8_UNORM,
+                        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                    ),
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                )
+            };
+            let heap: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                    Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                    NumDescriptors: 4,
+                    ..Default::default()
+                })
+                .unwrap();
+            let start = heap.GetCPUDescriptorHandleForHeapStart().ptr;
+            let step =
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+            let view = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: start + i * step,
+            };
+            // The view of `of` at place `i`, made by another thread (as one of the runtime's).
+            let made_elsewhere = |of: &ID3D12Resource, i: usize| {
+                let (device, of, at) = (device.clone(), of.clone(), view(i).ptr);
+                std::thread::spawn(move || {
+                    device.CreateRenderTargetView(
+                        &of,
+                        None,
+                        D3D12_CPU_DESCRIPTOR_HANDLE { ptr: at },
+                    )
+                })
+                .join()
+                .unwrap();
+            };
+            let colour = |k: usize| {
+                [MAGIC[0], MAGIC[1], MAGIC[2], MAGIC[3] + 1 + k as u32].map(f32::from_bits)
+            };
+            let host = |k: usize| PLANES[k].host.load(Ordering::SeqCst);
+            let allocator = || -> ID3D12CommandAllocator {
+                device
+                    .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                    .unwrap()
+            };
+            // Two buffers of a plane 64x64, the last two places (no other test has them).
+            let (old, new, small) = (texture(64), texture(64), texture(32));
+            for k in [2, 3] {
+                PLANES[k].size.store((64 << 32) | 64, Ordering::SeqCst);
+            }
+
+            // The old way: the view of this thread, a list made open.
+            device.CreateRenderTargetView(&old, None, view(0));
+            let first = allocator();
+            let open: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &first, None)
+                .unwrap();
+            let table_open = table_of(open.as_raw());
+            open.ClearRenderTargetView(view(0), &colour(2), None);
+            open.Close().unwrap();
+            let table_shut = table_of(open.as_raw());
+            assert_eq!(host(2), old.as_raw() as usize, "the old way");
+
+            // As the runtime has it: a list made closed and opened later, the view of another
+            // thread.
+            made_elsewhere(&new, 1);
+            let closed: ID3D12GraphicsCommandList = device
+                .cast::<ID3D12Device4>()
+                .unwrap()
+                .CreateCommandList1(
+                    0,
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    D3D12_COMMAND_LIST_FLAG_NONE,
+                )
+                .unwrap();
+            let table_closed = table_of(closed.as_raw());
+            let second = allocator();
+            closed.Reset(&second, None).unwrap();
+            let table_opened = table_of(closed.as_raw());
+            closed.ClearRenderTargetView(view(1), &colour(3), None);
+            closed.Close().unwrap();
+            eprintln!(
+                "device-removed data {}, {}: a list made open has method table {table_open:#x}, closed {table_shut:#x}; one made closed {table_closed:#x}, opened {table_opened:#x}; {}",
+                if dred { "on" } else { "off" },
+                if card { "the card" } else { "the software device" },
+                host_counts()
+            );
+            assert_eq!(
+                host(3),
+                new.as_raw() as usize,
+                "a list made closed, a view of another thread"
+            );
+
+            // A view of another thread that shows something of another size names nothing.
+            made_elsewhere(&small, 2);
+            closed.Reset(&second, None).unwrap();
+            closed.ClearRenderTargetView(view(2), &colour(3), None);
+            closed.Close().unwrap();
+            assert_eq!(host(3), new.as_raw() as usize, "another size");
+            // The title's own clears go through as they are.
+            let before = HOST_MARKED.load(Ordering::SeqCst);
+            closed.Reset(&second, None).unwrap();
+            closed.ClearRenderTargetView(view(1), &[0.0, 0.0, 0.0, 1.0], None);
+            closed.Close().unwrap();
+            assert_eq!(HOST_MARKED.load(Ordering::SeqCst), before);
+
+            let mut holds = PLANE_HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+            for k in [2, 3] {
+                holds[k] = None;
+                PLANES[k].host.store(0, Ordering::SeqCst);
+                PLANES[k].size.store(0, Ordering::SeqCst);
+            }
+        }
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::core::{s, w, Interface, HRESULT, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, RECT, WAIT_OBJECT_0};
@@ -51,6 +52,10 @@ const SHADER: &str = r#"
 // t1 is that picture of moves, `cam_right.xy` the jitter (depth points) and `cam_right.zw` its size.
 #ifndef SMOOTH
 #define SMOOTH 0
+#endif
+// (0.5.124) `stereo_steady`: 1 in the shader that keeps those moves still (`ps_steady`).
+#ifndef STEADY
+#define STEADY 0
 #endif
 Texture2D src : register(t0);
 Texture2D<float> dep : register(t1);
@@ -500,6 +505,43 @@ float4 ps_smooth(V i) : SV_Target {
 }
 #endif
 
+#if STEADY
+// (0.5.124) `stereo_steady`: the smooth moves (t0) kept still from picture to picture. They come from depth
+// points whose places change with the jitter, so the bend beside each edge moves a little in every picture,
+// the two eyes' opposite ways, like the air over a fire. Here the last picture's moves (t2) are followed
+// along the game's motion (t3) and kept to the part `fill`, where the two are about the same; where they
+// are not (something uncovered or newly there), the new ones are taken at once. What this makes has no
+// jitter in it: the moves at the middles of the points. Only the moves are kept, never the picture.
+Texture2D<float2> motion : register(t3);
+
+float4 ps_steady(V i) : SV_Target {
+    int2 last = int2(depth_used) - 1;
+    float2 at = clamp(i.pos.xy + cam_right.xy, 0.5, depth_used - 0.5);
+    float now = src.SampleLevel(smp, at / cam_right.zw, 0).r;
+    if (fill <= 0.0) return float4(now, 0.0, 0.0, 1.0);
+    // The bend goes with the nearest thing it can be from, twice `steps` points away at the most.
+    int2 p = clamp(int2(i.pos.xy), int2(0, 0), last);
+    int2 best = p;
+    float most = -1.0;
+    [unroll] for (int y = -2; y <= 2; y += 2) {
+        [unroll] for (int x = -2; x <= 2; x++) {
+            int2 q = clamp(p + int2(x * (int)steps, y), int2(0, 0), last);
+            float d = dep.Load(int3(q, 0));
+            if (inverted == 0) d = 1.0 - d;
+            if (d > most) { most = d; best = q; }
+        }
+    }
+    float2 was = i.pos.xy + motion.Load(int3(best, 0)) * cam_forward.xy;
+    // (Written so that a motion that is not a number is out too.)
+    bool seen = was.x >= 0.5 && was.y >= 0.5 && was.x <= depth_used.x - 0.5 && was.y <= depth_used.y - 0.5;
+    if (!seen) return float4(now, 0.0, 0.0, 1.0);
+    // (Bilinear reads, one after the other for many pictures, would wash the bend out as the head turns.)
+    float old = catmull_rom(hsrc, was / cam_right.zw).r;
+    float keep = fill * saturate(2.0 - abs(old - now) / max(cam_forward.z, 1e-6));
+    return float4(lerp(now, old, keep), 0.0, 0.0, 1.0);
+}
+#endif
+
 // (0.5.118) The most of it in each block of depth points (t0: the moves), and then (t0: that) in
 // and beside each block: from the block to `reach_ahead` blocks right of it (x) and left of it
 // (y), to `reach_behind` right (z) and left (w). Where that is little, an eye's ray need not be
@@ -873,6 +915,8 @@ pub(crate) struct Stereo {
     /// (0.5.123) `stereo_smooth`: the moves sideways go over this many depth points from a near thing to
     /// what is behind it, and `thin` works by degrees (0: off; `Renderer::smooth_depth`).
     pub smooth: u32,
+    /// (0.5.124) `stereo_steady`: how much of the last picture's smooth moves is kept (0: none).
+    pub steady: f32,
     /// (0.5.118) `stereo_quick`: the same picture with fewer reads (`Renderer::quicken`).
     pub quick: bool,
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
@@ -937,6 +981,9 @@ pub(crate) struct Renderer {
     smooth: Option<Smooth>,
     smooth_code: Option<[Vec<u8>; 4]>,
     smooth_failed: bool,
+    /// (0.5.124) `stereo_steady`: its shader, made when it is first wanted.
+    steady_code: Option<Vec<u8>>,
+    steady_failed: bool,
     /// (0.5.19) PureDark AFW, and the read fence's value after the last list it was recorded in
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
@@ -951,6 +998,8 @@ pub(crate) struct Renderer {
     /// and the slot of the one recorded last (until the card is given it).
     timer: crate::cardtime::Lazy,
     ticks: u64,
+    /// (0.5.125) The draw being recorded is of a picture already shown (`draw_again`).
+    again: bool,
     timing: Option<crate::cardtime::Running>,
     timed: Option<usize>,
     #[cfg(test)]
@@ -978,6 +1027,101 @@ struct Smooth {
     eyes: [ID3D12PipelineState; 2],
     format: DXGI_FORMAT,
     size: (u32, u32),
+    /// (0.5.124) `stereo_steady`: the moves of this picture and of the last, in turns (`ps_steady`).
+    memory: Option<Targets>,
+    /// What is in the memory's newest; `None`: nothing of use.
+    last: Option<Remembered>,
+    /// The eyes read the memory's newest (which has no jitter in it), not the moves just made.
+    steadied: bool,
+}
+
+impl Smooth {
+    /// The moves the eyes read.
+    fn moves(&self) -> (&ID3D12Resource, DXGI_FORMAT) {
+        match (&self.memory, &self.last) {
+            (Some(m), Some(l)) if self.steadied => (&m.images[l.at], STEADY_FORMAT),
+            _ => (&self.work.images[1], SMOOTH_FORMAT),
+        }
+    }
+}
+
+/// (0.5.124) A picture's moves in the memory of `stereo_steady`, and what they were made with.
+#[derive(Clone, Copy, Debug)]
+struct Remembered {
+    /// Which of the memory's two pictures.
+    at: usize,
+    /// `Depth::serial`.
+    serial: u64,
+    used: (u32, u32),
+    made: std::time::Instant,
+    k: f32,
+    max_shift: f32,
+    /// Where it bends and how: `knee`, `flat`, `thin`, `smooth`.
+    shape: (f32, (f32, f32), u32, u32),
+    fov_deg: f32,
+    aspect: f32,
+    shift: [f32; 2],
+    cam: Option<[f32; 16]>,
+}
+
+impl Remembered {
+    fn of(at: usize, frame: &Frame, depth: &crate::depth::Depth, stereo: &Stereo) -> Self {
+        Remembered {
+            at,
+            serial: depth.serial,
+            used: depth.used,
+            made: depth.made,
+            k: stereo.k,
+            max_shift: stereo.max_shift,
+            shape: (stereo.knee, stereo.flat, stereo.thin, stereo.smooth),
+            fov_deg: frame.fov_deg,
+            aspect: frame.aspect,
+            shift: frame.shift,
+            cam: frame.cam.map(|c| c.m),
+        }
+    }
+
+    /// Made alike: the same settings and the same shape of the view.
+    fn alike(&self, now: &Self) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() <= 0.01 * a.abs().max(b.abs());
+        self.used == now.used
+            && self.shape == now.shape
+            && near(self.k, now.k)
+            && near(self.max_shift, now.max_shift)
+            && near(self.fov_deg, now.fov_deg)
+            && near(self.aspect, now.aspect)
+            && (self.shift[0] - now.shift[0]).abs() < 0.002
+            && (self.shift[1] - now.shift[1]).abs() < 0.002
+    }
+
+    /// Whether the picture of `now` is the next one after this one, from the same camera: its motion
+    /// then says where everything was in this one.
+    fn leads_to(&self, now: &Self) -> bool {
+        // (Rows right, forward, up, place. A cut: over 5 m in one picture, or turned by over 30 degrees.)
+        let cut = match (&self.cam, &now.cam) {
+            (Some(a), Some(b)) => {
+                let far: f32 = (12..15).map(|n| (a[n] - b[n]).powi(2)).sum();
+                let along: f32 = (4..7).map(|n| a[n] * b[n]).sum();
+                far > 25.0 || along < 0.866
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        now.serial == self.serial.wrapping_add(1)
+            && now.made.saturating_duration_since(self.made) < STEADY_GAP
+            && self.alike(now)
+            && !cut
+    }
+}
+
+/// (0.5.124) For the log: pictures whose moves `stereo_steady` joined to those before, and those it could not
+/// (the first, one left out between, a cut, another view or setting).
+pub(crate) static STEADIED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STARTED_ANEW: AtomicU64 = AtomicU64::new(0);
+
+/// Where the depth points of a picture really are (not a number: `depth.rs` gives 0).
+fn jitter_of(depth: &crate::depth::Depth) -> [f32; 2] {
+    depth.jitter.map(|j| j.clamp(-1.0, 1.0))
 }
 
 /// (0.5.95) The markers seen, by their direction in the world (`ps_remember`).
@@ -994,8 +1138,8 @@ const MEMORY_REACH: f32 = 4.0;
 
 /// Descriptors per allocator: the picture, its depth, the other eye's last picture and its depth;
 /// then the interface (four times: the table is four wide), PureDark's eye, and three tables of
-/// `stereo_thin`'s passes; three of `stereo_quick`'s.
-const VIEWS: usize = 36;
+/// `stereo_thin`'s passes; three of `stereo_quick`'s; one of `stereo_steady`'s.
+const VIEWS: usize = 40;
 /// (0.5.116) Where the tables of `stereo_thin` start: the game's depth; its first picture and the
 /// game's depth; its second picture and the game's depth.
 const THIN_TABLE: usize = 12;
@@ -1003,6 +1147,16 @@ const THIN_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32_FLOAT;
 /// (0.5.123) Half floats: a move of 12 pixels is right to about 0.01. Its passes use `stereo_thin`'s
 /// tables, which then has none.
 const SMOOTH_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+/// (0.5.124) `stereo_steady`: the moves just made, the game's depth, the last moves, the game's motion.
+const STEADY_TABLE: usize = 36;
+const STEADY_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16_FLOAT;
+/// The most of the last moves that can be kept.
+pub(crate) const STEADY_MOST: f32 = 0.95;
+/// The moves of two pictures are blended whole while they differ by less than this part of the largest move
+/// (2 pixels of 12), and not at all from twice that.
+const STEADY_LIMIT: f32 = 1.0 / 6.0;
+/// The moves of a picture longer ago than this are of no use.
+const STEADY_GAP: std::time::Duration = std::time::Duration::from_millis(250);
 /// The most `stereo_smooth` can be (depth points).
 pub(crate) const SMOOTH_MOST: u32 = 8;
 /// (0.5.118) `stereo_quick`: what `ps_block` reads, what `ps_around` does, and what the eyes do.
@@ -1472,6 +1626,8 @@ impl Renderer {
             smooth: None,
             smooth_code: None,
             smooth_failed: false,
+            steady_code: None,
+            steady_failed: false,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
             own: Default::default(),
@@ -1479,6 +1635,7 @@ impl Renderer {
             own_made: false,
             timer: Default::default(),
             ticks,
+            again: false,
             timing: None,
             timed: None,
             #[cfg(test)]
@@ -1756,6 +1913,26 @@ impl Renderer {
         result
     }
 
+    /// (0.5.125) The card has finished everything drawn here.
+    pub(crate) fn idle(&self) -> bool {
+        self.completed() >= self.last_signalled
+    }
+
+    /// (0.5.125) `move_between`: `draw_stereo` for a picture already shown, without its interface.
+    pub(crate) unsafe fn draw_again(
+        &mut self,
+        indices: [usize; 2],
+        frame: &Frame,
+        stereo: &Stereo,
+        copy_fence: &ID3D12Fence,
+        value: u64,
+    ) -> Result<(), String> {
+        self.again = true;
+        let r = self.draw_stereo(indices, frame, None, stereo, None, copy_fence, value);
+        self.again = false;
+        r
+    }
+
     /// (0.5.117) `host_timing`: the first reading of the card's clock, in the list `begin` opened.
     unsafe fn time_start(&mut self) {
         self.timed = None;
@@ -1764,7 +1941,11 @@ impl Renderer {
             .get(
                 &self.device,
                 self.ticks,
-                &crate::cardtime::DRAWS,
+                if self.again {
+                    &crate::cardtime::EXTRAS
+                } else {
+                    &crate::cardtime::DRAWS
+                },
                 "the headset's draws",
             )
             .map(|t| t.start(&self.list));
@@ -2243,7 +2424,128 @@ impl Renderer {
             ],
             format,
             size,
+            memory: None,
+            last: None,
+            steadied: false,
         })
+    }
+
+    /// (0.5.124) The two pictures of `stereo_steady`, and its shader the first time.
+    unsafe fn make_steady(&mut self, size: (u32, u32)) -> Result<Targets, String> {
+        if self.steady_code.is_none() {
+            let source = format!("#define STEADY 1\n#define SMOOTH 1\n{}", self.source);
+            self.steady_code = Some(compile(&source, s!("ps_steady"), s!("ps_5_0"))?);
+        }
+        let code = self.steady_code.as_ref().ok_or("no shader")?;
+        self.make_work(2, size, STEADY_FORMAT, code)
+    }
+
+    /// (0.5.124) `stereo_steady`, in the open list after `smooth_depth`'s passes: the moves they made joined to
+    /// the last picture's, for the eyes to read instead. Without it (0, or the game gives no motion) the
+    /// eyes read them as they are, and nothing is made.
+    unsafe fn steady_moves(
+        &mut self,
+        frame: &Frame,
+        depth: &crate::depth::Depth,
+        stereo: &Stereo,
+        mut constants: [u32; CONSTANTS],
+    ) {
+        let Some(s) = self.smooth.as_mut() else {
+            return;
+        };
+        s.steadied = false;
+        let keep = stereo.steady.clamp(0.0, STEADY_MOST);
+        let Some(motion) = depth.motion.as_ref().filter(|_| keep > 0.0) else {
+            s.last = None;
+            return;
+        };
+        if self.steady_failed {
+            return;
+        }
+        let size = s.size;
+        if s.memory.is_none() {
+            match self.make_steady(size) {
+                Ok(m) => {
+                    log!("headset: stereo_steady: the moves of the last picture are kept");
+                    if let Some(s) = self.smooth.as_mut() {
+                        s.memory = Some(m);
+                        s.last = None;
+                    }
+                }
+                Err(e) => {
+                    self.steady_failed = true;
+                    log!("headset: stereo_steady is not used: {e}");
+                    return;
+                }
+            }
+        }
+        let Some((s, m)) = self
+            .smooth
+            .as_ref()
+            .and_then(|s| Some((s, s.memory.as_ref()?)))
+        else {
+            return;
+        };
+        let to = s.last.map_or(0, |l| 1 - l.at);
+        let now = Remembered::of(to, frame, depth, stereo);
+        let follows = s.last.is_some_and(|l| l.leads_to(&now));
+        let a = self.next_allocator;
+        let views = [
+            (&s.work.images[1], SMOOTH_FORMAT),
+            (&depth.tex, DXGI_FORMAT_R32_FLOAT),
+            (&m.images[1 - to], STEADY_FORMAT),
+            (motion, DXGI_FORMAT_R16G16_FLOAT),
+        ];
+        for (k, (tex, format)) in views.into_iter().enumerate() {
+            self.device.CreateShaderResourceView(
+                tex,
+                Some(&srv_desc(format)),
+                D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr
+                        + (a * VIEWS + STEADY_TABLE + k) * self.srv_size,
+                },
+            );
+        }
+        let [x, y] = jitter_of(depth);
+        let floats = [
+            (12, if follows { keep } else { 0.0 }),
+            (20, x),
+            (21, y),
+            (22, size.0 as f32),
+            (23, size.1 as f32),
+            (24, depth.mv_scale[0]),
+            (25, depth.mv_scale[1]),
+            (26, stereo.max_shift * STEADY_LIMIT),
+        ];
+        constants[3] = stereo.smooth.min(SMOOTH_MOST);
+        for (at, v) in floats {
+            constants[at] = v.to_bits();
+        }
+        let (read, write) = (
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        self.list.SetPipelineState(&m.pso);
+        self.list.SetGraphicsRootDescriptorTable(
+            0,
+            D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: self.srv_heap.GetGPUDescriptorHandleForHeapStart().ptr
+                    + ((a * VIEWS + STEADY_TABLE) * self.srv_size) as u64,
+            },
+        );
+        let tex = &m.images[to];
+        self.list
+            .ResourceBarrier(&[crate::capture::transition(tex, read, write)]);
+        let all = [0, 0, depth.used.0 as i32, depth.used.1 as i32];
+        self.fill_part(m, to, &constants, all);
+        self.list
+            .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
+        let count = if follows { &STEADIED } else { &STARTED_ANEW };
+        count.fetch_add(1, Ordering::Relaxed);
+        if let Some(s) = self.smooth.as_mut() {
+            s.last = Some(now);
+            s.steadied = true;
+        }
     }
 
     /// (0.5.123) `stereo_smooth`, in the open list after `begin`, instead of `thin_depth`: the moves
@@ -2296,6 +2598,12 @@ impl Renderer {
             return false;
         };
         let a = self.next_allocator;
+        // (0.5.124) The same picture once more: the moves kept of it are the ones it was shown with.
+        let same = s.steadied
+            && stereo.steady > 0.0
+            && s.last.is_some_and(|l| {
+                l.serial == depth.serial && l.alike(&Remembered::of(0, frame, depth, stereo))
+            });
         let cpu = |k: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
             ptr: self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr
                 + (a * VIEWS + k) * self.srv_size,
@@ -2304,6 +2612,12 @@ impl Renderer {
             ptr: self.srv_heap.GetGPUDescriptorHandleForHeapStart().ptr
                 + ((a * VIEWS + k) * self.srv_size) as u64,
         };
+        if same {
+            let (tex, format) = s.moves();
+            self.device
+                .CreateShaderResourceView(tex, Some(&srv_desc(format)), cpu(1));
+            return true;
+        }
         // Three tables as `thin_depth`'s: what a pass reads (t0; the rest to have them filled) and the
         // game's depth (t1).
         let own = (&depth.tex, DXGI_FORMAT_R32_FLOAT);
@@ -2370,11 +2684,18 @@ impl Renderer {
             self.list
                 .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
         }
+        self.steady_moves(frame, depth, stereo, constants);
         // What the eyes read instead of the depth.
+        let Some((tex, format)) = self.smooth.as_ref().map(Smooth::moves) else {
+            return false;
+        };
         self.device.CreateShaderResourceView(
-            &s.work.images[1],
-            Some(&srv_desc(SMOOTH_FORMAT)),
-            cpu(1),
+            tex,
+            Some(&srv_desc(format)),
+            D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr
+                    + (a * VIEWS + 1) * self.srv_size,
+            },
         );
         true
     }
@@ -2443,7 +2764,7 @@ impl Renderer {
         let given = self.smooth.as_ref().filter(|_| smooth);
         let moves = match (own, given) {
             (Some(t), _) => (&t.images[0], THIN_FORMAT),
-            (None, Some(s)) => (&s.work.images[1], SMOOTH_FORMAT),
+            (None, Some(s)) => s.moves(),
             _ => return false,
         };
         let block = (&q.block.images[0], THIN_FORMAT);
@@ -2659,8 +2980,12 @@ impl Renderer {
                 alt,
             );
             if let (Some(s), Some(depth)) = (smooth, &frame.depth) {
-                // Where a depth point really is, in points (not a number: `depth.rs` gives 0).
-                let [x, y] = depth.jitter.map(|j| j.clamp(-1.0, 1.0));
+                // Where a depth point really is, in points (steadied moves have no jitter).
+                let [x, y] = if s.steadied {
+                    [0.0; 2]
+                } else {
+                    jitter_of(depth)
+                };
                 let floats = [x, y, s.size.0 as f32, s.size.1 as f32];
                 for (to, v) in constants[20..24].iter_mut().zip(floats) {
                     *to = v.to_bits();
@@ -3620,6 +3945,7 @@ pub(crate) mod tests {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
+            steady: 0.0,
             quick: false,
             afw_baseline: 0.0,
             blurred: false,

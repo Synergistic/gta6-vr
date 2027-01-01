@@ -327,6 +327,22 @@ impl BothSticks {
     }
 }
 
+/// (vivr `wheel_horn`) The horn the mod asks for (a hand pushed onto the middle of the steering
+/// wheel) is the game's left stick click, added to the pad as the game gets it. Never beside the
+/// right stick's click: the two together are the game's bullet time, and the horn gives way.
+/// The buttons for the game, and whether the horn sounds.
+pub fn horn(buttons: u16, asked: bool) -> (u16, bool) {
+    let sounds = asked && buttons & RIGHT_THUMB == 0;
+    (
+        if sounds {
+            buttons | LEFT_THUMB
+        } else {
+            buttons
+        },
+        sounds,
+    )
+}
+
 /// The buttons the mod's menu is worked with, and that do something in the game at once: A and B
 /// (select and back; B is the game's crouch), and the sticks' clicks (both open and close the
 /// menu; together they are the game's bullet time).
@@ -1568,6 +1584,20 @@ mod tests {
         ));
         assert_eq!(all & !NAV_MASK, 0);
         assert_eq!(NAV_MASK & 0x003F_FFFF, 0);
+    }
+
+    #[test]
+    fn the_horn_is_the_left_sticks_click_and_never_both() {
+        assert_eq!(horn(0, false), (0, false));
+        assert_eq!(horn(A, true), (A | LEFT_THUMB, true));
+        // The player's own click is left as it is, asked or not.
+        assert_eq!(horn(LEFT_THUMB, false), (LEFT_THUMB, false));
+        assert_eq!(horn(LEFT_THUMB, true), (LEFT_THUMB, true));
+        // With the right stick pressed the horn gives way: it never makes L3+R3.
+        assert_eq!(horn(RIGHT_THUMB | X, true), (RIGHT_THUMB | X, false));
+        // (Both pressed by the player are the player's.)
+        let both = LEFT_THUMB | RIGHT_THUMB;
+        assert_eq!(horn(both, true), (both, false));
     }
 
     #[test]

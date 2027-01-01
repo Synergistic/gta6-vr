@@ -139,7 +139,7 @@ unsafe fn readback(
     res.map(|r| (r, fp))
 }
 
-unsafe fn copy_out(
+pub(crate) unsafe fn copy_out(
     list: &ID3D12GraphicsCommandList,
     from: &ID3D12Resource,
     to: &ID3D12Resource,
@@ -234,7 +234,7 @@ pub(crate) unsafe fn record(
     })
 }
 
-unsafe fn rows(
+pub(crate) unsafe fn rows(
     buffer: &ID3D12Resource,
     fp: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     bytes_per_pixel: usize,
