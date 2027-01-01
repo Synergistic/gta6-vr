@@ -327,20 +327,98 @@ impl BothSticks {
     }
 }
 
-/// (vivr `wheel_horn`) The horn the mod asks for (a hand pushed onto the middle of the steering
-/// wheel) is the game's left stick click, added to the pad as the game gets it. Never beside the
-/// right stick's click: the two together are the game's bullet time, and the horn gives way.
-/// The buttons for the game, and whether the horn sounds.
-pub fn horn(buttons: u16, asked: bool) -> (u16, bool) {
-    let sounds = asked && buttons & RIGHT_THUMB == 0;
-    (
-        if sounds {
-            buttons | LEFT_THUMB
-        } else {
-            buttons
-        },
-        sounds,
-    )
+/// (Run 39: "i just had a random crouch", with no B and no stick's click of the controllers near
+/// it.) The last changes of the buttons the game was given, whoever pressed them (the
+/// controllers in either layout, a real pad, the mod's own asks), for one line of the log when
+/// the mod says the game has the player crouched. Kept in place: nothing is made or written
+/// while the pad is read.
+pub const GIVEN_KEPT: usize = 12;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Given {
+    last: u16,
+    /// When (ms), the buttons that went down and those that went up; `next` is the oldest.
+    changes: [(u64, u16, u16); GIVEN_KEPT],
+    next: usize,
+    count: usize,
+}
+
+impl Given {
+    pub const NEW: Self = Self {
+        last: 0,
+        changes: [(0, 0, 0); GIVEN_KEPT],
+        next: 0,
+        count: 0,
+    };
+
+    /// What the game is given at this read.
+    pub fn note(&mut self, buttons: u16, now_ms: u64) {
+        let changed = buttons ^ self.last;
+        if changed == 0 {
+            return;
+        }
+        self.changes[self.next] = (now_ms, buttons & changed, self.last & changed);
+        self.next = (self.next + 1) % GIVEN_KEPT;
+        self.count = (self.count + 1).min(GIVEN_KEPT);
+        self.last = buttons;
+    }
+
+    /// For the log (not while nothing happens: it makes a text): the changes, oldest first,
+    /// each with how long before `now_ms` it was, and what is down now.
+    pub fn line(&self, now_ms: u64) -> String {
+        let mut text = String::new();
+        for i in 0..self.count {
+            let (at, down, up) =
+                self.changes[(self.next + GIVEN_KEPT - self.count + i) % GIVEN_KEPT];
+            if !text.is_empty() {
+                text += ", ";
+            }
+            text += &format!("{:.1} s before:", now_ms.saturating_sub(at) as f32 / 1000.0);
+            if down != 0 {
+                text += &format!(" {} down", button_names(down));
+            }
+            if up != 0 {
+                text += &format!(" {} up", button_names(up));
+            }
+        }
+        if text.is_empty() {
+            text += "no button has changed yet";
+        }
+        text + &format!("; down now: {}", button_names(self.last))
+    }
+}
+
+/// The names of the pad's buttons in `bits`, for the log.
+pub fn button_names(bits: u16) -> String {
+    const NAMES: [(u16, &str); 14] = [
+        (A, "A"),
+        (B, "B"),
+        (X, "X"),
+        (Y, "Y"),
+        (LEFT_SHOULDER, "LB"),
+        (RIGHT_SHOULDER, "RB"),
+        (LEFT_THUMB, "L3"),
+        (RIGHT_THUMB, "R3"),
+        (DPAD_UP, "pad-up"),
+        (DPAD_DOWN, "pad-down"),
+        (DPAD_LEFT, "pad-left"),
+        (DPAD_RIGHT, "pad-right"),
+        (START, "Start"),
+        (BACK, "Back"),
+    ];
+    let mut text = String::new();
+    for (bit, name) in NAMES {
+        if bits & bit != 0 {
+            if !text.is_empty() {
+                text += "+";
+            }
+            text += name;
+        }
+    }
+    if text.is_empty() {
+        text += "nothing";
+    }
+    text
 }
 
 /// The buttons the mod's menu is worked with, and that do something in the game at once: A and B
@@ -740,6 +818,44 @@ pub fn menu_grips(held: &mut Option<u16>, paused: bool, buttons: u16) -> u16 {
     let left = held.unwrap_or(grips) & grips;
     *held = Some(left);
     left
+}
+
+#[cfg(test)]
+mod given_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_changes_of_the_buttons_are_told_oldest_first() {
+        let mut g = Given::NEW;
+        assert_eq!(
+            g.line(5_000),
+            "no button has changed yet; down now: nothing"
+        );
+        // The same buttons read again are no change.
+        for now in [1_000, 1_010, 1_020] {
+            g.note(LEFT_THUMB | RIGHT_THUMB, now);
+        }
+        g.note(RIGHT_THUMB, 1_100);
+        g.note(B | DPAD_DOWN, 3_000);
+        assert_eq!(
+            g.line(5_000),
+            "4.0 s before: L3+R3 down, 3.9 s before: L3 up, 2.0 s before: B+pad-down down R3 up; down now: B+pad-down"
+        );
+        // Only the last twelve are kept.
+        for i in 0..40u64 {
+            g.note(if i % 2 == 0 { A } else { 0 }, 10_000 + i * 100);
+        }
+        let line = g.line(14_000);
+        assert_eq!(line.matches(" s before:").count(), GIVEN_KEPT);
+        assert!(
+            line.starts_with("1.2 s before: A down, 1.1 s before: A up, "),
+            "{line}"
+        );
+        assert!(
+            line.ends_with("0.1 s before: A up; down now: nothing"),
+            "{line}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1584,20 +1700,6 @@ mod tests {
         ));
         assert_eq!(all & !NAV_MASK, 0);
         assert_eq!(NAV_MASK & 0x003F_FFFF, 0);
-    }
-
-    #[test]
-    fn the_horn_is_the_left_sticks_click_and_never_both() {
-        assert_eq!(horn(0, false), (0, false));
-        assert_eq!(horn(A, true), (A | LEFT_THUMB, true));
-        // The player's own click is left as it is, asked or not.
-        assert_eq!(horn(LEFT_THUMB, false), (LEFT_THUMB, false));
-        assert_eq!(horn(LEFT_THUMB, true), (LEFT_THUMB, true));
-        // With the right stick pressed the horn gives way: it never makes L3+R3.
-        assert_eq!(horn(RIGHT_THUMB | X, true), (RIGHT_THUMB | X, false));
-        // (Both pressed by the player are the player's.)
-        let both = LEFT_THUMB | RIGHT_THUMB;
-        assert_eq!(horn(both, true), (both, false));
     }
 
     #[test]

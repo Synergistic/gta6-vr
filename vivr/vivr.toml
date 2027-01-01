@@ -302,10 +302,13 @@ veh_entry_hide = true
 # over and come back in half a second.
 veh_entry_arms = true
 # Being tested. Your hands in a vehicle with no weapon out. Off (as always): both arms are the
-# game's, on the wheel or the handlebar. On: each hand follows its controller; driving, a hand
-# that is by the wheel (ahead of you, from 8 to 60 cm below the eyes) stays the game's, on the
-# rim as it steers, and one you take off the wheel (up, back to you, or out to a side) is yours.
-# As a passenger both are yours. With a gun out nothing changes for the hand that holds it.
+# game's, on the wheel or the handlebar. On: every ride starts like that, and a short press of a
+# hand's grip (closed and open again within a third of a second) lets that hand follow its
+# controller, wherever it is; another short press puts it back on the wheel. Each hand by
+# itself, and the arm goes over in half a second. A grip that stays closed is what it always was
+# (the left one takes the pistol, and with wheel_hand or wheel_two_hands it holds the wheel to
+# steer): with this on the pistol comes a third of a second after the grip closes. With a gun out
+# nothing changes for the hand that holds it.
 arms_in_vehicle = false
 # Being tested. Seated in a car or a lorry, first person, with the motion controllers: the
 # character's trunk leans back by this much (metres at the head, 0.10 to 0.25; 0 = off), so its
@@ -335,16 +338,6 @@ veh_entry_view = "first"
 # always). With this on, getting out is never seen from behind. Not on bikes, boats or aircraft,
 # nor when the character is pulled or thrown out or the car still moves: those are as before.
 veh_exit_out = false
-# The horn by hand: driving a car or a lorry (Motion mode, first person, no weapon out), push an
-# open hand onto the middle of the steering wheel; the horn sounds for as long as the hand stays
-# there, with a short buzz as it begins. A hand passing across the wheel, one lying there without
-# a push, and one with its grip closed (it steers) do not sound it. Not on bikes or in aircraft.
-# The horn is the game's left stick click, so a vehicle with nitrous fires that instead. Needs a
-# host that presses it (one that writes version 3 in VRG1); with an older one the log says so and
-# nothing sounds. The wheel's middle is taken from where the game's own hands hold the rim (a
-# usual car's until they are seen there); a push that came near and was not taken is told in the
-# log with the reason, four times in a vehicle at most. Off until it has been tried.
-wheel_horn = false
 # Driving on a bumpy road (cars, trucks, boats; first person): the vehicle's fast shaking is kept
 # out of your view, as "lock to horizon" does in driving simulators. The quick part of its
 # nodding, rolling and hopping is removed and the cabin moves a little around you; hills, kerbs

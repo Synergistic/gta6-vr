@@ -791,36 +791,18 @@ pub fn set_game_block(base: usize) {
 /// VRG1 offset 56 (0.9.161, host 0.5.31): 1 while the game's menu or map is open. The camera is
 /// not turned then, so it does not go with the flags: the mod's timer writes it, one u32 on its
 /// own. The host leaves the middle of the interface alone meanwhile (the map's mark is there).
-/// (`wheel_horn`, horn.rs; a host that writes version 3 in VRG1, and only such a one is asked)
-/// The same u32, bits 8 and 9: 1 the left hand sounds the horn, 2 the right (the host presses
-/// the game's left stick for it and buzzes that controller as it begins). Bit 0 is the pause.
-/// Written by the hook while driving; either writer writes the whole word from both.
+/// Only bit 0 is the pause. Bits 8 and 9 are kept free: for a while (VRG1 version 3) they asked
+/// the host for the horn, and a host of those days still reads them. This mod writes them 0.
 const GAME_PAUSED: usize = 56;
-const HORN_SHIFT: u32 = 8;
 
 static PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static HORN: AtomicU32 = AtomicU32::new(0);
-
-/// The word at offset 56: the pause in bit 0, the horn's hand + 1 in bits 8 and 9 (0 for a host
-/// that does not know of it, and the word is then 0 or 1 as it ever was).
-const fn paused_word(paused: bool, horn: u32) -> u32 {
-    paused as u32 | (horn & 3) << HORN_SHIFT
-}
 
 fn tell_paused() {
-    let word = paused_word(PAUSED.load(Ordering::Relaxed), HORN.load(Ordering::Relaxed));
+    let word = u32::from(PAUSED.load(Ordering::Relaxed));
     let base = GAME_BLOCK.load(Ordering::Acquire);
     if base != 0 {
         // SAFETY: inside the host's block (64 bytes), mapped for the life of the process.
         unsafe { core::ptr::write_volatile((base + GAME_PAUSED) as *mut u32, word) }
-    }
-}
-
-/// The hand that sounds the horn + 1, or 0 (horn.rs `asked`: 0 for a host that does not know
-/// of it). Written only when it changes.
-pub fn set_horn(by: u32) {
-    if HORN.swap(by, Ordering::Relaxed) != by {
-        tell_paused();
     }
 }
 
@@ -831,10 +813,6 @@ pub fn paused() -> bool {
 
 pub fn set_paused(paused: bool) {
     PAUSED.store(paused, Ordering::Relaxed);
-    if paused {
-        // The hook that would let the horn go does not run in the game's menu.
-        HORN.store(0, Ordering::Relaxed);
-    }
     tell_paused();
 }
 
@@ -1571,24 +1549,6 @@ pub fn unload() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Offset 56 of VRG1: a host before the horn compares the word with 1 for the pause.
-    #[test]
-    fn the_pause_is_zero_or_one_for_a_host_that_knows_no_horn() {
-        // Such a host is never asked for the horn (horn.rs `known_to`, `ask`): the hand is 0.
-        assert!(!crate::horn::known_to(2));
-        assert_eq!((paused_word(false, 0), paused_word(true, 0)), (0, 1));
-        // For one that knows: the horn's hand in bits 8 and 9, the pause still bit 0 alone.
-        assert_eq!(
-            (paused_word(false, 1), paused_word(false, 2)),
-            (0x100, 0x200)
-        );
-        assert_eq!((paused_word(true, 1), paused_word(true, 2)), (0x101, 0x201));
-        for horn in 0..8 {
-            assert_eq!(paused_word(false, horn) & 1, 0);
-            assert_eq!(paused_word(true, horn) & 1, 1);
-        }
-    }
 
     fn ident() -> [f32; 16] {
         let mut m = [0.0; 16];

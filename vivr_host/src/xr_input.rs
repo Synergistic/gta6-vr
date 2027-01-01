@@ -785,8 +785,6 @@ impl Input {
         strength: [f32; 2],
         sent: &mut [Buzz; 2],
     ) {
-        // (vivr `wheel_horn`) The hand that starts the horn feels it (pad.rs).
-        let strength = crate::pad::with_horn_buzz(strength);
         let now = Instant::now();
         for (i, hand) in self.hands.iter().enumerate() {
             let amplitude = if strength[i].is_finite() {

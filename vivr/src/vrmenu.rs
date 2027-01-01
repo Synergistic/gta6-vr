@@ -429,7 +429,7 @@ static VEHICLES_ROWS: &[Item] = &[
         &[("Off", 0.0, "off"), ("Low", 1.0, "low"), ("Medium", 2.0, "medium"), ("High", 3.0, "high")], 2.0,
         "Keeps the shaking of a bumpy road out of your view. Hills and kerbs are still felt."),
     page("Outside views", VEH_OUTSIDE, "How far behind third person is, getting in and out, the game's crash shot, the parachute."),
-    page("Body and steering", VEH_BODY, "Your torso out of the view, steering by hand, the horn, leaning on a bike."),
+    page("Body and steering", VEH_BODY, "Your torso out of the view, steering by hand, leaning on a bike."),
 ];
 
 /// The vehicle seen from outside: from behind (third.rs), and the game's shot of a crash (slowmo.rs).
@@ -459,8 +459,6 @@ static VEH_BODY_ROWS: &[Item] = &[
         "Close the right grip at the steering wheel and turn it with your hand."),
     flag("Both hands on wheel", "wheel_two_hands", H, true,
         "In a car the left grip takes the wheel too. Away from the wheel it still draws your pistol."),
-    flag("Horn on the wheel", "wheel_horn", M, false,
-        "Driving a car, push an open hand onto the middle of the steering wheel: the horn sounds while it stays. With nitrous, that fires instead."),
     flag("Lean on the bike", "bike_lean", M, true,
         "On a motorbike or bicycle, lean forward or back to move the rider's weight."),
     num("Torso back", "veh_trunk_back", M, (0.0, crate::TRUNK_BACK_MOST_M, 0.01, 2), "m", 0.0,
@@ -923,8 +921,8 @@ static ADVANCED_ROWS: &[Item] = &[
 ];
 
 static TRIALS_ROWS: &[Item] = &[
-    flag("Free hands in a car", "arms_in_vehicle", M, false,
-        "Driving, a hand you take off the wheel follows its controller. By the wheel it holds it. Off: both stay on the wheel unless a gun is out."),
+    flag("Grip frees a hand", "arms_in_vehicle", M, false,
+        "In a vehicle a short press of a grip lets that hand follow its controller; another puts it back on the wheel. Hold the grip for the gun."),
     flag("Game arms getting in", "veh_entry_arms", M, true,
         "Getting into a vehicle the arms are your character's own, for the door and the engine, until it sits and drives."),
     // (In the file 0 to 0.95: another number is shown as the nearer of the two.)
@@ -1830,7 +1828,6 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "scope" => b(crate::scope::on()),
         "scope_zoom" => crate::scope::zoom(),
         "wheel_3d" => b(crate::wheel::on()),
-        "wheel_horn" => b(crate::horn::on()),
         "scenes_3d" => b(crate::scene::on()),
         "look_back" => b(crate::lookback::on()),
         "test_time" => crate::samelight::time_value(),
@@ -1980,7 +1977,6 @@ fn set_switch(key: &str, v: f32) -> bool {
         "gun_rumble" => crate::kick::set_rumble(on),
         "scope" => crate::scope::set_on(on),
         "wheel_3d" => crate::wheel::set_on(on),
-        "wheel_horn" => crate::horn::set_on(on),
         "scenes_3d" => crate::scene::set_on(on),
         "look_back" => crate::lookback::set_on(on),
         // (The script's next run sets the clock or the weather, or lets them go: samelight.rs.)

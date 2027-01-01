@@ -160,13 +160,13 @@ struct Shared {
     /// (padmap.rs `MenuGuard`), and whether that was said in the log.
     menu_guard: crate::padmap::MenuGuard,
     menu_kept_said: bool,
-    /// (vivr `wheel_horn`) The hand that sounds the horn now, until when each controller buzzes
-    /// for it, and whether the log has its line.
-    horn: Option<usize>,
-    horn_buzz: [Option<Instant>; 2],
-    horn_said: bool,
     born: Option<Instant>,
     both_said: bool,
+    /// (Run 39) The last changes of the buttons the game was given (padmap.rs `Given`), whether
+    /// the mod said the player was crouched at the last read, and the lines written of that.
+    given: crate::padmap::Given,
+    ducked: bool,
+    duck_lines: u32,
 }
 
 impl Shared {
@@ -233,6 +233,34 @@ impl Shared {
                         && g.flags & crate::shm::GAME_HEAD_DRIVEN != 0
                         && g.flags & crate::shm::GAME_ON_FOOT == 0)
             })
+    }
+
+    /// (Run 39: a crouch with no B.) One read of the pad: the buttons the game is given are kept
+    /// as they change, and when the mod says the game has the player crouched on foot (its head
+    /// bone is low: a moment after the button that did it) the last of them are written, once
+    /// for each crouch and 30 times a session at most. Nothing is written or made at any other
+    /// read.
+    fn crouch_seen(&mut self, buttons: u16, on_foot: bool, now_ms: u64) {
+        self.given.note(buttons, now_ms);
+        let ducked = on_foot && self.told(crate::shm::GAME_DUCKED);
+        if ducked == self.ducked {
+            return;
+        }
+        self.ducked = ducked;
+        if ducked && self.duck_lines < 30 {
+            self.duck_lines += 1;
+            log!(
+                "pad: the mod says the game has the player crouched. The buttons the game was given before ({}): {}",
+                if !self.active {
+                    "a real pad only"
+                } else if self.frame {
+                    "the Steam Frame layout: B is the game's B"
+                } else {
+                    "the Touch layout: B alone is kept from the game on foot"
+                },
+                self.given.line(now_ms)
+            );
+        }
     }
 
     /// The mod says this now (fresh).
@@ -377,11 +405,11 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     both: crate::padmap::BothSticks::NEW,
     menu_guard: crate::padmap::MenuGuard::NEW,
     menu_kept_said: false,
-    horn: None,
-    horn_buzz: [None; 2],
-    horn_said: false,
     born: None,
     both_said: false,
+    given: crate::padmap::Given::NEW,
+    ducked: false,
+    duck_lines: 0,
     focused: false,
     phone: false,
     phone_dpad: 0,
@@ -396,27 +424,6 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
 
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The buzz in the hand that starts the horn: strength (0 to 1) and length.
-const HORN_BUZZ: f32 = 0.35;
-const HORN_BUZZ_FOR: Duration = Duration::from_millis(45);
-
-/// In the headset's loop (xr_input.rs `vibrate`): the controllers' rumble (left, right) with the
-/// horn's buzz added.
-pub(crate) fn with_horn_buzz(strength: [f32; 2]) -> [f32; 2] {
-    let until = shared().horn_buzz;
-    if until == [None; 2] {
-        return strength;
-    }
-    let now = Instant::now();
-    [0, 1].map(|k| {
-        if until[k].is_some_and(|t| now < t) {
-            strength[k].max(HORN_BUZZ)
-        } else {
-            strength[k]
-        }
-    })
 }
 
 /// The pad of the controllers now; `None`: they are not in use (slot 0 is the real pad's alone).
@@ -598,6 +605,8 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 || seen_buttons != real_buttons;
             if !((real_pad || step.is_some()) && ours) {
                 AIMING.store(on_foot && real_pad && seen.lt > 128, Ordering::Relaxed);
+                // (The real pad as it is: the game has it from the call above.)
+                s.crouch_seen(if real_pad { seen.buttons } else { 0 }, on_foot, now_ms);
                 s.last = None;
                 return;
             }
@@ -921,41 +930,6 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
         if menu {
             merged = Pad::default();
         }
-        // (vivr `wheel_horn`, VRG1 version 3) A hand pushed onto the middle of the steering
-        // wheel: the game's horn, its left stick's click, for as long as the mod asks for it.
-        // Only with the controllers in Motion mode, the mod's calls still coming and the player
-        // in a vehicle that is no aircraft (its flags, fresh); not in the mod's menu (nor right
-        // after it), not in the game's; not from a hand that holds the wheel; and never beside
-        // the right stick's click (padmap.rs `horn`). It is added here, after the menu's steps:
-        // what opens the mod's menu is read from the controllers and the real pad, not from this.
-        let asked = crate::shm::game_horn().filter(|&k| {
-            s.active
-                && !gamepad
-                && !menu
-                && !paused
-                && !s.menu_guard.busy(now_ms)
-                && s.told(crate::shm::GAME_IN_VEHICLE)
-                && !s.told(crate::shm::GAME_FLYING)
-                && !s
-                    .wheel
-                    .is_some_and(|(x, at)| at.elapsed() < STRAFE_STALE && x.hands[k])
-        });
-        let (buttons, sounds) = crate::padmap::horn(merged.buttons, asked.is_some());
-        merged.buttons = buttons;
-        let horn = asked.filter(|_| sounds);
-        if horn != s.horn {
-            s.horn = horn;
-            if let Some(k) = horn {
-                s.horn_buzz[k] = Some(Instant::now() + HORN_BUZZ_FOR);
-                if !s.horn_said {
-                    s.horn_said = true;
-                    log!(
-                        "pad: the horn: the {} hand pushed the middle of the steering wheel (the mod's wheel_horn): the left stick's click for the game while it stays",
-                        if k == 0 { "left" } else { "right" }
-                    );
-                }
-            }
-        }
         // Gamepad mode: the run's own heading (the mod's padwalk.rs), for any pad's left stick. (On
         // foot, fresh and not paused already: `mod_now_step`, above. `s.driving` is not asked: it is
         // only kept up to date with the controllers in use.)
@@ -992,6 +966,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             }
             merged.rx = rx;
         }
+        s.crouch_seen(merged.buttons, on_foot, now_ms);
         if s.last != Some(merged) {
             s.last = Some(merged);
             s.packet = s.packet.wrapping_add(1);
@@ -1142,115 +1117,6 @@ mod tests {
         (shared().menu_at, shared().own_packets) = (None, false);
         // (The guard after the menu would hide the next test's buttons for a moment.)
         shared().menu_guard = crate::padmap::MenuGuard::NEW;
-        crate::shm::game_block_for_test(false);
-        ORIG_GET.store(0, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn the_horn_sounds_only_while_the_mod_asks_and_it_may() {
-        use crate::shm::{put_game_for_test as put, GAME_FLYING, GAME_IN_VEHICLE, GAME_ON_FOOT};
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        ORIG_GET.store(fake_get as *const () as usize, Ordering::SeqCst);
-        crate::shm::game_block_for_test(true);
-        let mut calls = 5000;
-        // One call of the mod (the count moves): its flags, and the word at offset 56.
-        let mut mod_says = |flags: u32, word: u32| {
-            calls += 1;
-            put(12, flags);
-            put(56, word);
-            put(20, calls);
-        };
-        let buttons = || {
-            let (r, p) = read();
-            assert_eq!(r, ERROR_SUCCESS);
-            p.buttons
-        };
-        const RIGHT_HAND: u32 = 0x200;
-        const LEFT_HAND: u32 = 0x100;
-        // The controllers, nothing pressed, driving.
-        set(Some(Pad::default()), false);
-        mod_says(GAME_IN_VEHICLE, 0);
-        assert_eq!(buttons(), 0);
-        // The right hand pushes the wheel's middle: the left stick's click, and a buzz there.
-        mod_says(GAME_IN_VEHICLE, RIGHT_HAND);
-        assert_eq!(buttons(), LEFT_THUMB);
-        assert_eq!(with_horn_buzz([0.0; 2]), [0.0, HORN_BUZZ]);
-        // For as long as it is asked, and let go at once when it is not.
-        mod_says(GAME_IN_VEHICLE, RIGHT_HAND);
-        assert_eq!(buttons(), LEFT_THUMB);
-        mod_says(GAME_IN_VEHICLE, 0);
-        assert_eq!(buttons(), 0);
-        mod_says(GAME_IN_VEHICLE, LEFT_HAND);
-        assert_eq!(buttons(), LEFT_THUMB);
-        assert!(with_horn_buzz([0.0; 2])[0] == HORN_BUZZ);
-        // The right stick is pressed: never both clicks for the game (its bullet time).
-        set(
-            Some(Pad {
-                buttons: RIGHT_THUMB,
-                ..Pad::default()
-            }),
-            false,
-        );
-        assert_eq!(buttons() & (LEFT_THUMB | RIGHT_THUMB), RIGHT_THUMB);
-        set(Some(Pad::default()), false);
-        assert_eq!(buttons(), LEFT_THUMB);
-        // The game's own menu or map: the pause is its bit alone, and there is no horn in it.
-        mod_says(GAME_IN_VEHICLE, LEFT_HAND | 1);
-        assert!(crate::shm::game_paused());
-        assert_eq!(buttons(), 0);
-        // The horn's bits are never the pause; a mod before the horn pauses with 1 as ever.
-        mod_says(GAME_IN_VEHICLE, LEFT_HAND);
-        assert!(!crate::shm::game_paused());
-        mod_says(GAME_IN_VEHICLE, 1);
-        assert!(crate::shm::game_paused());
-        mod_says(GAME_IN_VEHICLE, 0);
-        assert!(!crate::shm::game_paused());
-        // On foot, in an aircraft: no horn.
-        for flags in [GAME_ON_FOOT, 0, GAME_IN_VEHICLE | GAME_FLYING] {
-            mod_says(flags, RIGHT_HAND);
-            assert_eq!(buttons() & LEFT_THUMB, 0, "{flags}");
-        }
-        // The hand holds the wheel (wheel.rs): not that hand; the other one may.
-        let steer = |hands| Steer { push: 0, hands };
-        shared().wheel = Some((steer([false, true]), Instant::now()));
-        mod_says(GAME_IN_VEHICLE, RIGHT_HAND);
-        assert_eq!(buttons() & LEFT_THUMB, 0);
-        mod_says(GAME_IN_VEHICLE, LEFT_HAND);
-        assert_eq!(buttons() & LEFT_THUMB, LEFT_THUMB);
-        shared().wheel = None;
-        // The mod's menu opens: the pad is at rest at once, and the horn with it.
-        mod_says(GAME_IN_VEHICLE, RIGHT_HAND);
-        assert_eq!(buttons(), LEFT_THUMB);
-        put(60, 9);
-        assert_eq!(buttons(), 0);
-        shared().menu_at = None;
-        // (Right after the menu the guard still holds: no horn for that moment either.)
-        assert_eq!(buttons(), 0);
-        shared().menu_guard = crate::padmap::MenuGuard::NEW;
-        assert_eq!(buttons(), LEFT_THUMB);
-        // The mod's calls stop (VR off, the mod gone) with the horn still in the block: let go.
-        shared().game_at = Instant::now().checked_sub(STRAFE_STALE * 2);
-        assert_eq!(buttons(), 0);
-        // No controllers (a real pad alone), or Gamepad mode's pad: the horn is not theirs.
-        mod_says(GAME_IN_VEHICLE, RIGHT_HAND);
-        assert_eq!(buttons(), LEFT_THUMB);
-        set(None, false);
-        *XINPUT.lock().unwrap() = Some(Gamepad::default());
-        mod_says(GAME_IN_VEHICLE, RIGHT_HAND);
-        assert_eq!(read().1.buttons & LEFT_THUMB, 0);
-        *XINPUT.lock().unwrap() = None;
-
-        mod_says(0, 0);
-        put(60, 0);
-        read();
-        {
-            let mut s = shared();
-            (s.menu_at, s.own_packets, s.horn, s.horn_buzz) = (None, false, None, [None; 2]);
-            s.menu_guard = crate::padmap::MenuGuard::NEW;
-            s.driving = false;
-            // (The mod is gone for the next test: a real pad's both sticks are the game's again.)
-            s.game_at = None;
-        }
         crate::shm::game_block_for_test(false);
         ORIG_GET.store(0, Ordering::SeqCst);
     }

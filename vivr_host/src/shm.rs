@@ -146,12 +146,11 @@ pub(crate) fn game_menu_beat() -> u32 {
 }
 /// VRG1 offset 56 (vivr 0.9.161): 1 while the game's menu or map is open; read without the
 /// sequence lock (one u32). An older mod leaves it 0.
-/// (VRG1 version 3, vivr `wheel_horn`) The word in bits: bit 0 is the pause; bits 8 and 9 the
-/// horn, 1 the left hand sounds it, 2 the right (pad.rs). A mod before that writes 0 or 1 only,
-/// and the mod writes the horn's bits only for a block of version 3 or later.
+/// The word in bits: bit 0 is the pause, and nothing else is read. Bits 8 and 9 are kept free:
+/// a mod of the days of VRG1 version 3 (its `wheel_horn`, since dropped) asks for the horn
+/// there of a host that writes version 3 or later, as this one still does. They are left alone.
 const GAME_PAUSED: usize = 56;
 const PAUSED_BIT: u32 = 1;
-const HORN_SHIFT: u32 = 8;
 
 fn game_word() -> u32 {
     let g = GAME.load(Ordering::Acquire);
@@ -162,29 +161,15 @@ fn game_word() -> u32 {
     unsafe { std::ptr::read_volatile((g + GAME_PAUSED) as *const u32) }
 }
 
-/// The pause in that word: its bit 0 alone (the horn's bits are never the pause).
+/// The pause in that word: its bit 0 alone (the bits kept free are never the pause).
 fn paused_in(word: u32) -> bool {
     word & PAUSED_BIT != 0
-}
-
-/// The hand that sounds the horn in that word (0 left, 1 right); anything else is no horn.
-fn horn_in(word: u32) -> Option<usize> {
-    match (word >> HORN_SHIFT) & 3 {
-        1 => Some(0),
-        2 => Some(1),
-        _ => None,
-    }
 }
 
 pub(crate) fn game_paused() -> bool {
     paused_in(game_word())
 }
 
-/// (vivr `wheel_horn`) The mod asks for the horn: the hand that pushed the steering wheel's
-/// middle (0 left, 1 right). Whether its calls still come is for the caller (pad.rs).
-pub(crate) fn game_horn() -> Option<usize> {
-    horn_in(game_word())
-}
 static HANDS: AtomicUsize = AtomicUsize::new(0);
 
 unsafe fn map(name: windows::core::PCWSTR, size: usize) -> usize {
@@ -220,8 +205,8 @@ pub(crate) fn create() -> bool {
         if GAME.load(Ordering::Acquire) == 0 {
             let g = map(w!("Local\\ViperVrGame"), GAME_SIZE);
             if g != 0 {
-                // 2: the left stick is turned for the mod (`WALK_TAG`); 3: and the horn is
-                // sounded when asked for at offset 56 (`game_horn`).
+                // 2: the left stick is turned for the mod (`WALK_TAG`); 3: bits 8 and 9 at
+                // offset 56 were the horn's for a while, and are no longer read.
                 wr32(g, 4, GAME_VERSION);
                 wr32(g, 0, GAME_MAGIC);
                 GAME.store(g, Ordering::Release);
@@ -633,28 +618,14 @@ pub(crate) fn game_state() -> Option<GameState> {
 mod tests {
     use super::*;
 
-    /// A mod before the horn writes 0 or 1 at offset 56; this one adds the horn's bits.
+    /// Offset 56: the pause is bit 0 alone, also from a mod that still asks for the horn in
+    /// bits 8 and 9 (this host says version 3, so such a mod writes them).
     #[test]
-    fn the_pause_of_an_older_mod_and_the_horn_of_this_one() {
-        // An older mod: the word is the pause, as ever.
+    fn the_pause_is_bit_0_whatever_an_older_mod_writes_beside_it() {
         assert!(!paused_in(0) && paused_in(1));
-        assert_eq!((horn_in(0), horn_in(1)), (None, None));
-        // This mod: the horn's bits are never the pause, and the pause is never a horn.
-        for (word, paused, horn) in [
-            (0x100, false, Some(0)),
-            (0x200, false, Some(1)),
-            (0x101, true, Some(0)),
-            (0x201, true, Some(1)),
-            (0x300, false, None),
-            (0x301, true, None),
-        ] {
-            assert_eq!(
-                (paused_in(word), horn_in(word)),
-                (paused, horn),
-                "{word:#x}"
-            );
+        for word in [0x100, 0x200, 0x300] {
+            assert!(!paused_in(word) && paused_in(word | 1), "{word:#x}");
         }
-        // The mod is told that this host knows of the horn.
         assert_eq!(GAME_VERSION, 3);
     }
 }

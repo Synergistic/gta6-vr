@@ -835,6 +835,74 @@ impl EntryArms {
     }
 }
 
+/// (`arms_in_vehicle`, run 39: "maybe we make the hands toggle grip with the grip buttons ...
+/// Proximity is annoying") One hand's grip in a vehicle: a short press (closed and open again
+/// within [`TAP_US`]) lets the hand go to its controller, the next one puts it back on the wheel,
+/// wherever the hand is. A grip that stays closed is what it always was (the gun in the left
+/// hand, the wheel held to steer by hand): [`HandTap::held`] says so from [`TAP_US`] on, and the
+/// gun waits for that. A grip already closed when the ride begins, or pressed where it may not
+/// count (the VR menu, the hand with the gun), changes nothing.
+pub const TAP_US: u64 = 350_000;
+const TAP_ON: f32 = 0.6;
+const TAP_OFF: f32 = 0.35;
+
+#[derive(Clone, Copy, Debug)]
+pub struct HandTap {
+    free: bool,
+    /// The grip was seen open in this ride; since when it is closed (0: it is not), and whether
+    /// that press may count.
+    seen_open: bool,
+    closed_us: u64,
+    counts: bool,
+}
+
+impl HandTap {
+    /// A ride begins: the hand is on the wheel.
+    pub const NEW: HandTap = HandTap {
+        free: false,
+        seen_open: false,
+        closed_us: 0,
+        counts: false,
+    };
+
+    /// The hand follows its controller.
+    pub fn free(&self) -> bool {
+        self.free
+    }
+
+    /// The grip has stayed closed for longer than a short press.
+    pub fn held(&self, now_us: u64) -> bool {
+        self.closed_us != 0 && now_us.saturating_sub(self.closed_us) > TAP_US
+    }
+
+    /// One call in a vehicle: the grip (0 to 1; `None`: not told), and whether a press may
+    /// count now. Whether the hand is free.
+    pub fn step(&mut self, grip: Option<f32>, may: bool, now_us: u64) -> bool {
+        let Some(g) = grip.filter(|g| g.is_finite()) else {
+            // (A controller that is gone presses nothing.)
+            self.closed_us = 0;
+            return self.free;
+        };
+        if self.closed_us == 0 {
+            if g >= TAP_ON {
+                self.closed_us = now_us.max(1);
+                self.counts = may && self.seen_open;
+            } else if g <= TAP_OFF {
+                self.seen_open = true;
+            }
+        } else if g <= TAP_OFF {
+            if self.counts && may && now_us.saturating_sub(self.closed_us) <= TAP_US {
+                self.free = !self.free;
+            }
+            self.closed_us = 0;
+            self.seen_open = true;
+        } else if !may {
+            self.counts = false;
+        }
+        self.free
+    }
+}
+
 /// (0.9.192, host 0.5.63 `wheel_two_hands`) VRG1 flag: the player drives a car and the left
 /// controller is where the steering wheel is: its grip closed there takes the wheel, not the gun.
 pub const GAME_AT_WHEEL: u32 = 1 << 30;
@@ -3595,5 +3663,93 @@ mod arms_tests {
         assert!(run(&mut a, &mut now, 40, seen(false, false, true, false)));
         now += 3_000_000;
         assert!(!run(&mut a, &mut now, 1, seen(false, false, true, false)));
+    }
+}
+
+#[cfg(test)]
+mod tap_tests {
+    use super::*;
+
+    const DT: u64 = 12_000;
+
+    /// The grip at `g` for `ms`; the answer of the last call.
+    fn hold(t: &mut HandTap, now: &mut u64, g: f32, ms: u64, may: bool) -> bool {
+        let mut free = t.free();
+        for _ in 0..(ms * 1000 / DT).max(1) {
+            *now += DT;
+            free = t.step(Some(g), may, *now);
+        }
+        free
+    }
+
+    #[test]
+    fn a_short_press_of_the_grip_frees_the_hand_and_the_next_puts_it_back() {
+        let (mut t, mut now) = (HandTap::NEW, 1_000_000u64);
+        // The ride begins with the hand on the wheel, wherever it is.
+        assert!(!hold(&mut t, &mut now, 0.0, 500, true));
+        // A short press: free when the grip opens again, not before.
+        assert!(!hold(&mut t, &mut now, 1.0, 150, true));
+        assert!(!t.held(now));
+        assert!(hold(&mut t, &mut now, 0.0, 400, true));
+        // It stays free; half closed is no press.
+        assert!(hold(&mut t, &mut now, 0.5, 2000, true));
+        // The next short press puts it back, and so on.
+        hold(&mut t, &mut now, 0.9, 200, true);
+        assert!(!hold(&mut t, &mut now, 0.1, 400, true));
+        hold(&mut t, &mut now, 0.9, 100, true);
+        assert!(hold(&mut t, &mut now, 0.1, 100, true));
+        // Each hand by itself: another one knows nothing of this.
+        assert!(!HandTap::NEW.free());
+    }
+
+    #[test]
+    fn a_grip_that_stays_closed_is_what_it_always_was() {
+        let (mut t, mut now) = (HandTap::NEW, 1_000_000u64);
+        hold(&mut t, &mut now, 0.0, 300, true);
+        // Held for the gun or the wheel: held from 0.35 s on, and no change when it opens.
+        hold(&mut t, &mut now, 1.0, 300, true);
+        assert!(!t.held(now));
+        hold(&mut t, &mut now, 1.0, 100, true);
+        assert!(t.held(now));
+        assert!(!hold(&mut t, &mut now, 0.0, 300, true));
+        assert!(!t.held(now));
+        // Free, then a long hold: still free.
+        hold(&mut t, &mut now, 1.0, 100, true);
+        assert!(hold(&mut t, &mut now, 0.0, 100, true));
+        hold(&mut t, &mut now, 1.0, 900, true);
+        assert!(hold(&mut t, &mut now, 0.0, 100, true));
+    }
+
+    #[test]
+    fn a_press_that_may_not_count_changes_nothing() {
+        // Closed already as the ride begins (it opened a door, it held the gun).
+        let (mut t, mut now) = (HandTap::NEW, 1_000_000u64);
+        hold(&mut t, &mut now, 1.0, 100, true);
+        assert!(!hold(&mut t, &mut now, 0.0, 100, true));
+        // In the VR menu, or the hand with the gun: at the press, at the release, or between.
+        for (down, mid, up) in [
+            (false, true, true),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let mut t = HandTap::NEW;
+            hold(&mut t, &mut now, 0.0, 100, true);
+            hold(&mut t, &mut now, 1.0, 50, down);
+            hold(&mut t, &mut now, 1.0, 50, mid);
+            hold(&mut t, &mut now, 1.0, 50, up);
+            assert!(!hold(&mut t, &mut now, 0.0, 100, up), "{down} {mid} {up}");
+        }
+        // A controller that is not told presses nothing, and the hand stays as it was.
+        let mut t = HandTap::NEW;
+        hold(&mut t, &mut now, 0.0, 100, true);
+        hold(&mut t, &mut now, 1.0, 100, true);
+        assert!(hold(&mut t, &mut now, 0.0, 100, true));
+        hold(&mut t, &mut now, 1.0, 100, true);
+        now += DT;
+        assert!(t.step(None, true, now));
+        assert!(hold(&mut t, &mut now, 0.0, 100, true));
+        // A new ride: on the wheel again.
+        t = HandTap::NEW;
+        assert!(!t.free());
     }
 }
