@@ -175,6 +175,7 @@ Some of them:
 | `veh_eye_up`, `veh_eye_forward` | `vivr.toml` | Where your eyes sit in a vehicle (the menu's seat height). |
 | `square_margin` (1.2) | `vivr_host.toml` | How much wider than your eyes see the game draws to the sides, 0.7 to 1.5. Lower is sharper. Under 1.0 the far sides are always black, as in a diving mask. |
 | `square_turn_need` (on) | `vivr_host.toml` | The game draws wider only in head turns that need it, so slow looking around stays sharp. A little black may show at the edge if `square_margin` is near 1. `false`: wider in every turn. |
+| `view_top` (1.0) | `vivr_host.toml` | The part of the view above the middle that the game draws, 0.6 to 1.0. Lower cuts only the top and makes the rest sharper. Builds only so far. |
 | `stereo_far_depth` (off) | `vivr_host.toml` | With 3D depth: more depth on people, cars and streets, about the same on your hands. Menu > Picture > "More depth far away". |
 | `stereo_quick` (on) | `vivr_host.toml` | The two eyes' pictures for about a fifth of the graphics card's work, with the same result. `false`: the older way, to compare. |
 | `control_mode` (`"motion"`) | `vivr.toml` | `"gamepad"`: the game's own buttons and no hand gestures. The mod copies it into `vivr_host.toml`. |
@@ -184,6 +185,7 @@ Some of them:
 | `crash_cinematic` (on) | `vivr.toml` | The game's slow-motion shot after a hard crash, on the flat screen. `false`: you stay in first person. |
 | `veh_calm_entry` (on) | `vivr.toml` | Getting in, the view goes to the seat in one calm movement instead of following the character's head. |
 | `veh_lean_hide` (off) | `vivr.toml` | In a vehicle, hides the torso while the character leans into your view by itself. |
+| `veh_entry_view` (`"first"`) | `vivr.toml` | `"third"`: getting into a vehicle (and hotwiring) and out of it is seen from behind; seated, the view is first person again. |
 | `veh_ride` (`"medium"`) | `vivr.toml` | Driving, the vehicle's fast shaking on bumps is kept out of the view (`"off"`, `"low"`, `"medium"`, `"high"`); your own head is never smoothed. |
 | `veh_entry_hide` (on) | `vivr.toml` | Getting in, hides the torso until your view and the character's head are together again. |
 | `net_pad` (off) | `vivr_host.toml` | Takes the gamepad paired to the headset. It needs `net_pad_key`, which is set by hand; `net_pad_port` and `net_pad_rumble` go with it. |
@@ -217,7 +219,7 @@ Windows 10, Vodka Continued 1.1.5, game build 1.0.2.1.
 - **Builds only, not yet seen in a headset:** steering with a grip on the wheel in the Steam Frame
   layout, `body_shown` as `"arms"` or `"torso"`, `ui_dash`, `stereo_car_far`; the game's own rumble
   on the gamepad paired to the headset; Gamepad mode's fast turn and free look (`pad_look`); `body_with_view` in Motion mode;
-  `veh_calm_entry`; `veh_ride`; `veh_entry_hide`; `veh_lean_hide`; the sharper view while turning (`square_turn_need`);
+  `veh_calm_entry`; `veh_entry_view`; `veh_ride`; `veh_entry_hide`; `veh_lean_hide`; the sharper view while turning (`square_turn_need`);
   `stereo_quick`, only measured on recorded pictures; and `stereo_thin`, `stereo_fill_wide` and
   `stereo_knee`, which are tests and off.
 

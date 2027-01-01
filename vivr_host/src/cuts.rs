@@ -25,6 +25,14 @@ pub(crate) const POSE_FAR_DEG: f32 = 40.0;
 pub(crate) const POSE_FAR_M: f32 = 0.30;
 /// The game's field of view changing by more than this between two pictures (degrees).
 pub(crate) const FOV_JUMP_DEG: f32 = 5.0;
+/// (0.5.119) Within this of the field of view asked for (degrees) a picture is of the view that was asked.
+pub(crate) const SAME_FOV_DEG: f32 = 0.5;
+
+/// Whether a picture is of another camera of the game: its field of view is far from the `last` one's (0:
+/// none yet), and (0.5.119) is not the one `asked` for now (it is then our view that changed).
+pub(crate) fn foreign_fov(fov: f32, last: f32, asked: f32) -> bool {
+    last > 0.0 && (fov - last).abs() > FOV_JUMP_DEG && (fov - asked).abs() > SAME_FOV_DEG
+}
 /// For how long pictures of another camera (another field of view) are left out before they
 /// are taken as a real change of the VR camera's field of view.
 pub(crate) const FOREIGN_HOLD: Duration = Duration::from_millis(700);
@@ -200,6 +208,15 @@ pub(crate) fn pick(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_view_that_changed_is_no_other_camera() {
+        // The game's own camera (50) is, a small change is not, nor the first picture.
+        assert!(foreign_fov(50.0, 100.8, 100.8) && foreign_fov(50.0, 94.8, 94.8));
+        assert!(!foreign_fov(97.0, 100.8, 100.8) && !foreign_fov(50.0, 0.0, 100.8));
+        // `view_top` from 1 to 0.6 and back.
+        assert!(!foreign_fov(88.0, 100.8, 88.0) && !foreign_fov(100.8, 88.0, 100.8));
+    }
 
     #[test]
     fn a_run_reports_its_length_when_it_ends() {

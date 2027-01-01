@@ -89,13 +89,14 @@ pub fn set(angles: Option<[f32; 4]>) {
     );
 }
 
-/// The shift for an eye (1 left, 2 right), the left one's given.
+/// The shift for an eye (1 left, 2 right), the left one's given. A picture for both eyes (0) is
+/// only cut above or below (the host's `view_top`).
 fn for_eye(left: u32, eye: u32) -> [f32; 2] {
     let [x, y] = unpacked(left);
     match eye {
         1 => [x, y],
         2 => [-x, y],
-        _ => [0.0; 2],
+        _ => [0.0, y],
     }
 }
 
@@ -324,12 +325,12 @@ unsafe fn changed(base: usize, ctx: usize, block: usize, slot: u16) {
 }
 
 /// What the projection adds without the shift of either eye (what is left is the jitter), or
-/// `None`: it is not one of our two.
+/// `None`: it is not one of ours.
 fn jitter_alone(added: [f32; 2], left: u32) -> Option<[f32; 2]> {
     if left == 0 {
         return None;
     }
-    [1, 2].iter().find_map(|&eye| {
+    [0, 1, 2].iter().find_map(|&eye| {
         let s = for_eye(left, eye);
         let j = [added[0] - s[0], added[1] - s[1]];
         // (The jitter is less than a pixel, or two of a small picture.)
@@ -691,7 +692,7 @@ mod tests {
         assert!((x + 0.209).abs() < 0.002 && (y + 0.193).abs() < 0.002);
         assert_eq!(for_eye(left, 1), [x, y]);
         assert_eq!(for_eye(left, 2), [-x, y]);
-        assert_eq!(for_eye(left, 0), [0.0; 2]);
+        assert_eq!(for_eye(left, 0), [0.0, y]);
         // What is told again is the same number: what is written is what the host reads.
         for eye in [1, 2] {
             let s = for_eye(left, eye);
@@ -734,7 +735,7 @@ mod tests {
     #[test]
     fn the_shift_is_told_from_the_jitter() {
         let left = packed([-0.209, -0.193]);
-        for eye in [1, 2] {
+        for eye in [0, 1, 2] {
             let s = for_eye(left, eye);
             let j = jitter_alone([s[0] + 0.0004, s[1] - 0.0007], left).unwrap();
             assert!((j[0] - 0.0004).abs() < 1e-6 && (j[1] + 0.0007).abs() < 1e-6);

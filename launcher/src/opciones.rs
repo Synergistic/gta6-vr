@@ -137,6 +137,9 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["square_turn_need"], G, SI, ON,
                     ("Ensanchar solo si hace falta", "Widen only when needed"),
                     ("Al mirar despacio la imagen sigue nítida; puede asomar algo de negro en el borde. Apagado, se ensancha en cada giro.", "Looking round slowly, the picture stays sharp; a little black may show at the edge. Off, it widens in every turn.")),
+                op(&["view_top", "vista_arriba"], G, Tipo::Numero(0.6, 1.0, 0.05, 0, "%"), 1.0,
+                    ("Parte de arriba de la vista", "Top of the view"),
+                    ("Más bajo recorta solo por arriba y da más nitidez al resto.", "Lower cuts only the top and makes the rest sharper.")),
                 op(&["edge_fade", "borde_suave"], G, Tipo::Numero(0.0, 0.1, 0.01, 0, "%"), 0.0,
                     ("Bordes suaves", "Soft edges"),
                     ("Oscurece poco a poco el borde de la imagen.", "The picture's edge darkens little by little.")),
@@ -518,6 +521,10 @@ pub static PAGINAS: &[Pagina] = &[
                         (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
                     ("Vista en vehículos", "View in vehicles"),
                     ("Aparte de la de a pie. En tercera persona ves el vehículo desde atrás. Aún atraviesa las paredes.", "Apart from the one on foot. In third person you see the vehicle from behind. It still goes through walls.")),
+                op(&["veh_entry_view"], M, Tipo::Lista(&[
+                        (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
+                    ("Vista al subir y bajar", "View getting in and out"),
+                    ("En tercera persona ves al personaje subir (y hacer el puente) desde atrás, hasta que el coche arranca. Al bajar, hasta que está de pie.", "In third person you see the character get in (and hotwire) from behind, until the car is ready. Getting out, until it stands.")),
                 op(&["veh_ride"], M, Tipo::Lista(&[
                         (("Apagado", "Off"), 0.0, "off|false|no|0"), (("Poco", "Low"), 1.0, "low|1"), (("Medio", "Medium"), 2.0, "medium|true|on|2"), (("Mucho", "High"), 3.0, "high|3")]), 2.0,
                     ("Viaje estable", "Steady ride"),

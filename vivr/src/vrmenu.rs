@@ -706,6 +706,15 @@ static CAMERA: &[Item] = &[
     flag("Crash cinematic", "crash_cinematic", M, true,
         "After a hard crash in a vehicle the game shows a slow-motion shot of its own. On: it is shown on the flat screen in front of you, then first person returns. Off: you stay in first person and the mod asks the game for normal speed."),
     Item {
+        label: "Getting in view",
+        key: "veh_entry_view",
+        aliases: &[],
+        src: M,
+        kind: Kind::Choice(&[("First person", 0.0, "first"), ("Third person", 1.0, "third")]),
+        def: 0.0,
+        desc: "Third person: you see the character get into a vehicle (and hotwire it) from behind, until it drives off or the engine runs; then you are in the seat. Getting out the same, until it stands. Uses the vehicle distance and height above.",
+    },
+    Item {
         label: "Steady ride",
         key: "veh_ride",
         aliases: &[],
@@ -1571,6 +1580,7 @@ fn mod_value(shared: &Shared, key: &str) -> Option<f32> {
         "veh_lean_hide" => b(c.veh_lean_hide),
         "veh_entry_hide" => b(c.veh_entry_hide),
         "veh_ride" => f32::from(c.veh_ride),
+        "veh_entry_view" => b(c.veh_entry_third),
         "pad_look" => b(c.pad_look),
         "body_with_view" => match c.body_with_view {
             None => 0.0,
@@ -1704,6 +1714,7 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         "third_side" => c.third_side = v,
         "veh_lean_hide" => c.veh_lean_hide = on,
         "veh_entry_hide" => c.veh_entry_hide = on,
+        "veh_entry_view" => c.veh_entry_third = on,
         "veh_ride" => c.veh_ride = (v + 0.5).clamp(0.0, 3.0) as u8,
         "pad_look" => c.pad_look = on,
         "body_with_view" => {
@@ -1844,12 +1855,14 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
     // The view from behind (third.rs) cannot start without these: said here, not only in the log.
     if matches!(
         item.key,
-        "camera" | "veh_camera" | "camera_lead" | "head_position"
+        "camera" | "veh_camera" | "veh_entry_view" | "camera_lead" | "head_position"
     ) {
         let c = shared.borrow().config;
-        if let Some(text) =
-            crate::third::menu_notice(c.third || c.veh_third, c.camera_lead, c.head_position)
-        {
+        if let Some(text) = crate::third::menu_notice(
+            c.third || c.veh_third || c.veh_entry_third,
+            c.camera_lead,
+            c.head_position,
+        ) {
             let _ = g.notify(text);
             viper::log!("vr menu: {text}");
         }
@@ -2705,6 +2718,7 @@ mod tests {
                 "third_veh_distance",
                 "third_veh_height",
                 "crash_cinematic",
+                "veh_entry_view",
                 "veh_ride"
             ]
         );

@@ -1269,6 +1269,120 @@ fn seat_name(p: Option<u32>) -> String {
     }
 }
 
+/// (`veh_entry_view = "third"`) Getting in is seen from behind the vehicle, and getting out from
+/// behind the character: from the call the character is in the vehicle (the game's word; what
+/// it does at the door before that is still on foot) until the vehicle drives off or its engine
+/// has run for a moment, and from the call it is out until it stands. The idea is from TRUE VR
+/// (GPL-3.0); the code is this mod's own.
+///
+/// Driving off: this fast (m/s). Or the engine running this long (us), no sooner than
+/// `VIEW_IN_LEAST_US` after getting in (the door is still closing). Never longer than
+/// `VIEW_IN_MOST_US` (a hotwire given up), nor out than `VIEW_OUT_MOST_US`.
+const VIEW_DRIVE_MPS: f32 = 1.5;
+const VIEW_ENGINE_US: u64 = 1_000_000;
+const VIEW_IN_LEAST_US: u64 = 2_500_000;
+const VIEW_IN_MOST_US: u64 = 30_000_000;
+const VIEW_OUT_MOST_US: u64 = 5_000_000;
+/// A change of the view waits while a trigger is held, but no longer than this (us).
+const VIEW_BUSY_US: u64 = 4_000_000;
+/// Calls further apart than this (us) are not one getting in (a scene, VR off): first person.
+const VIEW_GAP_US: u64 = 1_000_000;
+
+/// What [`EntryView::step`] is told at each call.
+#[derive(Clone, Copy, Debug)]
+pub struct EntrySeen {
+    /// In a vehicle (the game's word).
+    pub inside: bool,
+    /// Its engine runs, and how fast it goes (m/s).
+    pub engine: bool,
+    pub speed: f32,
+    /// Out of it: the character stands (its head is no longer followed).
+    pub stands: bool,
+    /// A trigger is held (aiming, shooting): the view is not changed under it.
+    pub busy: bool,
+}
+
+/// Whether getting in or out is seen from behind now.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryView {
+    inside: Option<bool>,
+    /// Getting in (1) or out (2) since `since` (us), or neither (0).
+    phase: u8,
+    since: u64,
+    engine_since: u64,
+    last_us: u64,
+    on: bool,
+    waits_since: u64,
+}
+
+impl EntryView {
+    pub const NEW: EntryView = EntryView {
+        inside: None,
+        phase: 0,
+        since: 0,
+        engine_since: 0,
+        last_us: 0,
+        on: false,
+        waits_since: 0,
+    };
+
+    /// One call at `now_us` (`set`: the setting is "third", and the vehicle's own view is not).
+    pub fn step(&mut self, set: bool, s: EntrySeen, now_us: u64) -> bool {
+        let gap = self.last_us != 0 && now_us.saturating_sub(self.last_us) > VIEW_GAP_US;
+        if !set || gap {
+            // (After a gap: as it is now, with no getting in or out under way.)
+            *self = EntryView::NEW;
+            self.inside = set.then_some(s.inside);
+            self.last_us = if set { now_us.max(1) } else { 0 };
+            return false;
+        }
+        self.last_us = now_us.max(1);
+        match self.inside.replace(s.inside) {
+            Some(was) if was != s.inside => {
+                self.phase = if s.inside { 1 } else { 2 };
+                self.since = now_us;
+                self.engine_since = 0;
+            }
+            _ => {}
+        }
+        if !s.engine {
+            self.engine_since = 0;
+        } else if self.engine_since == 0 {
+            self.engine_since = now_us.max(1);
+        }
+        let been = now_us.saturating_sub(self.since);
+        let over = match self.phase {
+            1 => {
+                s.speed > VIEW_DRIVE_MPS
+                    || been >= VIEW_IN_MOST_US
+                    || (been >= VIEW_IN_LEAST_US
+                        && self.engine_since != 0
+                        && now_us.saturating_sub(self.engine_since) >= VIEW_ENGINE_US)
+            }
+            2 => s.stands || been >= VIEW_OUT_MOST_US,
+            _ => true,
+        };
+        if over {
+            self.phase = 0;
+        }
+        let want = self.phase != 0;
+        if want == self.on {
+            self.waits_since = 0;
+        } else if s.busy
+            && (self.waits_since == 0 || now_us.saturating_sub(self.waits_since) < VIEW_BUSY_US)
+        {
+            // Not in the middle of a shot.
+            if self.waits_since == 0 {
+                self.waits_since = now_us.max(1);
+            }
+        } else {
+            self.on = want;
+            self.waits_since = 0;
+        }
+        self.on
+    }
+}
+
 /// (`veh_ride`, bumps.rs) The pitch and roll of a frame (rad).
 pub fn tilt_of(b: [Vec3; 3]) -> (f32, f32) {
     let r = rotation_of(b);
@@ -1382,6 +1496,212 @@ mod tests {
         set_leaning(true, 5_000_000);
         assert_eq!(lean_times(), 2);
         assert!(!leaning(5_000_000 + 2 * LEAN_HOLD_US));
+    }
+
+    /// What the entry's view is told: (inside, engine, speed, stands, busy).
+    fn seen(inside: bool, engine: bool, speed: f32, stands: bool, busy: bool) -> EntrySeen {
+        EntrySeen {
+            inside,
+            engine,
+            speed,
+            stands,
+            busy,
+        }
+    }
+
+    /// `secs` of calls 33 ms apart from `*now`; what the view was at the last one.
+    fn view(v: &mut EntryView, set: bool, s: EntrySeen, now: &mut u64, secs: f32) -> bool {
+        let mut on = false;
+        for _ in 0..(secs / 0.033) as u32 {
+            *now += 33_000;
+            on = v.step(set, s, *now);
+        }
+        on
+    }
+
+    #[test]
+    fn getting_in_is_seen_from_behind_until_the_vehicle_is_ready() {
+        let (mut v, mut now) = (EntryView::NEW, 1_000_000u64);
+        // On foot: first person. Seated when VR came on: first person too.
+        assert!(!view(
+            &mut v,
+            true,
+            seen(false, false, 0.0, true, false),
+            &mut now,
+            2.0
+        ));
+        let mut seated = EntryView::NEW;
+        assert!(!view(
+            &mut seated,
+            true,
+            seen(true, true, 0.0, false, false),
+            &mut 1_000_000,
+            5.0
+        ));
+        // In, the engine off (the wires): from behind, for as long as it takes.
+        assert!(v.step(true, seen(true, false, 0.0, false, false), now + 33_000));
+        assert!(view(
+            &mut v,
+            true,
+            seen(true, false, 0.0, false, false),
+            &mut now,
+            9.0
+        ));
+        // The engine starts: a second more, then the seat.
+        assert!(view(
+            &mut v,
+            true,
+            seen(true, true, 0.0, false, false),
+            &mut now,
+            0.9
+        ));
+        assert!(!view(
+            &mut v,
+            true,
+            seen(true, true, 0.0, false, false),
+            &mut now,
+            0.3
+        ));
+        // And it stays the seat's, driving and standing still.
+        assert!(!view(
+            &mut v,
+            true,
+            seen(true, true, 20.0, false, false),
+            &mut now,
+            5.0
+        ));
+        assert!(!view(
+            &mut v,
+            true,
+            seen(true, false, 0.0, false, false),
+            &mut now,
+            5.0
+        ));
+        // Out: from behind until the character stands.
+        assert!(view(
+            &mut v,
+            true,
+            seen(false, false, 0.0, false, false),
+            &mut now,
+            1.0
+        ));
+        assert!(!view(
+            &mut v,
+            true,
+            seen(false, false, 0.0, true, false),
+            &mut now,
+            0.1
+        ));
+        // Into one whose engine runs already: not before the door is shut (2.5 s), unless it
+        // drives off.
+        assert!(view(
+            &mut v,
+            true,
+            seen(true, true, 0.0, false, false),
+            &mut now,
+            2.3
+        ));
+        assert!(!view(
+            &mut v,
+            true,
+            seen(true, true, 0.0, false, false),
+            &mut now,
+            0.4
+        ));
+        view(
+            &mut v,
+            true,
+            seen(false, false, 0.0, true, false),
+            &mut now,
+            1.0,
+        );
+        assert!(view(
+            &mut v,
+            true,
+            seen(true, true, 0.0, false, false),
+            &mut now,
+            0.5
+        ));
+        assert!(!view(
+            &mut v,
+            true,
+            seen(true, true, 3.0, false, false),
+            &mut now,
+            0.1
+        ));
+    }
+
+    #[test]
+    fn the_entrys_view_always_gives_the_players_own_back() {
+        let (mut v, mut now) = (EntryView::NEW, 1_000_000u64);
+        let foot = seen(false, false, 0.0, true, false);
+        let wires = seen(true, false, 0.0, false, false);
+        view(&mut v, true, foot, &mut now, 1.0);
+        // A hotwire never finished: 30 s at most.
+        assert!(view(&mut v, true, wires, &mut now, 29.0));
+        assert!(!view(&mut v, true, wires, &mut now, 1.5));
+        // Pulled out again in the middle (an interrupted entry), and never seen to stand (dead
+        // on the road): 5 s at most.
+        let mut v = EntryView::NEW;
+        view(&mut v, true, foot, &mut now, 1.0);
+        assert!(view(&mut v, true, wires, &mut now, 2.0));
+        let down = seen(false, false, 0.0, false, false);
+        assert!(view(&mut v, true, down, &mut now, 4.5));
+        assert!(!view(&mut v, true, down, &mut now, 1.0));
+        // The setting switched off in the middle: at once.
+        view(&mut v, true, wires, &mut now, 1.0);
+        assert!(!v.step(false, wires, now + 33_000));
+        // A scene or VR off in the middle (no calls for a while): first person after it, and
+        // no getting in is made up from what changed meanwhile.
+        let mut v = EntryView::NEW;
+        view(&mut v, true, foot, &mut now, 1.0);
+        assert!(view(&mut v, true, wires, &mut now, 2.0));
+        now += 8_000_000;
+        assert!(!view(&mut v, true, wires, &mut now, 3.0));
+        now += 8_000_000;
+        assert!(!view(&mut v, true, foot, &mut now, 3.0));
+    }
+
+    #[test]
+    fn the_view_does_not_change_in_the_middle_of_a_shot() {
+        let (mut v, mut now) = (EntryView::NEW, 1_000_000u64);
+        view(
+            &mut v,
+            true,
+            seen(false, false, 0.0, true, false),
+            &mut now,
+            1.0,
+        );
+        // Shooting while getting in: the view stays the eyes' until the trigger is let go.
+        assert!(!view(
+            &mut v,
+            true,
+            seen(true, false, 0.0, false, true),
+            &mut now,
+            2.0
+        ));
+        assert!(view(
+            &mut v,
+            true,
+            seen(true, false, 0.0, false, false),
+            &mut now,
+            0.1
+        ));
+        // And back the same way; but a trigger held for good does not keep it for ever (4 s).
+        assert!(view(
+            &mut v,
+            true,
+            seen(true, true, 5.0, false, true),
+            &mut now,
+            3.5
+        ));
+        assert!(!view(
+            &mut v,
+            true,
+            seen(true, true, 5.0, false, true),
+            &mut now,
+            1.0
+        ));
     }
 
     /// The trunk's word over calls 30 ms apart from `t0`: (`off`, `entering`, `engine`) each.

@@ -236,7 +236,20 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
     guarded("the DLSS hook (dlss_per_eye)", || {
         plan = crate::eyedlss::before(list, handle, params, frame);
     });
-    match plan {
+    // (0.5.119) Ray Reconstruction is told of a view without its top (after `before`, which may still
+    // look at the engine's own map; `center.rs` tells its two by itself).
+    let mut matrix = [0f32; 16];
+    let mut clip = None;
+    if crate::config::get().view_top < 1.0 && !crate::center::wanted() {
+        guarded("the DLSS hook (view_top)", || {
+            let newest = frame.map_or(0, |f| f.count);
+            let cam = world_to_view(params)
+                .and_then(|v| crate::cam::drawn_with(&v, newest))
+                .map(|(_, c)| c);
+            clip = cam.and_then(|c| crate::center::told(params, &c, &mut matrix));
+        });
+    }
+    let result = match plan {
         Some(plan) => crate::eyedlss::run(plan, orig, list, params, callback, frame),
         // (0.5.112) Only the middle of the view at full quality, when that is on.
         None => {
@@ -253,7 +266,9 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
             };
             crate::center::evaluate(orig, list, handle, params, callback, picture)
         }
-    }
+    };
+    drop(clip);
+    result
 }
 
 /// Upscalings whose frame was found by its view with the game 0, 1, 2, 3 or more frames ahead of it,

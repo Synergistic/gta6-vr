@@ -1842,6 +1842,10 @@ struct Config {
     /// (`veh_entry_hide`, car.rs `EntryHide`) Getting into a vehicle, and seated with the engine
     /// off: while the character's head is away from the view's eye its trunk is not drawn.
     veh_entry_hide: bool,
+    /// (`veh_entry_view = "third"`, car.rs `EntryView`) Getting into a vehicle and out of it is
+    /// seen from behind, with the view from behind's own distances; seated and on foot the view
+    /// is the player's own choice.
+    veh_entry_third: bool,
     /// (`veh_ride`, bumps.rs) Seated in first person: how much of the vehicle's fast shake is
     /// taken out of the view (off, low, medium, high). Never the headset's own rotation.
     veh_ride: u8,
@@ -2039,6 +2043,7 @@ impl Config {
         veh_lean_hide: false,
         veh_entry_hide: true,
         veh_ride: bumps::MEDIUM,
+        veh_entry_third: false,
         pad_look: false,
         body_with_view: None,
         veh_calm_entry: true,
@@ -2234,6 +2239,10 @@ impl Config {
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             veh_entry_hide: bool_setting(m, "veh_entry_hide", true),
+            veh_entry_third: m
+                .setting("veh_entry_view")
+                .and_then(third::parse)
+                .unwrap_or(false),
             veh_ride: m
                 .setting("veh_ride")
                 .and_then(bumps::parse)
@@ -2992,6 +3001,9 @@ struct Frame {
     entry_hides: car::EntryHide,
     /// (`veh_ride`) The vehicle's smoothed tilt and height (bumps.rs).
     bumps: bumps::Bumps,
+    /// (`veh_entry_view`) Getting in or out is seen from behind now (car.rs).
+    entry_view: car::EntryView,
+    entry_view_on: bool,
     /// (`pad_look`) The heading the left stick walks from in Gamepad mode, a line for the log
     /// when one ends, and what was last said of the host turning the stick.
     walk: padwalk::Travel,
@@ -3281,6 +3293,8 @@ impl Frame {
             leans: car::Lean::NEW,
             entry_hides: car::EntryHide::NEW,
             bumps: bumps::Bumps::NEW,
+            entry_view: car::EntryView::NEW,
+            entry_view_on: false,
             third_seated: false,
             walk: padwalk::Travel::NEW,
             walked: padwalk::Walked::NEW,
@@ -6069,6 +6083,57 @@ impl Frame {
         }
     }
 
+    /// (`veh_entry_view = "third"`) One hook call: whether getting in or out is seen from behind
+    /// now (car.rs `EntryView`), with the vehicle's view the first-person one. A change is said
+    /// in the log and made under the short fade of the cockpit view, if that is on.
+    fn entry_view_now(&mut self, now_us: u64) -> bool {
+        let cfg = self.config;
+        let set = cfg.veh_entry_third && !cfg.veh_third;
+        let Some(t) = self
+            .target
+            .filter(|t| viper_rt::engine::local_ped() == t.ped)
+        else {
+            self.entry_view = car::EntryView::NEW;
+            self.entry_view_on = false;
+            return false;
+        };
+        if !set && !self.entry_view_on {
+            return false;
+        }
+        let inside = self.car.is_inside();
+        let veh = self.ride_veh;
+        // SAFETY: inside the hook; the vehicle the game gave as the player's at the last call
+        // (`cockpit_frame`), checked to read as an entity.
+        let speed = if inside && veh != 0 && viper_rt::engine::plausible(veh) {
+            unsafe { viper_rt::engine::velocity(veh) }.map_or(0.0, |v| v.length())
+        } else {
+            0.0
+        };
+        let held = |v: f32| v.is_finite() && v >= AIM_HELD;
+        let seen = car::EntrySeen {
+            inside,
+            engine: car::engine_on(),
+            speed: if speed.is_finite() { speed } else { 0.0 },
+            stands: !inside && t.on_foot && !self.car.following(now_us),
+            busy: set
+                && (held(control_now(viper::controls::AIM))
+                    || held(control_now(viper::controls::ATTACK))),
+        };
+        let on = self.entry_view.step(set, seen, now_us);
+        if on != self.entry_view_on {
+            self.entry_view_on = on;
+            if cfg.veh_fade {
+                car::start_fade(now_us);
+            }
+            self.car_say(String::from(if on {
+                "vr car: veh_entry_view: getting in or out is seen from behind"
+            } else {
+                "vr car: veh_entry_view: over, the view is the player's own again"
+            }));
+        }
+        on
+    }
+
     /// One hook call: whether the view is from behind the character (`camera = "third"`, on foot)
     /// or the vehicle (`veh_camera = "third"`, seated), with all it needs: the camera attached to
     /// the character, and the picture's frames known to be the camera's (lead.rs), where the arm
@@ -6078,12 +6143,13 @@ impl Frame {
     fn third_decide(&mut self, now_us: u64) {
         use third::{State, Why};
         let cfg = self.config;
-        let state = if !cfg.third && !cfg.veh_third {
+        let entry = self.entry_view_now(now_us);
+        let state = if !cfg.third && !cfg.veh_third && !entry {
             State::Off
         } else {
             match self.target {
                 Some(t) if viper_rt::engine::local_ped() == t.ped => {
-                    if !third::wanted(cfg.third, cfg.veh_third, t.on_foot) {
+                    if !third::wanted(cfg.third, cfg.veh_third, t.on_foot) && !entry {
                         State::Off
                     } else if cfg.larpvr_view {
                         State::Not(Why::LarpVr)
@@ -7674,7 +7740,7 @@ fn register(m: &mut Mod) {
         config.alternate_eyes
     );
     viper::log!(
-        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} veh_entry_hide={} veh_ride={} pad_look={} veh_calm_entry={} body_with_view={}",
+        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} veh_entry_hide={} veh_ride={} veh_entry_view={} pad_look={} veh_calm_entry={} body_with_view={}",
         third::word(config.third),
         config.third_distance,
         config.third_height,
@@ -7686,6 +7752,7 @@ fn register(m: &mut Mod) {
         config.veh_lean_hide,
         config.veh_entry_hide,
         bumps::word(config.veh_ride),
+        third::word(config.veh_entry_third),
         config.pad_look,
         config.veh_calm_entry,
         match config.body_with_view {

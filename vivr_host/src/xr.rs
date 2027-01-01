@@ -46,6 +46,10 @@ const HISTORY: usize = 512;
 /// The mod clamps the field of view it is asked for to this (degrees).
 const GAME_FOV_MIN: f32 = 60.0;
 const GAME_FOV_MAX: f32 = 120.0;
+/// (0.5.119) `view_top`. The mod leaves out a shift under 0.01; and so many pictures in a row without the
+/// shift asked for mean that the mod does not do it.
+const TOP_LEAST: f32 = 0.012;
+const TOP_WITHOUT_MOST: u32 = 60;
 /// Pictures in a row that must agree before the view changes between VR and the flat screen.
 const MODE_STREAK: u32 = 3;
 const STATS_EVERY: Duration = Duration::from_secs(10);
@@ -791,6 +795,12 @@ struct Session<'a> {
     lens: bool,
     lens_times: u32,
     turns: bool,
+    /// (0.5.119) `view_top`: the shift up asked of the game now, the pictures in a row that came without
+    /// it, the setting it was given up at, and that a picture came with it (for the log).
+    top_asked: Option<f32>,
+    top_without: u32,
+    top_refused: Option<f32>,
+    top_drawn: bool,
     /// (0.5.52) Wider while the head turns (`square_turn_ms`).
     turn_wide: crate::turnwide::TurnWide,
     pose_published: bool,
@@ -1016,6 +1026,10 @@ impl<'a> Session<'a> {
             lens: false,
             lens_times: 0,
             turns: false,
+            top_asked: None,
+            top_without: 0,
+            top_refused: None,
+            top_drawn: false,
             turn_wide: crate::turnwide::TurnWide::default(),
             pose_published: false,
             last_head_seq: 0,
@@ -1362,7 +1376,7 @@ impl<'a> Session<'a> {
         if wanted > 0.0 {
             // What the mod will set: it clamps the same way.
             self.game_fov_deg = wanted.clamp(GAME_FOV_MIN, GAME_FOV_MAX);
-            let half_v = self.game_fov_deg.to_radians() * 0.5;
+            let mut half_v = self.game_fov_deg.to_radians() * 0.5;
             // (0.5.51) As wide as the eyes see (vivr 0.9.190 takes the shape from here). Only with
             // the picture around the head and the interface out of it (it is made for the whole
             // picture and would be squeezed): from when its panel is seen until the flat screen.
@@ -1375,11 +1389,32 @@ impl<'a> Session<'a> {
                 && cfg.ui_panel
                 && (self.square_ok || crate::titleui::panel_shown())
                 && crate::cam::ready();
-            let square = eyes
-                .filter(|_| cfg.square_view && self.square_ok && !cfg.fov_horizontal)
-                .and_then(|e| {
-                    math::square_aspect(e.side, half_v.tan(), cfg.square_margin, 16.0 / 9.0)
-                });
+            let shape_of = |tv: f32, widest: f32| {
+                eyes.filter(|_| cfg.square_view && self.square_ok && !cfg.fov_horizontal)
+                    .and_then(|e| math::square_aspect(e.side, tv, cfg.square_margin, widest))
+            };
+            // (0.5.119) Without the top of it (`view_top`): up, down, and the shape of what is left.
+            let cut = if self.top_ok(cfg) {
+                math::cut_top(half_v.tan(), cfg.view_top)
+                    .filter(|(_, tv)| 2.0 * tv.atan().to_degrees() > GAME_FOV_MIN)
+                    .and_then(|(up, tv)| {
+                        shape_of(tv, math::WIDEST_CUT).map(|s| (up, half_v.tan(), tv, s))
+                    })
+            } else {
+                None
+            };
+            let square = match cut {
+                Some((_, _, tv, shape)) => {
+                    half_v = tv.atan();
+                    self.game_fov_deg = 2.0 * half_v.to_degrees();
+                    Some(shape)
+                }
+                None => shape_of(half_v.tan(), 16.0 / 9.0),
+            };
+            if cfg.view_top >= 1.0 {
+                (self.top_refused, self.top_drawn) = (None, false);
+            }
+            self.top_asked = cut.map(|(up, down, ..)| (up - down) / (up + down));
             if (square.unwrap_or(0.0) - self.square).abs() > 0.02 {
                 self.square = square.unwrap_or(0.0);
                 log!(
@@ -1393,6 +1428,10 @@ impl<'a> Session<'a> {
                 .filter(|_| square.is_some() && self.lens_ok(cfg))
                 .and_then(|e| math::EyeView::of(e.each[0], e.each[1]))
                 .map(|v| v.times(cfg.square_margin, cfg.fov_margin))
+                .map(|v| math::EyeView {
+                    up: cut.map_or(v.up, |_| v.up * cfg.view_top),
+                    ..v
+                })
                 .filter(|v| (GAME_FOV_MIN..GAME_FOV_MAX).contains(&v.fov_deg()));
             if lens.is_some() != self.lens {
                 self.lens = lens.is_some();
@@ -1435,7 +1474,10 @@ impl<'a> Session<'a> {
                 }
             };
             let half_h = (half_v.tan() * shape).atan();
-            fov = [-half_h, half_h, half_v, -half_v];
+            fov = match cut {
+                Some((up, down, ..)) => [-half_h, half_h, up.atan(), -down.atan()],
+                None => [-half_h, half_h, half_v, -half_v],
+            };
             flags |= shm::FLAG_FOV;
             // (0.5.107) Of each eye, only what it sees.
             if let (Some(v), Some(Eyes { side, .. })) = (lens, eyes) {
@@ -1525,6 +1567,50 @@ impl<'a> Session<'a> {
             && crate::cam::knows_shift()
             && !crate::pad::weapon_wheel()
             && !self.markers.open()
+    }
+
+    /// (0.5.119) The top of the view can be left out now (`view_top`): the mod knows how. Not with the weapon
+    /// wheel or the markers open, where the game goes by the picture's middle, nor in a scene or the
+    /// game's menu, whose pictures are not the headset's own view and get no shift.
+    fn top_ok(&self, cfg: &Config) -> bool {
+        cfg.view_top < 1.0
+            && self.top_refused != Some(cfg.view_top)
+            && crate::cam::knows_shift()
+            && !shm::scene()
+            && !shm::game_paused()
+            && !crate::pad::weapon_wheel()
+            && !self.markers.open()
+    }
+
+    /// (0.5.119) What a picture of the headset's own view says of the shift asked for: a mod that knows
+    /// of shifts but not of one for both eyes draws without, and then black shows at the bottom too.
+    fn top_seen(&mut self, cfg: &Config, frame: &Frame) {
+        let Some(asked) = self.top_asked.filter(|s| s.abs() > TOP_LEAST) else {
+            self.top_without = 0;
+            return;
+        };
+        let ours = frame.cam.is_some_and(|c| c.aspect > 0.0)
+            && (frame.fov_deg - self.game_fov_deg).abs() < cuts::SAME_FOV_DEG;
+        if !ours {
+            return;
+        }
+        if (frame.shift[1] - asked).abs() < 0.01 {
+            self.top_without = 0;
+            if !self.top_drawn {
+                self.top_drawn = true;
+                log!(
+                    "headset: view_top {}: the game draws without the top of the view (shift {:.3}, {:.1} degrees high, shape {:.3})",
+                    cfg.view_top, frame.shift[1], frame.fov_deg, frame.aspect
+                );
+            }
+        } else if frame.shift[1] == 0.0 {
+            self.top_without += 1;
+            if self.top_without >= TOP_WITHOUT_MOST {
+                self.top_refused = Some(cfg.view_top);
+                self.top_without = 0;
+                log!("headset: view_top is not used: the pictures come without the shift (it needs a newer vivr.dll); the whole height is drawn again");
+            }
+        }
     }
 
     fn pose_of(&self, seq: u32) -> Option<Pose> {
@@ -2343,7 +2429,7 @@ impl<'a> Session<'a> {
             self.cuts.foreign_since = None;
         } else if around && head_driven && fov_deg > 0.0 {
             let last = self.cuts.last_fov;
-            let foreign = last > 0.0 && (fov_deg - last).abs() > cuts::FOV_JUMP_DEG;
+            let foreign = cuts::foreign_fov(fov_deg, last, self.game_fov_deg);
             match (foreign, self.cuts.foreign_since) {
                 (true, None) => {
                     self.cuts.foreign_since = Some(now);
@@ -2505,8 +2591,10 @@ impl<'a> Session<'a> {
                                 && (o.fov_deg - frame.fov_deg).abs() < cuts::FOV_JUMP_DEG
                                 // (0.5.51) Both eyes are shown with one shape.
                                 // (0.5.107: but for each eye's own view, shown as it was drawn.)
+                                // (0.5.119: and with one top, `view_top`, which is no such view.)
                                 && ((o.aspect - frame.aspect).abs() < 0.001
-                                    || cfg.stereo_alternate_pure && frame.shift != [0.0; 2])
+                                    && (o.shift[1] - frame.shift[1]).abs() < 0.001
+                                    || cfg.stereo_alternate_pure && frame.shift[0] != 0.0)
                                 // (0.5.104) At a cut of a scene the other eye's is of the shot
                                 // before: that eye's is made from this one instead.
                                 && !(shm::scene()
@@ -2536,7 +2624,8 @@ impl<'a> Session<'a> {
                 self.game_fov_deg.max(GAME_FOV_MIN)
             };
             let tan = math::fov_tangents(fov_deg, f.aspect, cfg.fov_horizontal, 1.0);
-            f.cam.map(|c| (c, tan))
+            // (0.5.119) Not for the last pictures without the top, as they open.
+            f.cam.filter(|_| f.shift[1] == 0.0).map(|c| (c, tan))
         });
         let look = UiLook {
             markers,
@@ -2694,6 +2783,7 @@ impl<'a> Session<'a> {
             }
         }
         self.turns = frame.eye != 0;
+        self.top_seen(&cfg, &frame);
         self.shown = Some(Shown {
             pose,
             fov_deg: frame.fov_deg,
@@ -3164,7 +3254,12 @@ impl<'a> Session<'a> {
                 let over = self
                     .ui_of
                     .filter(|_| self.ui_markers && !in_scope)
-                    .and_then(|s| s.pose.map(|p| (p, tangents(&s.lens[0]))));
+                    .and_then(|s| {
+                        let (tan, up) = (tangents(&s.lens[0]), s.lens[0].shift[1]);
+                        // (0.5.119) The last pictures without the top, as the markers open: the
+                        // middle of what they show is lower than the head's.
+                        s.pose.map(|p| (math::raised(p, up * tan.1), tan))
+                    });
                 if let Some((drawn, tan)) = over {
                     let quad =
                         |(at, size): (Pose, [f32; 2]), px: [i32; 4]| xr::CompositionLayerQuad {
@@ -3563,6 +3658,19 @@ impl<'a> Session<'a> {
                     100.0 * wide as f32 / all.max(1) as f32,
                     self.turn_wide.ahead_ms(cfg.square_turn_ms),
                     self.shown.as_ref().map_or(0.0, |s| s.aspect)
+                );
+            }
+            if cfg.view_top < 1.0 {
+                log!(
+                    "stats: view_top {}: {}; last picture: shift {:.3}, {:.1} degrees high",
+                    cfg.view_top,
+                    match (self.top_asked, self.top_refused == Some(cfg.view_top)) {
+                        (_, true) => "not in use (the mod does not do it)",
+                        (Some(_), _) => "in use",
+                        _ => "not in use now",
+                    },
+                    self.shown.as_ref().map_or(0.0, |s| s.lens[0].shift[1]),
+                    self.shown.as_ref().map_or(0.0, |s| s.fov_deg)
                 );
             }
             if cfg.puredark || cfg.own_other_eye {

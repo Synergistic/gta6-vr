@@ -108,6 +108,20 @@ pub(crate) fn square_aspect(side: f32, tv: f32, margin: f32, widest: f32) -> Opt
         .then_some(aspect.max(0.75))
 }
 
+/// (0.5.119) The widest shape a view without its top may be asked in (it is lower, and so wider for its
+/// height than 16:9 may be), for [`square_aspect`]: what is left of it is what `asked_shape` asks.
+pub(crate) const WIDEST_CUT: f32 = 2.6;
+
+/// (0.5.119) `view_top`: a view with the tangent `full` up and down, of which only the part `top` is
+/// drawn above the middle. Its tangent up, and that of half its height. `None`: all of it is drawn.
+pub(crate) fn cut_top(full: f32, top: f32) -> Option<(f32, f32)> {
+    if !(top < 1.0 && full > 0.3 && full.is_finite()) {
+        return None;
+    }
+    let up = full * top.max(0.6);
+    Some((up, (up + full) * 0.5))
+}
+
 /// (0.5.107) What an eye sees, as tangents: out to its own side, towards the nose, up and down. The
 /// other eye's is the same in the mirror.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -512,6 +526,19 @@ pub(crate) fn piece(pose: Pose, size: [f32; 2], part: [f32; 4]) -> (Pose, [f32; 
     )
 }
 
+/// (0.5.119) `head` with its place so much higher that the markers (`MARKERS_FAR` away) are seen up by the
+/// tangent `up`: for a view that is off the middle by that. 0: `head` itself.
+pub(crate) fn raised(head: Pose, up: f32) -> Pose {
+    if up == 0.0 {
+        return head;
+    }
+    let by = rotate(head.q, [0.0, up * MARKERS_FAR, 0.0]);
+    Pose {
+        q: head.q,
+        p: [0, 1, 2].map(|k| head.p[k] + by[k]),
+    }
+}
+
 /// The markers over their places, and what is written about one beside the middle: middle and size
 /// of each. `head`: the pose the game drew them with, for a view of the tangents `tan` to a side and
 /// up. The panel is `panel` tangents wide.
@@ -617,6 +644,29 @@ mod tests {
         }
         assert!(EyeView::of([0.0; 4], [0.0; 4]).is_none());
         assert!(EyeView::of([f32::NAN; 4], [f32::NAN; 4]).is_none());
+    }
+
+    #[test]
+    fn only_the_top_is_cut() {
+        // (A Steam Frame at `fov_margin` 0.92 and `square_margin` 1.05.)
+        let (full, side) = (50.4f32.to_radians().tan(), 1.671f32);
+        assert_eq!(cut_top(full, 1.0), None);
+        assert_eq!(cut_top(full, f32::NAN), None);
+        for top in [0.6f32, 0.7, 0.8, 0.9, 0.99] {
+            let (up, tv) = cut_top(full, top).unwrap();
+            assert!((up - full * top).abs() < 1e-6 && tv < full);
+            // What the mod reads from the four angles: as high, as wide, and its shift.
+            let shape = asked_shape(square_aspect(side, tv, 1.05, WIDEST_CUT).unwrap());
+            let shift = [0.0, (up - full) / (up + full)];
+            let [l, r, u, d] = covers((tv * shape, tv), shift).map(f32::tan);
+            assert!((u - up).abs() < 1e-5 && (d + full).abs() < 1e-5, "{top}");
+            assert!(r >= side * 1.05 - 1e-4 && (l + r).abs() < 1e-5, "{top}");
+            // Wide in a turn: still no wider than is asked, and the same up and down.
+            let wide = asked_shape(70f32.to_radians().tan() / tv);
+            assert!(wide <= 2.5 && wide * tv > 65f32.to_radians().tan(), "{top}");
+            // The mod draws from 60 to 120 degrees.
+            assert!((60.0..120.0).contains(&(2.0 * tv.atan().to_degrees())));
+        }
     }
 
     #[test]

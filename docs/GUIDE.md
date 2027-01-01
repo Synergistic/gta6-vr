@@ -273,6 +273,7 @@ game's own rumble is still to be confirmed.*
 - **Getting in:** the view goes to the seat in one calm movement and waits there, instead of following
   the character's head (`veh_calm_entry = false` in `vivr.toml`: as before). *Built only so far: not yet
   tried in a headset.*
+- **Getting in seen from behind:** menu > Camera > "Getting in view" > Third person shows the character get in (and hotwire) from behind the vehicle, and puts you in the seat when it is ready; getting out the same. *Built only so far: not yet tried in a headset.*
 - **Bumpy roads:** the vehicle's fast shaking is kept out of your view; menu > Camera > "Steady ride" sets how much (Off, Low, Medium, High). *Built only so far: not yet tried in a headset.*
 - **Getting in, you do not see the character's back or neck:** its torso is not drawn until your view and its head are together again (menu > Game > Vehicles > "Hide torso on entry"). *Built only so far: not yet tried in a headset.*
 - **If the character leans into your view by itself:** menu > Game > Vehicles > "Hide torso on lean"
@@ -433,6 +434,7 @@ Some of these pages:
   show at the edge then if "Room at the sides" is near 1.00 (`square_turn_need = false` in
   `vivr_host.toml`: in every turn). *Built only so far: not yet tried in a headset.*
   "Room up and down" is the same for the height: under 1.00 black shows at the top or bottom.
+  `view_top` in `vivr_host.toml` (1.0; try 0.8) cuts only the top. *Built only so far: not yet tried in a headset.*
 - **Game > Vehicles** is where your eyes sit in a vehicle and what your hands do there. Lower "Seat
   height" if you look out at the top of the windscreen, then recenter.
 - **Game > Exit game** closes the game from the headset. It asks twice: press A, then A again. The

@@ -253,6 +253,12 @@ veh_entry_hide = true
 # Only the place moves, never where you look. false: the view follows the head for the first
 # seconds, as before.
 veh_calm_entry = true
+# Getting into a vehicle and out of it, with the first-person view in the seat: "third" shows it
+# from behind the vehicle (third_veh_distance and third_veh_height), from the moment the
+# character is in it, through a hotwire, until it drives off or the engine has run for a second;
+# then you are in the seat. Getting out: from behind until the character stands. "first": as
+# always. With veh_camera = "third" it changes nothing. Needs what the view from behind needs.
+veh_entry_view = "first"
 # Driving on a bumpy road (cars, trucks, boats; first person): the vehicle's fast shaking is kept
 # out of your view, as "lock to horizon" does in driving simulators. The quick part of its
 # nodding, rolling and hopping is removed and the cabin moves a little around you; hills, kerbs

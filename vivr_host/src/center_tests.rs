@@ -519,6 +519,18 @@ fn the_two_pictures_come_together_as_one() {
         }
         // What it cannot split is left to the game's DLSS.
         assert_eq!(st.fit(&map), Ok(Some(clip)));
+        // (`view_top`) A view off the middle is told to the game's own, and taken back after; one that is
+        // not is left alone.
+        let (mut cam, mut matrix) = (camera([0.0; 3], 0.0, 0.0), [0f32; 16]);
+        let (p, pointer) = (std::ptr::from_ref(&*params).cast(), clip.as_ptr() as usize);
+        assert!(told(p, &cam, &mut matrix).is_none());
+        cam.shift = [0.0, -0.111];
+        let wanted = clip_of(&clip, Some(&cam), [0.0; 2], [1.0; 2]).unwrap();
+        let held = told(p, &cam, &mut matrix).unwrap();
+        let now = map.at(POINTER, c"ViewToClipMatrix");
+        assert!(now != pointer && *(now as *const [f32; 16]) == wanted && wanted[9] != 0.0);
+        drop(held);
+        assert_eq!(map.at(POINTER, c"ViewToClipMatrix"), pointer);
         for (n, v, why) in [
             (CREATE_FLAGS, Value::I32(9), Refusal::Motion),
             (CREATE_FLAGS, Value::I32(0xf), Refusal::Motion),

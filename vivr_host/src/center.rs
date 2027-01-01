@@ -213,6 +213,44 @@ fn clip_of(m: &[f32; 16], cam: Option<&Cam>, from: [f32; 2], to: [f32; 2]) -> Op
     Some(o)
 }
 
+/// (0.5.119) The engine's view-to-clip matrix in place of its own while this is there: the engine makes it
+/// from the angle and the picture's size, without the shift of a view that is off the middle.
+pub(crate) struct Clip {
+    map: Map,
+    old: usize,
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        // SAFETY: the engine's map, which outlives its call to the upscaling (`told`).
+        unsafe {
+            self.map.set(c"ViewToClipMatrix", Value::Pointer(self.old));
+        }
+    }
+}
+
+/// Tells Ray Reconstruction that the view drawn with `cam` is off the middle up or down (`view_top`).
+/// `None`: it is not, or there is no such matrix, and nothing was changed.
+///
+/// # Safety
+/// `params` is the map of an upscaling being asked for. The map points at `new` while what is given
+/// lives: it goes before that call is over, and before `new`.
+pub(crate) unsafe fn told(params: *const c_void, cam: &Cam, new: &mut [f32; 16]) -> Option<Clip> {
+    if cam.shift[1] == 0.0 {
+        return None;
+    }
+    let map = state().map(params)?;
+    let old = map.at(POINTER, c"ViewToClipMatrix");
+    // (Floats: at any place that four divides.)
+    if old == 0 || old % 4 != 0 || !crate::depth::mem_ok(old & !7, 72, false) {
+        return None;
+    }
+    let m = std::ptr::read_unaligned(old as *const [f32; 16]);
+    *new = clip_of(&m, Some(cam), [0.0; 2], [1.0; 2]).filter(|n| *n != m)?;
+    map.set(c"ViewToClipMatrix", Value::Pointer(new.as_ptr() as usize));
+    Some(Clip { map, old })
+}
+
 /// NGX's parameter map with its methods looked up once (their slots are explained in `depth.rs`).
 struct Map {
     params: *const c_void,

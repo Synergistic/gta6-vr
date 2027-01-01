@@ -62,6 +62,10 @@ pub(crate) struct Config {
     /// Vertical field of view asked of the game, degrees; 0: the headset's, times `fov_margin`.
     pub fov_v_deg: f32,
     pub fov_margin: f32,
+    /// (0.5.119) The part of the view's height above the middle that is drawn (1: all of it): less is cut
+    /// from the top alone, and the pixels go to the rest. Needs `square_view` and a vivr that shifts a
+    /// picture made for both eyes.
+    pub view_top: f32,
     /// Multiplies the size the picture is shown at (1: as the field of view says).
     pub image_scale: f32,
     /// The game's field-of-view number is the horizontal one (false: vertical).
@@ -315,6 +319,7 @@ impl Config {
         square_turn_ms: 80.0,
         square_turn_need: true,
         fov_margin: 1.10,
+        view_top: 1.0,
         image_scale: 1.0,
         fov_horizontal: false,
         screen_distance: 2.2,
@@ -603,6 +608,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .map(|x| c.square_turn_ms = x)
                 .is_some(),
             "fov_margin" => parse_f32(v, 0.8, 1.5).map(|x| c.fov_margin = x).is_some(),
+            "view_top" | "vista_arriba" => parse_f32(v, 0.6, 1.0).map(|x| c.view_top = x).is_some(),
             "image_scale" => parse_f32(v, 0.5, 2.0).map(|x| c.image_scale = x).is_some(),
             "fov_horizontal" => parse_bool(v).map(|x| c.fov_horizontal = x).is_some(),
             "screen_distance" => parse_f32(v, 0.5, 10.0)
@@ -1017,6 +1023,7 @@ pub(crate) fn load(first: bool) {
         c.stereo_quick,
         c.square_turn_need
     );
+    crate::log!("settings (0.5.119): view_top={}", c.view_top);
     {
         let (strength, max, knee) = c.depth_in_use();
         crate::log!(
@@ -1122,6 +1129,12 @@ mod tests {
         // (0.5.118) On unless turned off: the picture is the same.
         assert!(c.stereo_quick && !parse("stereo_quick = false").0.stereo_quick);
         assert!(c.square_turn_need && !parse("square_turn_need = false").0.square_turn_need);
+        // (0.5.119) The whole height unless asked for, and kept in its range.
+        let top = |v: &str| parse(&format!("view_top = {v}\n")).0.view_top;
+        assert_eq!(
+            [top("0,8"), top("0.1"), top("2"), top("x"), c.view_top],
+            [0.8, 0.6, 1.0, 1.0, 1.0]
+        );
         let (c, _, bad) = parse(
             "stereo_fill_wide = 9\nstereo_knee = 0,5\nstereo_steps_auto = true\nhost_timing = true\n",
         );
