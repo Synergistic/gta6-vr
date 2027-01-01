@@ -96,6 +96,7 @@ mod handback;
 mod hands;
 mod head;
 mod holster;
+mod jumps;
 mod kick;
 mod lead;
 mod lens;
@@ -1703,6 +1704,13 @@ struct Config {
     lead_frames: f32,
     /// Attached on foot: this much further ahead (m) while running.
     run_forward: f32,
+    /// (`attach_smooth`) On foot with `head_move = "raro"` the camera is attached anew only now
+    /// and then, so whatever moved the eye point on the body by degrees (the push ahead of a run,
+    /// the head leaning into a sprint, a stance gone to) reached the picture as steps of 10 cm
+    /// and more, in one picture each. With this the picture's place goes to the eye point at
+    /// every call (on the viewport, with the headset's movement; `SMOOTH_MPS` at most), and the
+    /// camera is attached anew under it without the picture moving. false: as before.
+    attach_smooth: bool,
     /// Correct `lead_frames` while running, from where the game drew the camera (`auto_lead`).
     auto_lead: bool,
     /// Add the skeleton's root bone (the body's posture) to the head's place (`head_root`).
@@ -2055,6 +2063,7 @@ impl Config {
         keep_screen: true,
         head_move: HeadMove::Rare,
         run_forward: DEFAULT_RUN_FORWARD,
+        attach_smooth: true,
         lead_frames: DEFAULT_LEAD_FRAMES,
         auto_lead: true,
         head_root: true,
@@ -2187,6 +2196,7 @@ impl Config {
                 _ => HeadMove::Rare,
             },
             run_forward: f32_setting(m, "run_forward", DEFAULT_RUN_FORWARD, 0.0, 0.5),
+            attach_smooth: bool_setting(m, "attach_smooth", true),
             lead_frames: f32_setting(m, "lead_frames", DEFAULT_LEAD_FRAMES, 0.0, MAX_LEAD_FRAMES),
             auto_lead: bool_setting(m, "auto_lead", true),
             head_root: bool_setting(m, "head_root", true),
@@ -2445,6 +2455,46 @@ impl OtherView {
 
 fn should_hide_body(hide_body: bool, hide_on_fall: bool, lost_screen: bool, fallen: bool) -> bool {
     !lost_screen && (hide_body || (hide_on_fall && fallen))
+}
+
+/// (`attach_smooth`) The picture's eye goes to the eye point this fast at most (m/s), at once
+/// when it is farther than this (m: another body, a fall), and the character counts as standing
+/// under this speed (m/s).
+const SMOOTH_MPS: f32 = 1.5;
+const SMOOTH_SNAP_M: f32 = 0.8;
+const SMOOTH_STILL_MPS: f32 = 0.5;
+/// (`attach_smooth`) Moving, the camera is attached anew only when the eye point is this far to
+/// a side or ahead of it (m).
+const SMOOTH_FAR_M: f32 = 0.40;
+
+/// (`attach_smooth`) Where the picture's eye is on the body (the ped's axes) `dt` seconds after
+/// it was at `at`, on its way to `want`.
+fn eye_slide(at: Option<Vec3>, want: Vec3, dt: f32) -> Vec3 {
+    let Some(at) = at.filter(|a| a.is_finite() && dt > 0.0) else {
+        return want;
+    };
+    let d = want - at;
+    let (far, most) = (d.length(), SMOOTH_MPS * dt);
+    if far.is_nan() || far <= most || far > SMOOTH_SNAP_M {
+        want
+    } else {
+        at + d * (most / far)
+    }
+}
+
+/// (`attach_smooth`) Whether the camera is attached anew at `want` now, `since_us` after the
+/// last time: for a change of height as before (the body's size is read from it); to a side
+/// or ahead only standing, or well away, since the picture does not wait for it.
+fn smooth_reattach(applied: Option<Vec3>, want: Vec3, since_us: u64, moving: bool) -> bool {
+    let Some(a) = applied else { return true };
+    let d = want - a;
+    let (up, flat) = (d.z.abs(), libm::sqrtf(d.x * d.x + d.y * d.y));
+    if !(up.is_finite() && flat.is_finite()) {
+        return false;
+    }
+    (since_us >= FOOT_REATTACH_US
+        && (up >= FOOT_REATTACH_M || flat >= SMOOTH_FAR_M || (flat >= FOOT_REATTACH_M && !moving)))
+        || (up >= REATTACH_URGENT_M && since_us >= REATTACH_URGENT_US)
 }
 
 /// Whether an attached camera should be re-attached at `off` (in ped axes) now, `since_us` after
@@ -3066,6 +3116,12 @@ struct Frame {
     /// (`veh_entry_view`) Getting in or out is seen from behind now (car.rs).
     entry_view: car::EntryView,
     entry_view_on: bool,
+    /// (`attach_smooth`) Where the picture's eye is on the body now and how far that is from
+    /// where the camera is attached (the ped's axes, m): on the viewport and under the hands.
+    eye_at: Option<Vec3>,
+    attach_rest: Vec3,
+    /// The parts of the view at this call, for the watch for jumps (jumps.rs).
+    jump: jumps::Sample,
     /// (`veh_entry_view`) The part at the door (car.rs `EntryDoor`): the vehicle nearest at the
     /// press of the enter button (with its pool slot, to tell it is still that one), what the
     /// log is told of this getting in, and the tasks seen on foot and at the door (pedask.rs).
@@ -3074,6 +3130,8 @@ struct Frame {
     entry_log: EntryLog,
     tasks_foot: pedask::Sweep,
     tasks_door: pedask::Sweep,
+    /// The same seated with the engine off, seen from behind (what a hotwire runs, to be learnt).
+    tasks_seat: pedask::Sweep,
     /// (`veh_exit_out`) The vehicle the character was in at the call before it was out (with its
     /// pool slot and kind, and when), and when the enter button was last down in a vehicle.
     left_veh: Option<(usize, u32, ride::Ride, u64)>,
@@ -3369,11 +3427,15 @@ impl Frame {
             bumps: bumps::Bumps::NEW,
             entry_view: car::EntryView::NEW,
             entry_view_on: false,
+            eye_at: None,
+            attach_rest: Vec3::new(0.0, 0.0, 0.0),
+            jump: jumps::Sample::NEW,
             entry_door: car::EntryDoor::NEW,
             door_veh: None,
             entry_log: EntryLog::NEW,
             tasks_foot: pedask::Sweep::NEW,
             tasks_door: pedask::Sweep::NEW,
+            tasks_seat: pedask::Sweep::NEW,
             left_veh: None,
             exit_press_us: 0,
             third_seated: false,
@@ -4218,15 +4280,17 @@ impl Frame {
         if switched && veh_frame.is_none() && cfg.veh_exit_out && !self.third && !cfg.larpvr_view {
             match self.exit_heading(now_us) {
                 Ok(out) => {
-                    let was = by;
                     self.car_off = wrap_angle(out - body_yaw);
                     (vf, by, rot) = make(self.car_off);
                     self.aligning_since = now_us.max(1);
                     self.prev_gp = Some(body_yaw);
                     faced = true;
                     self.car_say(alloc::format!(
-                        "vr car: veh_exit_out: the view faces away from the vehicle ({:.0} deg from the heading it had); the head turns on top of it, and the game's camera turns under it",
-                        wrap_angle(by - was).to_degrees()
+                        "vr car: veh_exit_out: the view faces away from the vehicle's side (heading {:.0} deg; the view turned {:.0} deg for it, once); the head turns on top of it, and the game's camera turns under it",
+                        by.to_degrees(),
+                        self.view_yaw
+                            .map_or(0.0, |v| wrap_angle(rot.yaw - v))
+                            .to_degrees()
                     ));
                 }
                 Err(why) => self.car_say(alloc::format!(
@@ -4339,9 +4403,35 @@ impl Frame {
                 return;
             }
         }
+        // (jumps.rs) The parts of the view's turn at this call; the place's are added below.
+        self.jump = jumps::Sample {
+            now_us,
+            view: viper_rt::math::look_direction(rot),
+            head: head.map_or(jumps::Sample::NEW.head, |h| h[1]),
+            anchor_yaw: body_yaw,
+            game_yaw: gp.yaw,
+            kept: self.car_off,
+            centre: self.center_yaw,
+            stick: self.hands.right_stick(now_us / 1000).unwrap_or(0.0),
+            flags: [
+                (self.third, jumps::F_THIRD),
+                (wheel, jumps::F_WHEEL),
+                (self.aligning_since != 0, jumps::F_ALIGNING),
+                (pulled || self.turn_rx.is_some(), jumps::F_OWN_TURN),
+                (self.scope_view.is_some(), jumps::F_SCOPE),
+                (
+                    pose.is_some_and(|p| p.flags & FLAG_POSITION != 0),
+                    jumps::F_HEADSET,
+                ),
+            ]
+            .iter()
+            .fold(0, |all, (on, bit)| if *on { all | bit } else { all }),
+            ..jumps::Sample::NEW
+        };
         self.turn_body_tick(now_us);
         self.follow_head(cam, now_us);
         self.lead_tick(now_us, body_yaw, body_pitch, pose, turned.then_some(rot));
+        self.jump_seen(now_us);
         // The body goes down and bends with the headset (body.rs).
         // (0.9.160) With the gun out in a vehicle the body is held as if standing still: the
         // game's shot bends it to the window, and the open neck came into the picture.
@@ -4963,7 +5053,7 @@ impl Frame {
             let cfg = self.config;
             // Where the picture is: the eye point, the headset's movement and the camera on the
             // eyes (eyes.rs), so the hands stay where the controllers are in the view.
-            let eyes = eyes + self.lean_ped + self.eye_shift + self.wall_ped;
+            let eyes = eyes + self.lean_ped + self.eye_shift + self.wall_ped + self.attach_rest;
             let arm_scale = self.scales().1;
             // SAFETY: as above.
             let axes = unsafe { viper_rt::engine::basis(t.ped) };
@@ -5217,6 +5307,7 @@ impl Frame {
             return;
         }
         if self.third {
+            self.eye_forget();
             self.third_camera(cam, t, now_us);
             return;
         }
@@ -5449,6 +5540,7 @@ impl Frame {
             }
             self.crouch_was = crouched && t.on_foot;
             if self.eye.relevels != before {
+                self.jump.flags |= jumps::F_STANCE;
                 self.lead_note = Some(if t.on_foot {
                     alloc::format!(
                         "vr lead: the stance changed: the eye point goes to the head bone's new height {:.2} (change {})",
@@ -5549,6 +5641,7 @@ impl Frame {
             return;
         }
         let mut off = off;
+        let mut moving = false;
         if t.on_foot {
             // SAFETY: `t.ped` is the live local player ped (checked above).
             let (at, [r, f, u], vel) = unsafe {
@@ -5590,7 +5683,9 @@ impl Frame {
             };
             let push = run_push(want, frame);
             pose::reach_bucket(push > 0.02);
+            self.jump.run = push;
             off.y += push;
+            moving = speed > SMOOTH_STILL_MPS;
             if !pedask::SWIMMING.yes(now_us) && !ride::chute(now_us) {
                 off = lead::above_ground(off, Vec3::new(r.z, f.z, u.z));
             }
@@ -5653,6 +5748,36 @@ impl Frame {
                 return;
             }
         }
+        // (`attach_smooth`) The picture goes to the eye point at every call, and the camera is
+        // attached anew under it: where the viewport can be moved, and nothing else has the
+        // picture's place (the head followed after getting out).
+        let smooth = cfg.attach_smooth
+            && t.on_foot
+            && rare
+            && cfg.head_position
+            && self.verify.ok()
+            && self.car_follow_eye.is_none();
+        if !smooth {
+            self.eye_forget();
+        } else {
+            let eye = eye_slide(self.eye_at, off, dt);
+            self.eye_at = Some(eye);
+            let since = now_us.saturating_sub(self.attach_us);
+            if smooth_reattach(self.applied_off, off, since, moving) {
+                self.jump.flags |= jumps::F_REATTACHED;
+                self.attach_us = now_us;
+                let mut a = Args::new();
+                a.i32(cam.id()).handle(t.handle).vec3(off).bool(true);
+                // SAFETY: as below.
+                unsafe { raw::call(&cmd::ATTACH_CAM_TO_ENTITY, &a, 0) };
+                self.applied_off = Some(off);
+                self.note_offset(off);
+            }
+            self.attach_rest = self
+                .applied_off
+                .map_or(Vec3::new(0.0, 0.0, 0.0), |a| eye - a);
+            return;
+        }
         if !should_reattach(
             self.applied_off,
             off,
@@ -5662,6 +5787,7 @@ impl Frame {
         ) {
             return;
         }
+        self.jump.flags |= jumps::F_REATTACHED;
         self.attach_us = now_us;
         let mut a = Args::new();
         a.i32(cam.id()).handle(t.handle).vec3(off).bool(true);
@@ -6257,6 +6383,12 @@ impl Frame {
         let seated = self.entry_view.step(set, seen, now_us);
         if set && self.entry_view.getting_in() && !was_in {
             self.entry_log.in_us = now_us.max(1);
+            self.tasks_seat = pedask::Sweep::NEW;
+        }
+        if seated && inside && !seen.engine && viper_rt::engine::plausible(t.ped) {
+            // What runs in the seat with the engine off, for the log (a hotwire's task).
+            // SAFETY: inside the hook; the local player's ped (checked above), plausible.
+            unsafe { self.tasks_seat.step(t.ped, 40) };
         }
         let at_door = self.entry_door_now(set, t, inside, busy, now_us);
         let on = seated || at_door;
@@ -6428,7 +6560,87 @@ impl Frame {
             self.tasks_door.passes,
             self.tasks_foot.passes
         );
+        let n = self.tasks_seat.only_here(&self.tasks_foot, &mut only);
+        line += " | in the seat with the engine off:";
+        for task in &only[..n.min(only.len())] {
+            line += &alloc::format!(" {task}");
+        }
+        line += &alloc::format!(" ({n}; asked {} times)", self.tasks_seat.passes);
         self.car_say(line);
+    }
+
+    /// (`attach_smooth`) Nothing is between the camera's place and the picture's.
+    fn eye_forget(&mut self) {
+        self.eye_at = None;
+        self.attach_rest = Vec3::new(0.0, 0.0, 0.0);
+    }
+
+    /// (`attach_smooth`) `attach_rest` in world axes, for the viewport.
+    fn rest_world(&self, t: Target) -> Vec3 {
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        if self.attach_rest == zero || !viper_rt::engine::plausible(t.ped) {
+            return zero;
+        }
+        // SAFETY: `t.ped` is the live local player ped (checked by the callers).
+        let w = car::in_frame(unsafe { viper_rt::engine::basis(t.ped) }, self.attach_rest);
+        if w.is_finite() && w.length() < 1.5 {
+            w
+        } else {
+            zero
+        }
+    }
+
+    /// (jumps.rs) The end of a hook call: the parts of the view's place are added to this call's
+    /// sample, and it is held against the one before. On foot with the camera attached only
+    /// (placed in the world at every call, `head_move = "coord"`, its place is another sum).
+    fn jump_seen(&mut self, now_us: u64) {
+        use viper_rt::engine;
+        let target = self.target.filter(|t| {
+            t.on_foot
+                && self.config.head_move != HeadMove::Coord
+                && engine::local_ped() == t.ped
+                && engine::plausible(t.ped)
+        });
+        let (Some(t), Some(a)) = (target, self.applied_off) else {
+            if target.is_none() {
+                self.eye_forget();
+            }
+            jumps::see(None);
+            return;
+        };
+        // SAFETY: inside the hook; the local player's ped (just checked), plausible.
+        let (at, [r, f, u], vel) = unsafe {
+            (
+                engine::position(t.ped),
+                engine::basis(t.ped),
+                engine::velocity(t.ped),
+            )
+        };
+        let mut s = self.jump;
+        s.ped = at;
+        s.vel = vel
+            .filter(|v| v.is_finite())
+            .unwrap_or(Vec3::new(0.0, 0.0, 0.0));
+        s.heading = heading_of(Vec3::new(f.x, f.y, 0.0));
+        s.attach = a;
+        s.attach_w = r * a.x + f * a.y + u * a.z;
+        let o = viewport::offset();
+        s.offset = Vec3::new(o[0], o[1], o[2]);
+        s.wall = self.wall.now();
+        for (on, bit) in [
+            (o != [0.0; 3], jumps::F_OFFSET_ON),
+            (self.car_following, jumps::F_FOLLOWING),
+            (body::holds_head(now_us), jumps::F_BODY_HELD),
+            (
+                roomstep::walking_now() || self.follow_room.walking(now_us),
+                jumps::F_ROOM_WALK,
+            ),
+        ] {
+            if on {
+                s.flags |= bit;
+            }
+        }
+        jumps::see(Some(s));
     }
 
     /// (`veh_exit_out`) The heading that faces away from the vehicle just left, on the
@@ -6929,6 +7141,7 @@ impl Frame {
             self.lean_ped = Vec3::new(0.0, 0.0, 0.0);
             // No place from the headset: the camera still goes on the eyes.
             if cfg.head_position && self.verify.ok() {
+                let shift = shift + self.rest_world(t);
                 let out = shift + self.wall_step(now_us, t, shift);
                 viewport::set_offset((out.length() > 0.0005).then_some([out.x, out.y, out.z]));
             } else {
@@ -6940,6 +7153,8 @@ impl Frame {
         let n = neck_of(&p);
         let raw = [n[0] - r0[0], n[1] - r0[1], n[2] - r0[2]];
         let scale = self.scales().0;
+        self.jump.raw = raw;
+        self.jump.scale = scale;
         let world = headset_to_world(raw, body_yaw, body_pitch, self.center_yaw) * scale;
         let world = if cfg.room_follow {
             self.follow_tick(now_us, t, world, (body_yaw, body_pitch), scale)
@@ -7017,7 +7232,10 @@ impl Frame {
         }
         if cfg.head_position && self.verify.ok() {
             let fol = self.follow_world(t);
-            let out = eyes + fol;
+            // (`attach_smooth`) From where the camera is attached to the eye point, by degrees.
+            let out = eyes + fol + self.rest_world(t);
+            self.jump.headset = eyes;
+            self.jump.follow = fol;
             let out = out + self.wall_step(now_us, t, out);
             viewport::set_offset(Some([out.x, out.y, out.z]));
             let [r, f, u] = basis(heading);
@@ -10576,6 +10794,8 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     if let Some(line) = bodysize::odd_line() {
         viper::log!("{line}");
     }
+    // (jumps.rs) Jumps of the whole view on foot, each with its parts (a few a session).
+    jumps::tell();
     // A sharp picture while our camera has the screen (sharp.rs).
     sharp::keep(g, cfg.sharp && !lost_screen);
     // The game's motion blur off by its own settings while VR is on (postfx.rs).
@@ -10902,6 +11122,48 @@ mod tests {
         assert!(x < 960.0 && (y - 540.0).abs() < 0.01, "{x} {y}");
         assert_ne!(dot_pack(0.0, 0.0, 2.0), 0);
         assert_ne!(dot_pack(700.0, 300.0, 14.0), dot_pack(701.0, 300.0, 14.0));
+    }
+
+    #[test]
+    fn the_pictures_eye_slides_to_the_eye_point() {
+        let at = Vec3::new(0.0, 0.14, 0.62);
+        // The push of a run, 13 cm ahead: 1.5 m/s at most, so 4.5 cm in a call of 30 ms.
+        let want = Vec3::new(0.0, 0.27, 0.62);
+        let mut eye = Some(at);
+        let mut most = 0.0f32;
+        for _ in 0..10 {
+            let next = eye_slide(eye, want, 0.03);
+            most = most.max((next - eye.unwrap()).length());
+            eye = Some(next);
+        }
+        assert!(most < 0.0451, "{most}");
+        assert_eq!(eye, Some(want));
+        // Nothing to slide from, no time, or far away (another body): at once.
+        assert_eq!(eye_slide(None, want, 0.03), want);
+        assert_eq!(eye_slide(Some(at), want, 0.0), want);
+        let fell = Vec3::new(0.0, 1.2, 0.1);
+        assert_eq!(eye_slide(Some(at), fell, 0.03), fell);
+        // The camera under it: running, not for 13 cm ahead (it was, a second after the last
+        // time: the jump); standing, as before; for the height, as before; far away, anyway.
+        assert!(smooth_reattach(None, want, 0, true));
+        assert!(!smooth_reattach(Some(at), want, 5_000_000, true));
+        assert!(should_reattach(Some(at), want, 5_000_000, true, true));
+        assert!(smooth_reattach(Some(at), want, 5_000_000, false));
+        assert!(!smooth_reattach(Some(at), want, 500_000, false));
+        let low = Vec3::new(0.0, 0.14, 0.40);
+        assert!(smooth_reattach(Some(at), low, 200_000, true));
+        assert!(smooth_reattach(
+            Some(at),
+            Vec3::new(0.0, 0.60, 0.62),
+            1_000_000,
+            true
+        ));
+        assert!(!smooth_reattach(
+            Some(at),
+            Vec3::new(f32::NAN, 0.0, 0.0),
+            9_000_000,
+            false
+        ));
     }
 
     #[test]

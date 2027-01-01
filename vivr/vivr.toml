@@ -107,6 +107,10 @@ head_smooth = 0.05
 head_move = "raro"
 # With "raro": lead when running, in metres (0 to 0.5).
 run_forward = 0.15
+# With "raro" the camera is moved on the body only now and then. true: the picture goes to the
+# eye point smoothly all the same (the lead of a run, the head leaning into a sprint). false: as
+# before, in steps of 10 cm and more, each in one picture (the whole view jumped while running).
+attach_smooth = true
 # With "coord" only: lead by speed, in frames (0 to 6).
 lead_frames = 2.0
 

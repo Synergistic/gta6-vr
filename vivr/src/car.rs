@@ -1285,9 +1285,13 @@ const VIEW_IN_MOST_US: u64 = 30_000_000;
 const VIEW_OUT_MOST_US: u64 = 5_000_000;
 /// Sooner (run 29: "a little slow"): the engine runs and the head bone has been still in the seat
 /// for `VIEW_STILL_US` (within `VIEW_STILL_M` of where it was), no sooner than `VIEW_SOON_US`
-/// after getting in. With the engine off (the wires) the view stays behind as before.
+/// after getting in. With the engine off the head must be still for `VIEW_STILL_OFF_US` (run 31:
+/// "stuck in third person, sitting in the driver seat ... until I started the car"): at the
+/// wires the character's head moves, and no surer sign of a hotwire is known, so a hotwire in
+/// which it holds still that long is seen with the player's own eyes from then on.
 const VIEW_STILL_M: f32 = 0.025;
 const VIEW_STILL_US: u64 = 350_000;
+const VIEW_STILL_OFF_US: u64 = 1_500_000;
 const VIEW_SOON_US: u64 = 400_000;
 /// A change of the view waits while a trigger is held, but no longer than this (us).
 const VIEW_BUSY_US: u64 = 4_000_000;
@@ -1710,8 +1714,16 @@ impl EntryView {
                 }
             }
         }
-        let still =
-            self.still_since != 0 && now_us.saturating_sub(self.still_since) >= VIEW_STILL_US;
+        let still_for = match self.still_since {
+            0 => 0,
+            since => now_us.saturating_sub(since),
+        };
+        let still = still_for
+            >= if s.engine {
+                VIEW_STILL_US
+            } else {
+                VIEW_STILL_OFF_US
+            };
         if !s.engine {
             self.engine_since = 0;
         } else if self.engine_since == 0 {
@@ -1725,7 +1737,7 @@ impl EntryView {
                     || (been >= VIEW_IN_LEAST_US
                         && self.engine_since != 0
                         && now_us.saturating_sub(self.engine_since) >= VIEW_ENGINE_US)
-                    || (s.engine && still && been >= VIEW_SOON_US)
+                    || (still && been >= VIEW_SOON_US)
             }
             2 => s.out_first || s.stands || been >= VIEW_OUT_MOST_US,
             _ => true,
@@ -1900,11 +1912,21 @@ mod tests {
         now += 33_000;
         assert!(v.step(true, sits(true, z), now));
         assert!(!view(&mut v, true, sits(true, z), &mut now, 0.45));
-        // The wires: still in the seat with the engine off, from behind until it runs.
+        // The wires: the head moves with the engine off, from behind until it runs.
         let mut v = EntryView::NEW;
         view(&mut v, true, foot, &mut now, 1.0);
-        assert!(view(&mut v, true, sits(false, 0.6), &mut now, 6.0));
-        assert!(!view(&mut v, true, sits(true, 0.6), &mut now, 0.1));
+        for i in 0..180 {
+            now += 33_000;
+            let z = 0.5 + 0.05 * ((i / 10) % 2) as f32;
+            assert!(v.step(true, sits(false, z), now), "{i}");
+        }
+        assert!(!view(&mut v, true, sits(true, 0.5), &mut now, 0.5));
+        // Sitting still with the engine off (a car that does not start by itself): the
+        // player's own view after 1.5 s, not before.
+        let mut v = EntryView::NEW;
+        view(&mut v, true, foot, &mut now, 1.0);
+        assert!(view(&mut v, true, sits(false, 0.6), &mut now, 1.3));
+        assert!(!view(&mut v, true, sits(false, 0.6), &mut now, 0.4));
         // A head that cannot be read: as before (2.5 s, the engine on for 1 s).
         let mut v = EntryView::NEW;
         view(&mut v, true, foot, &mut now, 1.0);
