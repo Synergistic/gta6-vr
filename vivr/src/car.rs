@@ -306,6 +306,10 @@ pub struct Entry {
     /// sits then is the seat's.
     upright: bool,
     moving: bool,
+    /// (`veh_entry_path`) The character is not drawn meanwhile (`veh_entry_unseen`), so the way
+    /// is the view's own and not the head's; and it has begun the slow part of it.
+    own: bool,
+    slow: bool,
     /// For the log: how many times it went down to the wires.
     pub dips: u32,
     /// For the log: separate movements, the longest step of one call (m), the way gone (m).
@@ -351,6 +355,22 @@ const ENTRY_HEAD_TAU_S: f32 = 0.4;
 /// Faster than this (m/s) is a movement, for the count.
 const ENTRY_MOVING: f32 = 0.03;
 
+/// (`veh_entry_path`, run 39: "the camera should gradually move down to the dash like we're
+/// hotwiring, and gradually move up to the ultimate player seat position like we 'lean up'";
+/// the view had gone to the seat "in 4 movements ... 137 cm in all".) With the character not
+/// drawn the view need not go where its head goes. To the seat as ever; if the engine has then
+/// stayed off for [`OWN_DIP_AFTER_US`] (a hotwire: a car with its key runs before that and gets
+/// no dip), one slow sink by [`OWN_DIP`] from the seat's place (vehicle axes: ahead and down,
+/// towards the dash and well inside the cabin), held there; when the engine starts, or after
+/// [`ENTRY_OFF_US`] without it, one slow rise to where the view ends: the learnt seat, or for a
+/// model not ridden yet the head itself as it sits up, so that nothing is left to correct.
+/// The sink and the rise go no faster than [`OWN_SPEED`] (m/s), their speed changing by
+/// [`OWN_ACCEL`] (m/s2) at most, eased at both ends. Only the place: never the head's turn.
+const OWN_DIP_AFTER_US: u64 = 2_000_000;
+const OWN_DIP: Vec3 = Vec3::new(0.0, 0.10, -0.16);
+pub const OWN_SPEED: f32 = 0.25;
+pub const OWN_ACCEL: f32 = 0.5;
+
 /// A typical seated head from the ped's own place (its axes, m), for a model not ridden yet: a
 /// car's or a van's seat (settled eye points of the rides of 30 and 31-12-2026: y -0.27 to 0.04,
 /// z 0.54 to 0.62).
@@ -376,11 +396,19 @@ impl Entry {
             up_since: 0,
             upright: false,
             moving: false,
+            own: false,
+            slow: false,
             dips: 0,
             moves: 0,
             most_step: 0.0,
             path: 0.0,
         }
+    }
+
+    /// (`veh_entry_path`) The way is the view's own: said once, as it begins.
+    pub fn with_own(mut self, own: bool) -> Entry {
+        self.own = own;
+        self
     }
 
     /// One call of `dt` seconds. `usual`: the seat's usual place now; `head`: where the head
@@ -424,6 +452,27 @@ impl Entry {
             down > ENTRY_LOW_M * k || (ahead > ENTRY_AHEAD_M * k && down > ENTRY_LOW_M * 0.4 * k)
         };
         match (self.dip, self.head) {
+            // (`veh_entry_path`) The view's own way: down once the engine has stayed off, held
+            // beside the seat's place (not where the head is), up when the engine runs.
+            (None, _) if self.own => {
+                if self.released != 0 || engine || self.dips != 0 {
+                    self.low_since = 0;
+                } else if self.low_since == 0 {
+                    self.low_since = now_us.max(1);
+                } else if now_us.saturating_sub(self.low_since) >= OWN_DIP_AFTER_US {
+                    self.dip = Some(usual + OWN_DIP);
+                    self.dips += 1;
+                    self.slow = true;
+                }
+            }
+            (Some(_), _) if self.own => {
+                if engine || since >= ENTRY_OFF_US {
+                    self.dip = None;
+                    self.low_since = 0;
+                } else {
+                    self.dip = Some(usual + OWN_DIP);
+                }
+            }
             (None, Some(h)) if self.released == 0 && !engine && low(h, 1.0) => {
                 if self.low_since == 0 {
                     self.low_since = now_us.max(1);
@@ -481,6 +530,9 @@ impl Entry {
         let to = match (self.dip, self.head) {
             (Some(d), _) => d,
             (None, Some(h)) if self.to_head => h,
+            // (`veh_entry_path`) A seat not learnt yet: with the engine running the view goes
+            // to the head as it sits up, in the one movement, and is there when it is let go.
+            (None, Some(h)) if self.own && engine && !self.learnt && !low(h, 0.5) => h,
             _ => usual,
         };
         if !to.is_finite() || !self.at.is_finite() {
@@ -491,17 +543,27 @@ impl Entry {
         // speed it has goes to that one no faster than the limit.
         let left = to - self.at;
         let far = left.length();
+        let (speed, accel) = if self.own && self.slow {
+            (OWN_SPEED, OWN_ACCEL)
+        } else {
+            (ENTRY_SPEED, ENTRY_ACCEL)
+        };
         let want = if far > 1e-5 {
-            let v = ENTRY_SPEED
+            let v = speed
                 .min(ENTRY_RATE * far)
-                .min(libm::sqrtf(2.0 * 0.6 * ENTRY_ACCEL * far));
+                .min(libm::sqrtf(2.0 * 0.6 * accel * far));
             left * (v / far)
         } else {
             Vec3::new(0.0, 0.0, 0.0)
         };
         if dt > 0.0 {
             let change = want - self.vel;
-            let most = ENTRY_ACCEL * dt;
+            // (Going over to the slow part it may still be fast: it slows down as gently.)
+            let most = accel.max(if self.vel.length() > speed {
+                ENTRY_ACCEL
+            } else {
+                0.0
+            }) * dt;
             let c = change.length();
             self.vel = self.vel
                 + if c > most {
@@ -833,6 +895,22 @@ impl EntryArms {
         }
         self.state == 2
     }
+}
+
+/// (`veh_entry_unseen`) The hook says at each call whether the character is getting into a
+/// vehicle seen with the player's own eyes ([`EntryArms`]); the timer, which may change the
+/// character's alpha, reads it. It counts only while the hook's calls go on: a scene, VR off or
+/// a mod that is gone leave it to lapse, and the character is drawn again.
+static UNSEEN_US: AtomicU64 = AtomicU64::new(0);
+const UNSEEN_FRESH_US: u64 = 400_000;
+
+pub fn set_entry_unseen(on: bool, now_us: u64) {
+    UNSEEN_US.store(if on { now_us.max(1) } else { 0 }, Ordering::Relaxed);
+}
+
+pub fn entry_unseen(now_us: u64) -> bool {
+    let t = UNSEEN_US.load(Ordering::Relaxed);
+    t != 0 && now_us.saturating_sub(t) < UNSEEN_FRESH_US
 }
 
 /// (`arms_in_vehicle`, run 39: "maybe we make the hands toggle grip with the grip buttons ...
@@ -3663,6 +3741,122 @@ mod arms_tests {
         assert!(run(&mut a, &mut now, 40, seen(false, false, true, false)));
         now += 3_000_000;
         assert!(!run(&mut a, &mut now, 1, seen(false, false, true, false)));
+    }
+}
+
+#[cfg(test)]
+mod own_path_tests {
+    use super::*;
+
+    const DT_US: u64 = 12_500;
+    const USUAL: Vec3 = Vec3::new(-0.35, 0.10, 0.60);
+
+    /// `secs` of calls; the fastest the view went (m/s) and the most its speed changed (m/s2).
+    fn run(
+        e: &mut Entry,
+        now: &mut u64,
+        secs: f32,
+        head: Option<Vec3>,
+        engine: bool,
+        still: bool,
+    ) -> (f32, f32) {
+        let (mut fastest, mut hardest) = (0.0f32, 0.0f32);
+        let dt = DT_US as f32 / 1e6;
+        let (mut at, mut v) = (e.at(), None::<Vec3>);
+        for _ in 0..(secs * 1e6 / DT_US as f32) as u32 {
+            *now += DT_US;
+            let next = e.step(*now, dt, USUAL, head, engine, still);
+            let vel = (next - at) * (1.0 / dt);
+            fastest = fastest.max(vel.length());
+            if let Some(v) = v {
+                hardest = hardest.max((vel - v).length() / dt);
+            }
+            (at, v) = (next, Some(vel));
+        }
+        (fastest, hardest)
+    }
+
+    fn door() -> Vec3 {
+        USUAL + Vec3::new(-0.45, 0.05, 0.10)
+    }
+
+    #[test]
+    fn a_car_with_its_key_goes_straight_to_the_seat() {
+        let mut now = 1_000_000u64;
+        let mut e = Entry::begin(door(), true, now, 7).with_own(true);
+        // The engine runs within the moment: no dip, one movement, at the seat.
+        run(&mut e, &mut now, 1.0, Some(USUAL), false, false);
+        run(&mut e, &mut now, 5.0, Some(USUAL), true, true);
+        assert_eq!((e.dips, e.moves), (0, 1));
+        assert!((e.at() - USUAL).length() < 0.005);
+        assert!(e.over(now));
+    }
+
+    #[test]
+    fn a_hotwire_sinks_once_slowly_and_rises_once_to_where_it_ends() {
+        // A model not ridden yet: the head ends 6 cm from the usual place, and meanwhile it is
+        // down at the wires and nods there (none of that is followed).
+        let sits = USUAL + Vec3::new(0.03, -0.04, 0.03);
+        let wires = USUAL + Vec3::new(0.10, 0.30, -0.25);
+        let mut now = 1_000_000u64;
+        let mut e = Entry::begin(door(), false, now, 7).with_own(true);
+        // To the seat first, as fast as ever; nothing more for the first 2 s.
+        let (fast, _) = run(&mut e, &mut now, 1.9, Some(wires), false, false);
+        assert!(fast > OWN_SPEED && fast <= ENTRY_SPEED + 0.01);
+        assert!((e.at() - USUAL).length() < 0.01 && e.dips == 0);
+        // The engine stays off: one slow sink ahead and down, held there whatever the head does.
+        let (fast, hard) = run(&mut e, &mut now, 3.0, Some(wires), false, true);
+        assert!(fast <= OWN_SPEED + 0.005, "{fast}");
+        assert!(hard <= OWN_ACCEL + 0.05, "{hard}");
+        let down = e.at() - USUAL;
+        assert!((down - OWN_DIP).length() < 0.005, "{down:?}");
+        assert!(down.y < CABIN_AHEAD_M && -down.z < CABIN_DOWN_M);
+        let nod = wires + Vec3::new(0.0, 0.05, -0.08);
+        assert!(run(&mut e, &mut now, 0.5, Some(nod), false, false).0 < 0.01);
+        // The engine starts and the character sits up: one slow rise, to the head itself.
+        let (fast, hard) = run(&mut e, &mut now, 4.0, Some(sits), true, true);
+        assert!(
+            fast <= OWN_SPEED + 0.005 && hard <= OWN_ACCEL + 0.05,
+            "{fast} {hard}"
+        );
+        assert!((e.at() - sits).length() < 0.01, "{:?}", e.at() - sits);
+        assert!(e.over(now) && e.at_head());
+        // Three movements in all (in, down, up) and nothing after.
+        assert_eq!((e.dips, e.moves), (1, 3));
+        assert!(run(&mut e, &mut now, 2.0, Some(sits), true, true).0 < 0.01);
+        assert_eq!(e.moves, 3);
+    }
+
+    #[test]
+    fn an_engine_that_never_starts_does_not_keep_the_view_down() {
+        let mut now = 1_000_000u64;
+        let mut e = Entry::begin(door(), true, now, 7).with_own(true);
+        run(&mut e, &mut now, 6.0, Some(USUAL), false, true);
+        assert!(((e.at() - USUAL) - OWN_DIP).length() < 0.005);
+        // 8 s after getting in: up again, once, and no second dip.
+        run(&mut e, &mut now, 6.0, Some(USUAL), false, true);
+        assert!((e.at() - USUAL).length() < 0.01);
+        assert_eq!((e.dips, e.moves), (1, 3));
+        // Without `veh_entry_path` nothing of this: the head that is not low gives no dip.
+        let mut e = Entry::begin(door(), true, now, 7);
+        run(&mut e, &mut now, 6.0, Some(USUAL), false, true);
+        assert_eq!(e.dips, 0);
+    }
+}
+
+#[cfg(test)]
+mod unseen_tests {
+    use super::*;
+
+    #[test]
+    fn the_character_is_unseen_only_while_the_hook_says_so() {
+        set_entry_unseen(true, 5_000_000);
+        assert!(entry_unseen(5_000_000) && entry_unseen(5_300_000));
+        // The calls stop (a scene, VR off): it lapses by itself.
+        assert!(!entry_unseen(5_000_000 + UNSEEN_FRESH_US));
+        set_entry_unseen(true, 6_000_000);
+        set_entry_unseen(false, 6_010_000);
+        assert!(!entry_unseen(6_010_001));
     }
 }
 

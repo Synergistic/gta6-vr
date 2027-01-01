@@ -923,8 +923,8 @@ static ADVANCED_ROWS: &[Item] = &[
 static TRIALS_ROWS: &[Item] = &[
     flag("Grip frees a hand", "arms_in_vehicle", M, false,
         "In a vehicle a short press of a grip lets that hand follow its controller; another puts it back on the wheel. Hold the grip for the gun."),
-    flag("Game arms getting in", "veh_entry_arms", M, true,
-        "Getting into a vehicle the arms are your character's own, for the door and the engine, until it sits and drives."),
+    flag("Unseen getting in", "veh_entry_unseen", M, false,
+        "Getting into a vehicle in first person your character is not drawn at all until it sits and drives. Then all of it is back."),
     // (In the file 0 to 0.95: another number is shown as the nearer of the two.)
     pick("Steady edges", "stereo_steady", H, &[("Off", 0.0, "0"), ("On", 0.85, "0.85")], 0.0,
         "Less shimmer, like hot air, beside poles and people. Needs Calm edges on. Does nothing at depth strength 0."),
@@ -1789,6 +1789,7 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "veh_lean_hide" => b(c.veh_lean_hide),
         "veh_entry_hide" => b(c.veh_entry_hide),
         "veh_entry_arms" => b(c.veh_entry_arms),
+        "veh_entry_unseen" => b(c.veh_entry_unseen),
         "arms_in_vehicle" => b(c.arms_in_vehicle),
         "veh_trunk_back" => c.veh_trunk_back,
         "veh_ride" => f32::from(c.veh_ride),
@@ -1916,6 +1917,7 @@ fn change_config(c: &mut crate::Config, key: &str, v: f32) -> bool {
         "veh_lean_hide" => c.veh_lean_hide = on,
         "veh_entry_hide" => c.veh_entry_hide = on,
         "veh_entry_arms" => c.veh_entry_arms = on,
+        "veh_entry_unseen" => c.veh_entry_unseen = on,
         "arms_in_vehicle" => c.arms_in_vehicle = on,
         "veh_trunk_back" => c.veh_trunk_back = v.clamp(0.0, crate::TRUNK_BACK_MOST_M),
         "veh_entry_view" => c.veh_entry_third = on,

@@ -1999,6 +1999,13 @@ struct Config {
     /// (`veh_entry_arms`, car.rs `EntryArms`) Getting into a vehicle the arms are the game's own
     /// until the character sits as it drives.
     veh_entry_arms: bool,
+    /// (`veh_entry_unseen`) Getting into a vehicle in first person the player's character is not
+    /// drawn at all (the game's own alpha), from the first sign of it until it sits as it
+    /// drives (car.rs `EntryArms`, the same time as the arms').
+    veh_entry_unseen: bool,
+    /// (`veh_entry_path`, car.rs `Entry`) With `veh_entry_unseen`: the view's own way into the
+    /// seat (down towards the dash while the engine is off, up as it starts), not the head's.
+    veh_entry_path: bool,
     /// (`veh_trunk_back`, m; 0: off) Seated in a cabin in first person, with the controllers:
     /// the character's trunk leans back this far at the head, clothes and all, out of the view
     /// (body.rs bends the spine; the hips, the legs and the arms' hands stay).
@@ -2209,6 +2216,8 @@ impl Config {
         veh_lean_hide: false,
         veh_entry_hide: true,
         veh_entry_arms: true,
+        veh_entry_unseen: false,
+        veh_entry_path: false,
         veh_trunk_back: 0.0,
         veh_ride: bumps::MEDIUM,
         veh_entry_third: false,
@@ -2412,6 +2421,8 @@ impl Config {
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             veh_entry_hide: bool_setting(m, "veh_entry_hide", true),
             veh_entry_arms: bool_setting(m, "veh_entry_arms", true),
+            veh_entry_unseen: bool_setting(m, "veh_entry_unseen", false),
+            veh_entry_path: bool_setting(m, "veh_entry_path", false),
             veh_trunk_back: f32_setting(m, "veh_trunk_back", 0.0, 0.0, TRUNK_BACK_MOST_M),
             veh_entry_third: m
                 .setting("veh_entry_view")
@@ -2656,6 +2667,8 @@ struct State {
     /// The ped drawn invisible (`hide_body`), to show again: kept by handle, so a ped the game
     /// switched away from (another character) still gets its alpha back.
     hidden: Option<ScriptHandle>,
+    /// The alpha that ped had before it was hidden (255: as the game draws it by itself).
+    hidden_was: u8,
     /// (`hide_clothes`) The clothes taken off while VR is on (undress.rs).
     undress: undress::Undress,
     /// The game has reported our camera on screen since we last put it there, in a report taken at
@@ -6304,12 +6317,10 @@ impl Frame {
                 head.map(|h| lead::eye_point(h, eye_forward, eye_up)),
                 t.base,
             );
-            self.entry = Some(car::Entry::begin(
-                to_veh(from),
-                learnt.is_some(),
-                now_us,
-                veh,
-            ));
+            // (`veh_entry_path`) With the character not drawn the way is the view's own.
+            let own = cfg.veh_entry_path && cfg.veh_entry_unseen;
+            self.entry =
+                Some(car::Entry::begin(to_veh(from), learnt.is_some(), now_us, veh).with_own(own));
             self.entry_us = now_us;
         }
         let dt = (now_us.saturating_sub(self.entry_us) as f32 / 1_000_000.0).min(MAX_DT);
@@ -6743,13 +6754,15 @@ impl Frame {
     /// behind: the arms go over to the game's and back by degrees, pose.rs). The enter button is
     /// read on foot only, and the game's task asked ten times a second only after a press.
     fn entry_arms_now(&mut self, now_us: u64) {
+        let cfg = self.config;
         let Some(t) = self.target.filter(|t| {
-            self.config.veh_entry_arms
+            (cfg.veh_entry_arms || cfg.veh_entry_unseen)
                 && viper_rt::engine::local_ped() == t.ped
                 && viper_rt::engine::plausible(t.ped)
         }) else {
             self.entry_arms = car::EntryArms::NEW;
             control::set_busy(false);
+            car::set_entry_unseen(false, now_us);
             return;
         };
         let inside = self.car.is_inside();
@@ -6765,13 +6778,17 @@ impl Frame {
                 && now_us.saturating_sub(self.seat_settled_us) >= car::ARMS_SETTLE_US
                 && now_us.saturating_sub(self.seat_told_us) < TRUNK_TOLD_US,
         };
-        control::set_busy(self.entry_arms.step(seen, now_us));
+        let busy = self.entry_arms.step(seen, now_us);
+        control::set_busy(busy && cfg.veh_entry_arms);
+        // (`veh_entry_unseen`) The same time, with the player's own eyes: the character is not
+        // drawn (the timer does it, with the game's own alpha; from behind it is seen).
+        car::set_entry_unseen(busy && cfg.veh_entry_unseen && !self.third, now_us);
         // (A note for the timer: nothing is written here.)
         if let Some((us, end)) = self.entry_arms.take() {
             if self.entry_arms_lines < 12 {
                 self.entry_arms_lines += 1;
                 self.car_say(alloc::format!(
-                    "veh_entry_arms: the arms were the game's own for {:.1} s, from the first sign of getting in {}",
+                    "getting in took {:.1} s, from its first sign {} (veh_entry_arms: the arms are the game's own meanwhile; veh_entry_unseen: the character is not drawn)",
                     us as f32 / 1e6,
                     car::arms_end_word(end)
                 ));
@@ -9328,6 +9345,7 @@ fn register(m: &mut Mod) {
         evidence: slowmo::Evidence::NEW,
         slow_kind: None,
         hidden: None,
+        hidden_was: 255,
         undress: undress::Undress::default(),
         seen_on_screen: false,
         ever_seen: false,
@@ -10642,36 +10660,94 @@ fn release(g: &Game<'_>, cam: Camera) {
     cam.destroy();
 }
 
-/// Draws the player's ped invisible (`hide_body` or `hide_on_fall`), and keeps it so: the game
-/// may reset the alpha (a respawn, a cutscene, another character), so the timer calls this every
-/// run. If the player is now another ped, the one hidden before is shown again first.
-fn hide_player_now(g: &Game<'_>, shared: &Shared) {
-    let Ok(me) = g.player() else { return };
+/// Draws the player's ped invisible (`hide_body`, `hide_on_fall`, or `veh_entry_unseen` while it
+/// gets into a vehicle), and keeps it so: the game may reset the alpha (a respawn, a cutscene,
+/// another character), so the timer calls this every run. If the player is now another ped, the
+/// one hidden before is shown again first. The alpha it had is read before the first change and
+/// kept for [`show_player`]. When it has just been hidden: the alpha before, and what reads back.
+fn hide_player_now(g: &Game<'_>, shared: &Shared) -> Option<(u8, Option<u8>)> {
+    let me = g.player().ok()?;
     let body = me.entity();
-    let Ok(h) = body.handle() else { return };
+    let h = body.handle().ok()?;
     let before = shared.borrow().hidden;
+    let mut first = None;
     if before != Some(h) {
         if let Some(old) = before {
-            show_ped(g, old);
+            let was = shared.borrow().hidden_was;
+            let _ = show_ped(g, old, was);
         }
-        shared.borrow_mut().hidden = Some(h);
+        // (An alpha that cannot be read is taken for the game's usual one.)
+        let was = body.alpha().unwrap_or(255);
+        let mut st = shared.borrow_mut();
+        st.hidden = Some(h);
+        st.hidden_was = was;
+        first = Some(was);
     }
     if !matches!(body.alpha(), Ok(0)) {
         let _ = body.set_alpha(0);
     }
+    first.map(|was| (was, body.alpha().ok()))
 }
 
-/// Shows the ped hidden by [`hide_player_now`] again, if any.
+/// Shows the ped hidden by [`hide_player_now`] again, if any, as it was before. Every way back
+/// comes through here (the end of getting in, the view from behind, the game's menu, a scene,
+/// death, VR off, the mod unloaded), so the line of `veh_entry_unseen` is written here.
 fn show_player(g: &Game<'_>, shared: &Shared) {
-    let hidden = shared.borrow_mut().hidden.take();
-    if let Some(h) = hidden {
-        show_ped(g, h);
+    let (hidden, was) = {
+        let mut st = shared.borrow_mut();
+        (
+            st.hidden.take(),
+            core::mem::replace(&mut st.hidden_was, 255),
+        )
+    };
+    let Some(h) = hidden else { return };
+    let reads = show_ped(g, h, was);
+    if UNSEEN_HID.swap(false, Ordering::Relaxed) {
+        unseen_said(false, was, reads);
     }
 }
 
-fn show_ped(g: &Game<'_>, h: ScriptHandle) {
-    if let Some(p) = g.ped_from_handle(h) {
-        let _ = p.entity().reset_alpha();
+/// (`veh_entry_unseen`) The character was last hidden for getting into a vehicle.
+static UNSEEN_HID: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The ped is drawn again as it was before it was hidden (`was`): invisible still if the game
+/// itself had it at 0 (a scene of its own: it stays the game's to show), else the game's own way
+/// of drawing it (a number between the two is a fade of the game's caught half-way, which it
+/// finishes itself: kept, it would leave the character half seen for good). What reads back.
+fn show_ped(g: &Game<'_>, h: ScriptHandle, was: u8) -> Option<u8> {
+    let p = g.ped_from_handle(h)?;
+    let body = p.entity();
+    let _ = if was == 0 {
+        body.set_alpha(0)
+    } else {
+        body.reset_alpha()
+    };
+    body.alpha().ok()
+}
+
+/// (`veh_entry_unseen`) For the log, a few times a session: the character's alpha as it is
+/// hidden for getting into a vehicle and as it is given back.
+fn unseen_said(hidden: bool, was: u8, reads: Option<u8>) {
+    static LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if LINES.fetch_add(1, Ordering::Relaxed) >= 24 {
+        return;
+    }
+    let reads = reads.map_or(String::from("cannot be read"), |a| {
+        alloc::format!("reads {a}")
+    });
+    if hidden {
+        viper::log!(
+            "vr car: veh_entry_unseen: the character is not drawn while it gets in (its alpha was {was}, set to 0, {reads} now)"
+        );
+    } else {
+        viper::log!(
+            "vr car: veh_entry_unseen: the character is drawn again (its alpha was {was} before: {}; {reads} now)",
+            if was == 0 {
+                "the game had it invisible itself, left at 0"
+            } else {
+                "reset to the game's own"
+            }
+        );
     }
 }
 
@@ -11390,6 +11466,7 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     } else if cfg.hide_body {
         hide_player_now(g, shared);
     }
+    // (`veh_entry_unseen` is decided further down, with the rest: it is shown again there.)
 
     // Hand the camera to the per-call update (again, if it found it gone), count this run, and
     // turn the camera here only when `every_call` is off.
@@ -11580,15 +11657,22 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
             FROM.store(calls, Ordering::Relaxed);
         }
     }
+    // (`veh_entry_unseen`) Getting into a vehicle in first person the whole character is not
+    // drawn, clothes and hair with it (the hook says while that lasts, car.rs `entry_unseen`:
+    // it lapses by itself when the hook's calls stop). From behind it is drawn as ever.
+    let unseen = !third && !lost_screen && car::entry_unseen(viper_rt::sys::now_us());
     if !third
         && should_hide_body(
-            cfg.hide_body || from_beside,
+            cfg.hide_body || from_beside || unseen,
             cfg.hide_on_fall,
             lost_screen,
             fallen,
         )
     {
-        hide_player_now(g, shared);
+        if let Some((was, reads)) = hide_player_now(g, shared).filter(|_| unseen) {
+            UNSEEN_HID.store(true, Ordering::Relaxed);
+            unseen_said(true, was, reads);
+        }
     } else {
         show_player(g, shared);
     }

@@ -301,6 +301,20 @@ veh_entry_hide = true
 # controllers'. Doors, holsters and the other hand gestures do nothing meanwhile. The arms go
 # over and come back in half a second.
 veh_entry_arms = true
+# Being tested. Getting into a vehicle seen with your own eyes, your character is not drawn at
+# all (body, clothes, hair, arms: the game's own way of making something invisible, the one
+# body_shown = "none" uses), from the moment it starts for the door until it sits as it drives;
+# then all of it is back at once. Passengers, a driver pulled out and the vehicle are drawn as
+# ever, and from behind (veh_entry_view = "third") nothing changes. It is drawn again too when
+# getting in is given up, after 25 s whatever happens, in a scene, and when VR goes off.
+veh_entry_unseen = false
+# Being tested; only with veh_entry_unseen and veh_calm_entry. The view's way into the seat is
+# its own and no longer the character's head's: to the seat as ever; if the engine is still off
+# 2 s after getting in (a hotwire), one slow sink of 10 cm ahead and 16 cm down, towards the
+# dash, held there; when the engine starts (or after 8 s without it) one slow rise to where the
+# view ends. The sink and the rise go at 0.25 m/s at most, their speed changing by 0.5 m/s2 at
+# most. Only the place moves: your own head is never slowed or smoothed.
+veh_entry_path = false
 # Being tested. Your hands in a vehicle with no weapon out. Off (as always): both arms are the
 # game's, on the wheel or the handlebar. On: every ride starts like that, and a short press of a
 # hand's grip (closed and open again within a third of a second) lets that hand follow its
