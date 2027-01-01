@@ -28,6 +28,8 @@ use crate::{cam, depth, log, pad, shm};
 const DEPTH_OLDEST: u64 = 4;
 /// After a picture that could not be moved, the next ones are by this much more each, up to all of it.
 const EASE: f32 = 0.25;
+/// Moments nearer than this (headset frames) are one.
+const SAME: f32 = 0.15;
 /// The interface was on its panel this lately: it is not in the picture, where it would move with the world.
 const UI_LATELY: Duration = Duration::from_secs(5);
 
@@ -40,8 +42,8 @@ struct Kept {
     eyes: (u32, u32, u32),
     /// It and the one before, when it can be moved on.
     pair: Option<Pair>,
-    /// How many headset frames later than the picture the eyes show it now.
-    after: u32,
+    /// How much later than the picture the eyes show it now (parts of a picture; below 0: before it).
+    after: f32,
 }
 
 #[derive(Default)]
@@ -67,12 +69,12 @@ pub(super) struct Counts {
     busy: u32,
     /// Not drawn: no picture for two eyes, or not one that can be drawn again.
     none: u32,
-    /// (`true`) Not drawn: it is shown as late as it goes already, or is not late yet.
+    /// (`true`) Not drawn: it is shown as late as it goes already.
     same: u32,
     /// (`true`) Not drawn: what comes next cannot be told.
     still: u32,
-    /// (`true`) New pictures that came late, moved on at once.
-    late: u32,
+    /// (`true`) New pictures moved at once to the moment their headset frame shows.
+    new: u32,
 }
 
 /// What a headset frame without a new picture does.
@@ -100,7 +102,7 @@ fn step(held: bool, depth: Option<(u64, u64)>, idle: bool) -> Step {
 
 impl Session<'_> {
     /// A new picture is about to be drawn: it is kept for the headset frames until the next one (`stereo`: it
-    /// is drawn for two eyes). With `true`, one that came later than they usually do is moved on already:
+    /// is drawn for two eyes). With `true`, it is moved already to the moment this headset frame shows:
     /// what to draw in its place, and the pose to show that with.
     pub(super) unsafe fn start_between(
         &mut self,
@@ -126,16 +128,19 @@ impl Session<'_> {
             fence: fence.clone(),
             eyes: self.eye_key,
             pair: None,
-            after: 0,
+            after: 0.0,
         };
         if on {
-            let age = self.age_of(frame.pose_seq);
+            let now = self.last_head_seq;
             if frame.pose_seq != 0 {
-                self.between.clock.picture(age);
+                self.between.clock.picture(frame.stamp, frame.pose_seq, now);
             }
             match self.pair_of(frame) {
                 Ok(pair) => {
-                    kept.after = self.between.clock.after(age, pair.frames);
+                    let part = self.between.clock.at(now).0;
+                    if self.between.clock.frames(part).abs() >= SAME {
+                        kept.after = part;
+                    }
                     kept.pair = Some(pair);
                     self.between.ease = (self.between.ease + EASE).min(1.0);
                 }
@@ -148,7 +153,7 @@ impl Session<'_> {
         let after = kept.after;
         let own = kept.frame.depth.as_ref().map(|d| d.serial);
         self.between.kept = Some(kept);
-        if after == 0 {
+        if after == 0.0 {
             self.between.shown = own;
             return None;
         }
@@ -159,19 +164,26 @@ impl Session<'_> {
             None
         };
         if moved.is_some() {
-            self.between.counts.late += 1;
+            self.between.counts.new += 1;
         } else {
             self.between.shown = own;
             if let Some(k) = &mut self.between.kept {
-                k.after = 0;
+                k.after = 0.0;
             }
         }
         moved
     }
 
-    /// Headset frames since the head pose with this number was given to the game.
-    fn age_of(&self, seq: u32) -> u32 {
-        self.last_head_seq.wrapping_sub(seq) / 2
+    /// Where the head was `frames` headset frames after the head pose with this number.
+    fn head_after(&self, seq: u32, frames: f32) -> Option<[f32; 3]> {
+        let whole = frames.floor();
+        let at = |n: i32| self.pose_of(seq.wrapping_add_signed(2 * (whole as i32 + n)));
+        let a = at(0)?.p;
+        // (The newest there is, when that is the one.)
+        let b = at(1).map_or(a, |p| p.p);
+        Some(std::array::from_fn(|i| {
+            a[i] + (frames - whole) * (b[i] - a[i])
+        }))
     }
 
     /// The picture and the one the game drew before it. That one need not have been shown: its camera is in
@@ -226,16 +238,17 @@ impl Session<'_> {
         .find_map(|(so, why)| so.then_some(why))
     }
 
-    /// Gives the card the work for the kept picture, `after` headset frames later than it is. The draw that
+    /// Gives the card the work for the kept picture, `after` of a picture later than it is. The draw that
     /// reads it must follow: with it the card's fence comes.
-    unsafe fn move_on(&mut self, cfg: &Config, after: u32) -> Option<(Frame, Pose)> {
+    unsafe fn move_on(&mut self, cfg: &Config, after: f32) -> Option<(Frame, Pose)> {
         let ease = self.between.ease;
         let kept = self.between.kept.as_ref()?;
         let pair = kept.pair.as_ref()?;
         let was = pair.head();
-        let is = self.pose_of(pair.seq_after(after))?.p;
+        let moment = self.between.clock.at(self.last_head_seq).1;
+        let is = self.head_after(kept.frame.pose_seq, moment)?;
         let head = std::array::from_fn(|i| was[i] + ease * (is[i] - was[i]));
-        let later = pair.later(ease * after as f32 / pair.frames.max(1) as f32, head);
+        let later = pair.later(ease * after, head);
         let Some(mut later) = later else {
             self.between.why = "the head's place jumped";
             return None;
@@ -281,22 +294,15 @@ impl Session<'_> {
             _ => Step::Nothing,
         };
         // How much later than the picture it is now, with `true`.
-        let mut after = 0;
+        let mut after = 0.0;
         if cfg.move_between.moves() && step != Step::Nothing {
-            let Some((kept, pair)) = self
-                .between
-                .kept
-                .as_ref()
-                .and_then(|k| Some((k, k.pair.as_ref()?)))
-            else {
+            let Some(kept) = self.between.kept.as_ref().filter(|k| k.pair.is_some()) else {
                 self.between.counts.still += 1;
                 return Ok(());
             };
-            after = self
-                .between
-                .clock
-                .after(self.age_of(kept.frame.pose_seq), pair.frames);
-            if after <= kept.after {
+            let clock = &self.between.clock;
+            after = clock.at(self.last_head_seq).0;
+            if clock.frames(after - kept.after) < SAME {
                 self.between.counts.same += 1;
                 return Ok(());
             }
@@ -328,7 +334,7 @@ impl Session<'_> {
         for (index, handle) in indices.iter_mut().zip(handles) {
             *index = acquire(&self.rt.api, handle)?;
         }
-        let moved = if after > 0 {
+        let moved = if after != 0.0 {
             self.move_on(cfg, after)
         } else {
             None
@@ -422,7 +428,7 @@ impl Between {
         if how.moves() {
             log!(
                 "{}",
-                moved_line(c, secs, moves, self.clock.usual(), self.why)
+                moved_line(c, secs, moves, self.clock.pace(), self.why)
             );
         }
         "is in the line before (move_between)"
@@ -441,11 +447,17 @@ fn line(how: MoveBetween, c: Counts, secs: f32, (n, parts, least): Took) -> Stri
     )
 }
 
-fn moved_line(c: Counts, secs: f32, (n, parts, least): Took, usual: u32, why: &str) -> String {
+fn moved_line(
+    c: Counts,
+    secs: f32,
+    (n, parts, least): Took,
+    (period, lag): (f32, f32),
+    why: &str,
+) -> String {
     let each: f64 = parts.iter().sum();
     format!(
-        "stats: move_between: {} new pictures came late and were moved on at once, {} headset frames as late as they go already, {} held still{}; a picture is usually {usual} headset frames old when first shown; moving one took {each:.2} ms on the card ({:.2} how each point moves, {:.2} what lands, {:.2} the gaps, {:.2} the colours; least {least:.2}; {n} measured): {:.1} ms of the card in each second",
-        c.late,
+        "stats: move_between: {} new pictures were moved to their moment at once, {} headset frames as late as they go already, {} held still{}; a picture every {period:.2} headset frames, what is shown is {lag:.1} old; moving one took {each:.2} ms on the card ({:.2} how each point moves, {:.2} what lands, {:.2} the gaps, {:.2} the colours; least {least:.2}; {n} measured): {:.1} ms of the card in each second",
+        c.new,
         c.same,
         c.still,
         if why.is_empty() {
@@ -457,7 +469,7 @@ fn moved_line(c: Counts, secs: f32, (n, parts, least): Took, usual: u32, why: &s
         parts[1],
         parts[2],
         parts[3],
-        f64::from(c.drawn + c.late) * each / f64::from(secs)
+        f64::from(c.drawn + c.new) * each / f64::from(secs)
     )
 }
 
@@ -485,7 +497,7 @@ mod tests {
             drawn: 500,
             busy: 7,
             none: 3,
-            late: 100,
+            new: 100,
             ..Default::default()
         };
         let l = line(
@@ -502,10 +514,17 @@ mod tests {
             l.contains("each took 0.40 ms on the card (least 0.30; 400 measured): 20.0 ms"),
             "{l}"
         );
-        let l = moved_line(c, 10.0, (9, [0.1, 0.1, 0.3, 0.0], 0.4), 6, "a cutscene");
-        assert!(l.contains("100 new pictures came late"), "{l}");
+        let l = moved_line(
+            c,
+            10.0,
+            (9, [0.1, 0.1, 0.3, 0.0], 0.4),
+            (2.25, 4.6),
+            "a cutscene",
+        );
+        assert!(l.contains("100 new pictures were moved"), "{l}");
         assert!(
-            l.contains("(last: a cutscene)") && l.contains("usually 6"),
+            l.contains("(last: a cutscene)")
+                && l.contains("every 2.25 headset frames, what is shown is 4.6 old"),
             "{l}"
         );
         // (The moved new pictures count too.)

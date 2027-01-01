@@ -69,7 +69,6 @@ fn the_camera_goes_on_with_the_body_and_with_the_head_where_it_is() {
     let then = picture(100, [5.0, 7.0, 1.7], 30.0, 10.0, [0.10, 0.0, 0.20]);
     let now = picture(106, [5.1, 7.2, 1.7], 33.0, 14.0, [0.12, 0.01, 0.20]);
     let pair = Pair::of(then, now).unwrap();
-    assert_eq!((pair.frames, pair.seq_after(2)), (3, 110));
     // Nothing later: the same camera and pose.
     let same_one = pair.later(0.0, now.head.p).unwrap();
     let (at, axes) = camera(&pair, &same_one);
@@ -164,33 +163,95 @@ fn the_games_own_changes_are_no_jump() {
     assert_eq!(pair.before[1..], usual.before[1..]);
 }
 
+/// Uneven numbers below 1, the same in every run.
+fn noise(n: &mut u32) -> f32 {
+    *n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    (*n >> 8) as f32 / (1 << 24) as f32
+}
+
+/// What a car that goes evenly does from one headset frame to the next, in parts of its true step (1: even), at
+/// this many pictures a second, each shown 4 to 5 headset frames after it began.
+fn steps(rate: f32, pictures: u32) -> Vec<f32> {
+    let (mut c, mut n) = (Clock::default(), 7);
+    let period = 90.0 / rate;
+    let (mut shown, mut waiting, mut next) = (None, Vec::new(), 0);
+    let mut places = Vec::new();
+    for frame in 0..(pictures as f32 * period) as u32 {
+        if next as f32 * period <= frame as f32 {
+            // (The pose it is drawn with is the newest when it begins.)
+            waiting.push((next, frame, frame + 4 + u32::from(noise(&mut n) < 0.3)));
+            next += 1;
+        }
+        let now = 1000 + 2 * frame;
+        waiting.retain(|(picture, pose, at)| {
+            if *at <= frame && shown.is_none_or(|s| s < *picture) {
+                c.picture(*picture, 1000 + 2 * pose, now);
+                shown = Some(*picture);
+            }
+            *at > frame
+        });
+        if let Some(s) = shown {
+            places.push((s as f32 + c.at(now).0) * period);
+        }
+    }
+    places.windows(2).map(|w| w[1] - w[0]).collect()
+}
+
 #[test]
-fn a_headset_frame_is_as_late_as_its_picture_was_drawn_before_it() {
+fn a_car_goes_evenly_from_headset_frame_to_headset_frame() {
+    for rate in [27.0, 33.0, 40.0, 42.0, 45.0, 49.5] {
+        let steps = steps(rate, 400);
+        let (least, most) = steps[120..]
+            .iter()
+            .fold((9f32, -9f32), |(a, b), s| (a.min(*s), b.max(*s)));
+        println!("{rate} pictures a second: steps of {least:.2} to {most:.2}");
+        // No stop, no step back, no jump.
+        assert!(least > 0.6 && most < 1.4, "{rate}: {least} {most}");
+    }
+}
+
+#[test]
+fn a_hitch_is_taken_at_once_and_a_stop_begins_anew() {
     let mut c = Clock::default();
-    (0..20).for_each(|_| c.picture(6));
-    assert_eq!(c.usual(), 6);
-    // Three headset frames for each picture: as it is, then a third and two thirds later.
-    assert_eq!([6, 7, 8].map(|age| c.after(age, 3)), [0, 1, 2]);
-    // The next one is late: it is waited for where it would have been, and nothing goes back.
-    assert_eq!([9, 10, 30].map(|age| c.after(age, 3)), [3, 3, 3]);
-    // One that came early, and one of before the count began.
-    assert_eq!(c.after(5, 3), 0);
-    assert_eq!(c.after(0u32.wrapping_sub(3) / 2, 3), 0);
-    // A few others, or a hitch, change nothing; the game grown slower does, once it is sure.
-    for age in [7, 7, 40, 6, 7, 1000, 7] {
-        c.picture(age);
+    assert_eq!(c.at(500), (0.0, 0.0));
+    (0..100).for_each(|n| c.picture(n, 1000 + 6 * n, 1008 + 6 * n));
+    let (period, lag) = c.pace();
+    assert!(
+        (period - 3.0).abs() < 0.05 && (lag - 4.0).abs() < 0.1,
+        "{period} {lag}"
+    );
+    // As it is, a third and two thirds later; a picture that does not come is waited for at two pictures.
+    let last = 1000 + 6 * 99;
+    for (age, want) in [
+        (4, 0.0),
+        (5, 0.333),
+        (6, 0.667),
+        (30, AHEAD_MOST),
+        (900, 0.0),
+    ] {
+        let (part, frames) = c.at(last + 2 * age);
+        assert!((part - want).abs() < 0.03, "{age}: {part}");
+        assert!((frames - want * 3.0).abs() < 0.1, "{age}: {frames}");
     }
-    assert_eq!(c.usual(), 6);
-    (0..60).for_each(|_| c.picture(8));
-    assert_eq!(c.usual(), 8);
-    // Ages that go between two do not make it go between them.
-    let mut seen = Vec::new();
-    for n in 0..200 {
-        c.picture(8 + n % 2);
-        seen.push(c.usual());
+    // One that took 9 headset frames, not 3: all of it is taken at once but the last one, of which 0.15 is (as
+    // of any uneven count), so it stands 0.85 before its pose and is 8.15 after the one before.
+    c.picture(100, last + 18, last + 26);
+    let (part, _) = c.at(last + 26 + 6);
+    assert!((part - (3.0 + 0.85) / 8.15).abs() < 0.03, "{part}");
+    c.picture(101, last + 24, last + 32);
+    let (part, _) = c.at(last + 34);
+    assert!((part - (1.0 + 0.72) / 3.13).abs() < 0.03, "{part}");
+    // The same one again changes nothing.
+    let was = c.at(last + 36);
+    c.picture(101, last + 24, last + 36);
+    assert_eq!(c.at(last + 36), was);
+    // One of long before, one of long after, and a game that stood still.
+    for (stamp, seq, now) in [(90, 4000, 4008), (300, 9000, 9008)] {
+        c.picture(stamp, seq, now);
+        assert_eq!(c.at(now), (0.0, 0.0), "{stamp}");
     }
-    seen.dedup();
-    assert!(seen.len() <= 2, "{seen:?}");
+    c.picture(301, 9006, 9006 + 400);
+    assert_eq!(c.at(9406), (0.0, 0.0));
 }
 
 // --- The passes ------------------------------------------------------------------------------------------
@@ -538,7 +599,8 @@ fn the_next_picture_is_told_from_the_last() {
             }
         }
 
-        for part in [0.5f32, 1.0] {
+        // (Below 0: before the picture, as the clock asks for when one came early.)
+        for part in [-0.5f32, 0.5, 1.0, 1.5] {
             let (made, depth) = card.moved(&frame, &pair, &pair.later(part, [0.0; 3]).unwrap());
             // (The head's turn is the headset's: the real one is that of the same turn.)
             let t = 1.0 + part;
@@ -592,13 +654,18 @@ fn the_next_picture_is_told_from_the_last() {
                 );
                 assert!(moved / n < 6.0, "{}", moved / n);
             }
-            assert_eq!(ghosts, 0);
+            // (Further on than one picture a few pixels at a corner of the board's gap still are: 3 of 74000.)
+            assert!(ghosts <= if part > 1.0 { 5 } else { 0 }, "{ghosts}");
             // The depth goes with the colours: the board's is where the board is.
+            // (Further on than one picture its outermost point is not: the board grows as one comes nearer.)
             let mut agree = [0u32; 2];
             for y in 2..UH - 2 {
                 for x in 2..UW - 2 {
                     let (p, what) = Scene::hit(&real, t, Scene::point(x, y));
-                    if what == Thing::Board {
+                    let inner = [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
+                        .iter()
+                        .all(|(x, y)| Scene::hit(&real, t, Scene::point(*x, *y)).1 == Thing::Board);
+                    if what == Thing::Board && (inner || part <= 1.0) {
                         let d = Scene::place(&real, p).1;
                         agree[0] += 1;
                         agree[1] += u32::from((depth[y * DW + x] - d).abs() < d * 0.1);

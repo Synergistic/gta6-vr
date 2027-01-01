@@ -280,12 +280,14 @@ pub(crate) static VIEW_UNKNOWN: AtomicU64 = AtomicU64::new(0);
 /// already the next one, of the other eye: in a cutscene each eye got the other's picture by turns, and
 /// the whole view shook. The engine hands Ray Reconstruction the camera it drew with, and the mod wrote
 /// the one of each frame (`cam.rs`). Without that camera: `newest`, as before.
+///
+/// Also when a picture is for both eyes: in a recording of a truck followed with the head, one picture had the
+/// head pose and camera of the next, and the whole street stood 3.5 degrees off for as long as it was shown.
 unsafe fn drawn_frame(
     params: *const c_void,
     newest: Option<crate::shm::GameFrame>,
 ) -> Option<crate::shm::GameFrame> {
-    // (No eye: the picture is the same for both, nothing to mix up.)
-    let Some(f) = newest.filter(|f| f.eye != 0 && f.count != 0) else {
+    let Some(f) = newest.filter(|f| f.count != 0) else {
         return newest;
     };
     if !crate::config::get().label_by_draw {

@@ -13,8 +13,8 @@
 //!   street: moved on it is nearer to the next picture, but small faults show along its edges.
 //! * Where a near thing went from, what is beside the gap shows.
 //!
-//! [`Pair`] is two pictures in a row and what may be done with them, [`Clock`] how much later a headset frame
-//! is. The work on the card is in `ahead.hlsl`, four passes into textures of our own; the eyes' pictures are
+//! [`Pair`] is two pictures in a row and what may be done with them, [`Clock`] which moment a headset
+//! frame shows. The work on the card is in `ahead.hlsl`, four passes into textures of our own; the eyes' pictures are
 //! then drawn from those as from the game's. Any doubt: nothing is moved, and the last picture stays.
 
 use std::mem::ManuallyDrop;
@@ -43,6 +43,12 @@ const TURN_LEAST_DEG: [f32; 2] = [0.05, 0.15];
 const HEAD_MOST_M: f32 = 0.3;
 /// With `true`, things nearer than this (m) that move by themselves stay as they are.
 const HELD_M: f32 = 1.0;
+/// Pictures: what stands still is moved on by no more than this (the cameras tell it well), and what moves by
+/// itself by no more than that (it may turn or brake).
+const AHEAD_MOST: f32 = 2.0;
+const OWN_AHEAD_MOST: f32 = 1.5;
+/// And back by no more than one: until there its motion says where all was.
+const BACK_MOST: f32 = 1.0;
 /// Headset frames between two pictures of the game: more is no steady game.
 const FRAMES_MOST: u32 = 12;
 
@@ -130,8 +136,6 @@ pub(crate) struct Pair {
     axis: V3,
     angle: f32,
     way: V3,
-    /// Headset frames between them.
-    pub frames: u32,
 }
 
 /// The later picture's camera, and the pose it is shown with.
@@ -196,7 +200,6 @@ impl Pair {
             axis,
             angle: angle * counts,
             way: less(step, head),
-            frames,
         })
     }
 
@@ -225,76 +228,121 @@ impl Pair {
         })
     }
 
-    /// The number of the head pose `frames` headset frames after this picture's.
-    pub(crate) fn seq_after(&self, frames: u32) -> u32 {
-        self.now.seq.wrapping_add(2 * frames)
-    }
-
     pub(crate) fn head(&self) -> V3 {
         self.now.head.p
     }
 }
 
-/// How old pictures usually are when they are first shown, in headset frames: a picture of that age is shown as
-/// it is, and every headset frame after that is one later. So things are always shown as long after the game
-/// drew them, whatever a single picture took.
-#[derive(Debug, Default)]
+/// Which moment of the game a headset frame shows, so that all goes on by the same step in each.
+///
+/// The game's pictures come unevenly (at 40 a second 2, 2 and 3 headset frames apart), and so do the numbers of
+/// their head poses; but what moves in them goes on by nearly the same step from each to the next (a taxi in a
+/// recording at 33 a second: 0.212, 0.214, 0.215, 0.217 m, with 3, 3, 3 and 2 headset frames between). So the
+/// pictures are laid on an even line of time, which follows their numbers slowly, and a headset frame shows the
+/// moment that is always the same while before its own (`lag`): a little before the picture it has, or after it.
+/// Any other step is seen twice by an eye that follows the thing.
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Clock {
-    ages: [u8; Clock::KEPT],
-    count: usize,
-    usual: u32,
-    /// Another age has been the middle one for so many pictures in a row.
-    other: u32,
+    /// The newest picture, and the number of its head pose.
+    stamp: u32,
+    seq: u32,
+    /// Pictures since the line began (0: there is none).
+    count: u32,
+    /// Where the picture is on the line: headset frames after its head pose.
+    off: f32,
+    /// Headset frames from one picture to the next, and from the one before to this one.
+    period: f32,
+    step: f32,
+    lag: f32,
+    /// How old the last pictures were when they came, from their places on the line.
+    ages: [f32; Clock::KEPT],
 }
 
 impl Clock {
     const KEPT: usize = 32;
-    /// Pictures in a row that must agree before the usual age changes: each change is a small jump.
-    const AGREE: u32 = 16;
+    /// How much of a picture's distance from where it was to be moves the line, and its period.
+    const FOLLOW: [f32; 2] = [0.15, 0.01];
+    /// The same for the first pictures (the period: until it is about known).
+    const AT_FIRST: (u32, f32) = (20, 0.05);
+    /// Nearer than this (headset frames) it is the uneven count; what is over is a picture that took longer.
+    const UNEVEN: f32 = 1.0;
+    /// The lag changes by no more than this a picture, which nobody sees.
+    const LAG_STEP: f32 = 0.03;
+    /// Older pictures, or more of them left out, are a stop: the line begins anew.
     const AGE_MOST: u32 = 63;
+    const LEFT_OUT_MOST: u32 = 8;
 
-    /// A new picture is shown, this old. (One far too old is a hitch's, and says nothing.)
-    pub(crate) fn picture(&mut self, age: u32) {
+    /// The picture `stamp` of the game, drawn with the head pose `seq`, is first shown in the headset frame of the
+    /// head pose `now`.
+    pub(crate) fn picture(&mut self, stamp: u32, seq: u32, now: u32) {
+        let age = now.wrapping_sub(seq) / 2;
+        let (on, frames) = (
+            stamp.wrapping_sub(self.stamp),
+            seq.wrapping_sub(self.seq) / 2,
+        );
         if age > Self::AGE_MOST {
+            self.count = 0;
             return;
         }
-        self.ages[self.count % Self::KEPT] = age as u8;
-        self.count += 1;
-        let n = self.count.min(Self::KEPT);
-        let mut of_age = [0u8; Self::AGE_MOST as usize + 1];
-        for a in &self.ages[..n] {
-            of_age[*a as usize] += 1;
+        if self.count > 0 && on == 0 {
+            return; // (Told twice: the line has it.)
         }
-        let mut sum = 0;
-        let middle = of_age
-            .iter()
-            .position(|c| {
-                sum += *c as usize;
-                sum * 2 > n
-            })
-            .unwrap_or(0) as u32;
-        if middle == self.usual {
-            self.other = 0;
-            return;
+        let goes_on = (1..=Self::LEFT_OUT_MOST).contains(&on) && frames <= Self::AGE_MOST;
+        if self.count == 0 || !goes_on {
+            let period = if self.count == 0 { 3.0 } else { self.period };
+            *self = Clock {
+                period,
+                step: period,
+                ..Default::default()
+            };
+        } else {
+            let to_be = self.off + self.period * on as f32 - frames as f32;
+            let near = (-to_be).clamp(-Self::UNEVEN, Self::UNEVEN);
+            let moved = Self::FOLLOW[0] * near + (-to_be - near);
+            let (first, fast) = Self::AT_FIRST;
+            let follow = if self.count < first {
+                fast
+            } else {
+                Self::FOLLOW[1]
+            };
+            self.off = to_be + moved;
+            self.period = (self.period + follow * near).clamp(0.9, 12.0);
+            self.step = (self.period + moved).max(0.5 * self.period);
         }
-        self.other += 1;
-        if self.other >= Self::AGREE || self.count <= Self::AGREE as usize {
-            self.usual = middle;
-            self.other = 0;
-        }
+        (self.stamp, self.seq) = (stamp, seq);
+        self.ages[self.count as usize % Self::KEPT] = age as f32 - self.off;
+        self.count = self.count.wrapping_add(1).max(1);
+        let n = (self.count as usize).min(Self::KEPT);
+        let mut ages = self.ages;
+        ages[..n].sort_unstable_by(f32::total_cmp);
+        let middle = ages[n / 2];
+        self.lag = if self.count <= 16 {
+            middle
+        } else {
+            self.lag + (middle - self.lag).clamp(-Self::LAG_STEP, Self::LAG_STEP)
+        };
     }
 
-    /// Headset frames after the picture's own for one shown at this age; `frames`: to the next picture, which
-    /// is as far as it goes (a late picture is waited for there, and nothing goes back).
-    pub(crate) fn after(&self, age: u32, frames: u32) -> u32 {
-        if age > 10_000 {
-            return 0;
+    /// What the headset frame of the head pose `now` shows: how much later than the newest picture (parts of a
+    /// picture; below 0: before it), and the same moment in headset frames after that picture's head pose.
+    pub(crate) fn at(&self, now: u32) -> (f32, f32) {
+        let age = now.wrapping_sub(self.seq) / 2;
+        if self.count == 0 || age > 2 * Self::AGE_MOST {
+            return (0.0, 0.0);
         }
-        age.saturating_sub(self.usual).min(frames)
+        let later = (age as f32 - self.off - self.lag) / self.step;
+        let part = later.clamp(-BACK_MOST, AHEAD_MOST);
+        (part, part * self.step + self.off)
     }
 
-    pub(crate) fn usual(&self) -> u32 {
-        self.usual
+    /// Headset frames between two pictures on the line, and how old what is shown is.
+    pub(crate) fn pace(&self) -> (f32, f32) {
+        (self.period, self.lag)
+    }
+
+    /// `part` of a picture, in headset frames.
+    pub(crate) fn frames(&self, part: f32) -> f32 {
+        part * self.step
     }
 }
 
@@ -504,7 +552,7 @@ impl Ahead {
             jitter: depth.jitter.map(|j| j.clamp(-1.0, 1.0)),
             motion_scale: depth.mv_scale,
             near: cam.near,
-            part: later.part,
+            part: later.part.min(OWN_AHEAD_MOST),
             leads: leads as f32,
             held: if later.held { HELD_M } else { 0.0 },
         };
