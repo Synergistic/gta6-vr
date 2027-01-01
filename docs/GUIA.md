@@ -263,7 +263,8 @@ La primera página tiene lo que más se usa; cada página se abre en la fila con
 | Página | Qué se ajusta |
 |---|---|
 | Primera página | **VR on** (como Num 0), **Recenter** (hacia donde miras pasa a ser «el frente», como Num 5), **Controls** (Motion o Gamepad), las páginas Picture, On foot, Vehicles y Settings, y **Exit game** (salir del juego) |
-| Picture | Profundidad 3D y su fuerza, más relieve a lo lejos (**More depth far away**), y el ancho, el alto y la parte de arriba de la vista |
+| Picture | Profundidad 3D y su fuerza, más relieve a lo lejos (**More depth far away**), el centro nítido (**Sharp middle**) y dónde va la parte nítida (**Sharp part follows**) |
+| Picture > Size of the view | El ancho, el alto y la parte de arriba de la vista |
 | On foot | A pie: cámara (**Camera on foot**: primera o tercera persona), giro (suave, o a saltos de 15° a 90°), mirar atrás, el cuerpo sigue a la vista y mirar alrededor al correr |
 | On foot > Third person view | Distancia, altura y lado |
 | Vehicles | Cámara (**Camera in vehicles**: primera o tercera persona), altura del asiento, asiento adelante y viaje estable (**Steady ride**) |
@@ -284,7 +285,8 @@ La primera página tiene lo que más se usa; cada página se abre en la fila con
 
 Algunas de estas filas:
 
-- **Picture > Width of the view** y **Height of the view** son cuánto dibuja el juego: 1.00 es lo que ven tus ojos. Más bajo es más nítido, y por debajo de 1.00 sale negro a los lados, o arriba y abajo. **Top of the view** recorta solo por arriba: prueba 0.80. *Esta última de momento solo está compilada: aún no se ha probado con unas gafas.*
+- **Picture > Sharp middle** da todo el detalle a una parte de la imagen y menos a los bordes, con menos trabajo para la tarjeta gráfica. **Sharp part follows** dice dónde va esa parte: en el centro de la imagen, de frente o donde miras (para esto hace falta compartir el seguimiento de los ojos en SteamVR, en los ajustes de Steam Link).
+- **Picture > Size of the view > Width of the view** y **Height of the view** son cuánto dibuja el juego: 1.00 es lo que ven tus ojos. Más bajo es más nítido, y por debajo de 1.00 sale negro a los lados, o arriba y abajo. **Top of the view** recorta solo por arriba: prueba 0.80. *Esta última de momento solo está compilada: aún no se ha probado con unas gafas.*
 - **Vehicles > Seat height:** bájalo si miras por la parte de arriba del parabrisas, y después recentra.
 - **Exit game** cierra el juego desde las gafas. Pregunta dos veces: pulsa A y, un momento después, otra vez A. El juego se cierra tal como está, así que guarda antes.
 - **Settings > Advanced** es solo para cuando algo se ve o funciona mal, y es mejor no tocarlo. **Picture size** es para cuando el mundo se mueve contigo o contra ti al girar la cabeza. **Extra width in turns** dibuja más ancho mientras giras rápido la cabeza, y solo en los giros que lo necesitan (`square_turn_need = false` en `vivr_host.toml`: en todos): más es menos negro en el borde.
@@ -388,7 +390,7 @@ Los de este proyecto están en el README, en [Status](../README.md#status) y en 
 | Los mandos no hacen nada | Ten las gafas puestas y cierra el menú de Steam: con él abierto el juego se ve pero no recibe los mandos. En VODKA, puede que el emulador lea los mandos con `SDL3.dll`: ábrelo con el lanzador o con `play_vr_vodka.cmd`, o define la variable de entorno `LARP_SDL=0` (VODKA 0.7.7 o posterior), o saca `SDL3.dll` de la carpeta de VODKA. |
 | La imagen tiembla o se ve doble | Apaga la generación de fotogramas en el emulador (F10). |
 | Todo parece demasiado grande o con zoom | Menú VR > **Picture** > **3D depth** (necesita DLSS como escalador del emulador). Si el mundo se mueve contigo o contra ti al girar la cabeza: **Settings** > **Advanced** > **Picture size**. |
-| La imagen se ve blanda, o los extremos quedan negros | Menú VR > **Picture** > **Width of the view**: bájalo para una imagen más nítida; por debajo de 1.00 los extremos quedan negros. |
+| La imagen se ve blanda, o los extremos quedan negros | Menú VR > **Picture** > **Size of the view** > **Width of the view**: bájalo para una imagen más nítida; por debajo de 1.00 los extremos quedan negros. |
 | En un vehículo miras por la parte de arriba del parabrisas | Menú VR > **Vehicles** > **Seat height**: bájalo y después recentra. |
 | Las manos o el cuerpo no te cuadran | Menú VR > **Settings** > **Body** > **Calibrate**, y luego ajusta allí **Arm length** con una cinta métrica. |
 | La vista mira hacia otro lado | Menú VR > **Recenter**, o Num 5. |

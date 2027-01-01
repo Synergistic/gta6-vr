@@ -207,6 +207,7 @@ const AIMING: u8 = 15;
 const HANDS_PAGE: u8 = 16;
 const CONTROLLERS: u8 = 17;
 const ADVANCED: u8 = 18;
+const VIEW_SIZE: u8 = 19;
 
 /// What is changed in play is on the first page or one page from it; what is set once is under
 /// "Settings". A page has at most the rows seen at once at the "Large" size (6), so that it does
@@ -289,6 +290,10 @@ static PAGES: &[Page] = &[
         title: "Advanced",
         rows: ADVANCED_ROWS,
     },
+    Page {
+        title: "Size of the view",
+        rows: VIEW_SIZE_ROWS,
+    },
 ];
 
 const H: Src = Src::Host;
@@ -309,7 +314,7 @@ static MAIN_ROWS: &[Item] = &[
         "Sit or stand as you play, look straight ahead and press A: that way is now ahead."),
     pick("Controls", "control_mode", M, &[("Motion", 0.0, "motion"), ("Gamepad", 1.0, "gamepad")], 0.0,
         "Motion: your hands play. Gamepad: the game's own buttons, on these controllers or a gamepad, and no hand gestures."),
-    page("Picture", PICTURE, "3D depth, and how wide and high the game draws."),
+    page("Picture", PICTURE, "3D depth, the sharp part, and how wide and high the game draws."),
     page("On foot", FOOT, "First or third person, turning and walking."),
     page("Vehicles", VEHICLES, "First or third person, your seat, a steadier ride, steering by hand."),
     page("Settings", SETTINGS, "HUD, body, weapons, hands and controllers: what you set once."),
@@ -322,11 +327,22 @@ static PICTURE_ROWS: &[Item] = &[
         "How deep the 3D looks. 0 is flat, 1 is as in real life."),
     flag("More depth far away", "stereo_far_depth", H, false,
         "More depth on people and streets, about the same on your hands. Does nothing at strength 0."),
-    num("Width of the view", "square_margin", H, (0.70, 1.50, 0.05, 2), "x", 1.2,
+    page("Size of the view", VIEW_SIZE, "How wide and high the game draws. Less is sharper."),
+    // (In the file the box's width, 0.3 to 0.7: another one reads as On and stays until this is changed.)
+    pick("Sharp middle", "dlss_center", H, &[("Off", 0.0, "0"), ("On", 0.5, "0.5")], 0.0,
+        "Full detail only in one part of the picture, and less at the edges: less work for the graphics card."),
+    pick("Sharp part follows", "dlss_center_follow", H,
+        &[("Picture's middle", 0.0, "off"), ("Straight ahead", 1.0, "ahead"), ("Where I look", 2.0, "eyes")], 0.0,
+        "Where the sharp part of the picture sits. Where I look needs eye tracking shared in SteamVR (Steam Link settings)."),
+];
+
+static VIEW_SIZE_ROWS: &[Item] = &[
+    num("Width of the view", "square_margin", H, (0.50, 1.50, 0.02, 2), "x", 1.2,
         "How wide the game draws: 1.00 is what your eyes see. Lower is sharper, but under 1.00 the sides are black."),
-    num("Height of the view", "fov_margin", H, (0.80, 1.50, 0.01, 2), "x", 1.10,
+    // (Three decimals: a value set by hand, such as 0.933, is shown as it is.)
+    num("Height of the view", "fov_margin", H, (0.80, 1.50, 0.005, 3), "x", 1.10,
         "How high the game draws: 1.00 is what your eyes see. Lower is sharper, but black shows above and below."),
-    num("Top of the view", "view_top", H, (0.60, 1.00, 0.05, 2), "x", 1.0,
+    num("Top of the view", "view_top", H, (0.40, 1.00, 0.05, 2), "x", 1.0,
         "How much of the view above the middle is drawn. Lower cuts only the top and makes the rest sharper."),
 ];
 
@@ -2669,9 +2685,11 @@ mod tests {
         assert_eq!(fmt_num(-0.0001, 2, false), "0.00");
         assert_eq!(fmt_num(-0.15, 2, false), "-0.15");
         let it = row("fov_margin");
-        assert_eq!(shown(it, 1.10), "‹ 1.10x ›");
-        assert_eq!(shown(it, 1.50), "‹ 1.50x  ");
-        assert_eq!(file_word(it, 1.1), "1.10");
+        assert_eq!(shown(it, 1.10), "‹ 1.100x ›");
+        assert_eq!(shown(it, 1.50), "‹ 1.500x  ");
+        assert_eq!(file_word(it, 1.1), "1.100");
+        // A value set by hand is shown as it is.
+        assert_eq!(shown(it, 0.933), "‹ 0.933x ›");
     }
 
     #[test]

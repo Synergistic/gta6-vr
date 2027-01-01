@@ -410,7 +410,8 @@ The first page has what is used most; a page is opened from the row of its name.
 | Page | What you set there |
 |------|--------------------|
 | First page | VR on (as Numpad0), **Recenter** (where you look becomes "ahead", as Numpad5), **Controls** (Motion or Gamepad), the pages Picture, On foot, Vehicles and Settings, and **Exit game** |
-| Picture | 3D depth, depth strength, more depth far away, width, height and top of the view |
+| Picture | 3D depth, depth strength, more depth far away, sharp middle, sharp part follows |
+| Picture > Size of the view | Width, height and top of the view |
 | On foot | Camera on foot (first or third person), turn (smooth, or snap turns of 15° to 90°), look back, body follows view, look while running |
 | On foot > Third person view | Distance, height, to the side |
 | Vehicles | Camera in vehicles (first or third person), seat height, seat forward, steady ride |
@@ -431,7 +432,10 @@ The first page has what is used most; a page is opened from the row of its name.
 
 Some of these rows:
 
-- **Picture > Width of the view** and **Height of the view** are how much the game draws: 1.00 is what your
+- **Picture > Sharp middle** gives full detail to one part of the picture and less to the edges, for less work
+  on the graphics card. **Sharp part follows** says where that part sits: the picture's middle, straight ahead,
+  or where you look (this needs eye tracking shared in SteamVR, in Steam Link's settings).
+- **Picture > Size of the view > Width of the view** and **Height of the view** are how much the game draws: 1.00 is what your
   eyes see. Lower is sharper, and under 1.00 black shows at the sides, or at the top and bottom. **Top of
   the view** cuts only the top: try 0.80. *"Top of the view" is built only so far: not yet tried in a
   headset.*
@@ -573,7 +577,7 @@ the clothes stay and can be in the way.
 | The controllers do nothing | Keep the headset on and close the Steam menu: with it open the game is shown but does not get the controllers. On VODKA, the emulator may be reading pads through `SDL3.dll`: start it with the launcher or `play_vr_vodka.cmd`, or set the environment variable `LARP_SDL=0` (VODKA 0.7.7 or newer), or move `SDL3.dll` out of the VODKA folder. |
 | The picture shakes or doubles | Frame generation off in the emulator (F10). |
 | The world feels too big or zoomed | Menu > Picture > "3D depth" (needs DLSS as the emulator's upscaler). If the world moves with you or against you when you turn your head: Settings > Advanced > "Picture size". |
-| The picture is soft, or the far sides are black | Menu > Picture > "Width of the view": lower it for a sharper picture; under 1.00 the far sides are black. |
+| The picture is soft, or the far sides are black | Menu > Picture > Size of the view > "Width of the view": lower it for a sharper picture; under 1.00 the far sides are black. |
 | In a vehicle you look out at the top of the windscreen | Menu > Vehicles > "Seat height": lower it, then recenter. |
 | Hands or body don't fit you | Menu > Settings > Body > Calibrate, then fine-tune "Arm length" there with a tape measure. |
 | The view points the wrong way | Menu > Recenter, or Numpad5. |

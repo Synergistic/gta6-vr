@@ -174,7 +174,7 @@ Some of them:
 | `veh_eye_up`, `veh_eye_forward` | `vivr.toml` | Where your eyes sit in a vehicle (the menu's seat height). |
 | `square_margin` (1.2) | `vivr_host.toml` | How much wider than your eyes see the game draws to the sides, 0.7 to 1.5. Lower is sharper. Under 1.0 the far sides are always black, as in a diving mask. |
 | `square_turn_need` (on) | `vivr_host.toml` | The game draws wider only in head turns that need it, so slow looking around stays sharp. A little black may show at the edge if `square_margin` is near 1. `false`: wider in every turn. |
-| `view_top` (1.0) | `vivr_host.toml` | The part of the view above the middle that the game draws, 0.6 to 1.0. Lower cuts only the top and makes the rest sharper. Menu > Picture > "Top of the view". Builds only so far. |
+| `view_top` (1.0) | `vivr_host.toml` | The part of the view above the middle that the game draws, 0.6 to 1.0. Lower cuts only the top and makes the rest sharper. Menu > Picture > Size of the view > "Top of the view". Builds only so far. |
 | `stereo_far_depth` (off) | `vivr_host.toml` | With 3D depth: more depth on people, cars and streets, about the same on your hands. Menu > Picture > "More depth far away". |
 | `stereo_quick` (on) | `vivr_host.toml` | The two eyes' pictures for about a fifth of the graphics card's work, with the same result. `false`: the older way, to compare. |
 | `control_mode` (`"motion"`) | `vivr.toml` | `"gamepad"`: the game's own buttons and no hand gestures. The mod copies it into `vivr_host.toml`. |
