@@ -119,6 +119,91 @@ fn a_box_that_follows_starts_and_ends_where_the_other_was() {
     );
 }
 
+/// All the way from the headset thread to the box, with the camera as the game leaves it in the mod's block:
+/// what stood after its rows once refused them all, and the box never moved.
+#[test]
+fn a_gaze_to_the_side_moves_the_box() {
+    use std::f32::consts::FRAC_1_SQRT_2;
+    let s = sizes([1280, 800], [2560, 1600], 0.5, 1.0).unwrap();
+    let cfg = config::Config {
+        dlss_center: 0.5,
+        dlss_center_follow: CenterFollow::Eyes,
+        ..config::Config::DEFAULT
+    };
+    // The head is turned 90 degrees to the left.
+    let q = [0.0, FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2];
+    // Ahead of it, and `degrees` to its right and up.
+    let towards = |right: f32, up: f32| {
+        let (x, y) = (right.to_radians().tan(), up.to_radians().tan());
+        let n = (x * x + y * y + 1.0).sqrt();
+        math::rotate(q, [x / n, y / n, -1.0 / n])
+    };
+    let mut cam = camera([3.0, 4.0, 1.7], 0.0, 0.0);
+    (cam.eye, cam.fov_deg, cam.aspect, cam.shift) = (0, 91.3, 1.242, [0.0, -0.212]);
+    let mut side = Side {
+        two: None,
+        held: None,
+        follow: gaze::Follow::NEW,
+        last: None,
+        soft: 0,
+        turn: 0,
+        own_stale: false,
+        stale: false,
+    };
+    let mut picture = |n: u32, gaze: Option<[f32; 3]>| {
+        let (count, seq) = (7000 + n, 90_000 + 6 * n);
+        gaze::head(seq, q);
+        gaze::gaze(gaze, i64::from(n) * 30_000_000, std::time::Instant::now());
+        cam.pose_seq = seq;
+        cam::tests::told(count, &cam, [0x3D2E_9A2B, 0, 0, 0xFFE1_FFDF]);
+        let c = camera_of(count).expect("the camera is taken");
+        let at = follow(&mut side, &cfg, &s, Some(&c), false);
+        let from = [0, 1].map(|i| span(s.render[i], s.out[i], at[i], 0.5).from);
+        let (by, strength, anew) = carry(&mut side, from, true, &s, n == 0);
+        (from, by, strength, anew)
+    };
+    let counts = || {
+        [
+            &gaze::LOOKED,
+            &gaze::ASIDE[0],
+            &gaze::ASIDE[1],
+            &gaze::STEPS,
+            &gaze::JUMPS,
+        ]
+        .map(|n| n.load(Ordering::Relaxed))
+    };
+    let before = counts();
+    // Straight ahead is above the middle of a view without its top (`view_top`).
+    let ahead = picture(0, Some(towards(0.0, 0.0)));
+    assert!(ahead.0[1] < 200 - 60, "{ahead:?}");
+    assert_eq!(picture(1, Some(towards(1.0, -1.0))).0, ahead.0);
+    // To a sign 25 degrees to the right: once there, a jump that way, nothing begun anew.
+    let mut last = ahead;
+    for n in 2..6 {
+        last = picture(n, Some(towards(25.0, 0.0)));
+    }
+    assert!(
+        last.0[0] > ahead.0[0] + 150 && last.0[1].abs_diff(ahead.0[1]) <= 12,
+        "{last:?}"
+    );
+    // Half of that way back, by steps.
+    for n in 6..40 {
+        let now = picture(n, Some(towards(14.0, 0.0)));
+        assert!(now.0[0] <= last.0[0] && !now.3 && now.2 == 1.0, "{now:?}");
+        last = now;
+    }
+    assert!(last.0[0] > ahead.0[0] + 50);
+    let now = counts();
+    let by: [u64; 5] = std::array::from_fn(|i| now[i] - before[i]);
+    // (Other tests have a box that moves too.)
+    assert_eq!(by[..3], [40, 38, 4]);
+    assert!(by[3] >= 2 && by[4] >= 1, "{by:?}");
+    // No gaze: counted as that.
+    let old = gaze::NOT[Why::TooOld as usize].load(Ordering::Relaxed);
+    picture(40, None);
+    assert!(gaze::NOT[Why::TooOld as usize].load(Ordering::Relaxed) > old);
+}
+
 #[test]
 fn the_pixel_taken_has_its_offset() {
     for jitter in [[0.0, 0.0], [0.49, -0.5], [-0.31, 0.2]] {

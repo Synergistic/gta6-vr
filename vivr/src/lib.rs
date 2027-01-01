@@ -1214,6 +1214,57 @@ fn eye_on_ped(ped: usize, drawn: Vec3) -> Vec3 {
 }
 
 /// The player lies on the ground (a ragdoll: its axes lie down with it), not swimming.
+/// (`veh_entry_view`) What the log is told of one getting in (`Frame::entry_told`; us, 0: not).
+#[derive(Clone, Copy)]
+struct EntryLog {
+    /// The last press of the enter button on foot, and whether a vehicle was near then.
+    press_us: u64,
+    near: bool,
+    /// The part at the door, once it ended.
+    door: Option<car::DoorTimes>,
+    /// The character in the vehicle (the game's word).
+    in_us: u64,
+    /// The game's on-foot task first seen gone after the press.
+    task_gone_us: u64,
+}
+
+impl EntryLog {
+    const NEW: EntryLog = EntryLog {
+        press_us: 0,
+        near: false,
+        door: None,
+        in_us: 0,
+        task_gone_us: 0,
+    };
+}
+
+/// The on-foot tasks are gone through this many times a session (pedask.rs `Sweep`).
+const FOOT_SWEEPS: u32 = 20;
+/// (`veh_exit_out`) The vehicle left is the one of this call (us), and the button for getting
+/// out counts this long (us).
+const EXIT_FRESH_US: u64 = 500_000;
+const EXIT_ASKED_US: u64 = 6_000_000;
+
+/// The live vehicle nearest to `at` within `most` m (of its own place), with its pool slot.
+/// Goes through the game's vehicles (a list is made): once a press of the enter button, not at
+/// every call.
+fn nearest_vehicle(at: Vec3, most: f32) -> Option<(usize, u32)> {
+    use viper_rt::engine::{self, Pool};
+    let mut best: Option<(usize, f32)> = None;
+    for veh in Pool::Vehicles.live() {
+        if !engine::plausible(veh) {
+            continue;
+        }
+        // SAFETY: a live object of the vehicle pool.
+        let d = (unsafe { engine::position(veh) } - at).length();
+        if d.is_finite() && d <= most && best.is_none_or(|(_, b)| d < b) {
+            best = Some((veh, d));
+        }
+    }
+    let (veh, _) = best?;
+    Some((veh, Pool::Vehicles.slot_of(veh)?))
+}
+
 fn lying_down(ped: usize, on_foot: bool, now_us: u64) -> bool {
     // SAFETY: `ped` is the live local player ped (checked by the callers).
     on_foot
@@ -1849,6 +1900,10 @@ struct Config {
     /// seen from behind, with the view from behind's own distances; seated and on foot the view
     /// is the player's own choice.
     veh_entry_third: bool,
+    /// (`veh_exit_out`, car.rs `exit_outward`) Getting out of a car by the player's own button is
+    /// seen with the own eyes, the view's heading put facing away from the vehicle at once and
+    /// left there (the head turns on top of it as always); never from behind.
+    veh_exit_out: bool,
     /// (`veh_ride`, bumps.rs) Seated in first person: how much of the vehicle's fast shake is
     /// taken out of the view (off, low, medium, high). Never the headset's own rotation.
     veh_ride: u8,
@@ -2047,6 +2102,7 @@ impl Config {
         veh_entry_hide: true,
         veh_ride: bumps::MEDIUM,
         veh_entry_third: false,
+        veh_exit_out: false,
         pad_look: false,
         body_with_view: None,
         veh_calm_entry: true,
@@ -2248,6 +2304,7 @@ impl Config {
                 .setting("veh_entry_view")
                 .and_then(third::parse)
                 .unwrap_or(false),
+            veh_exit_out: bool_setting(m, "veh_exit_out", false),
             veh_ride: m
                 .setting("veh_ride")
                 .and_then(bumps::parse)
@@ -3009,6 +3066,18 @@ struct Frame {
     /// (`veh_entry_view`) Getting in or out is seen from behind now (car.rs).
     entry_view: car::EntryView,
     entry_view_on: bool,
+    /// (`veh_entry_view`) The part at the door (car.rs `EntryDoor`): the vehicle nearest at the
+    /// press of the enter button (with its pool slot, to tell it is still that one), what the
+    /// log is told of this getting in, and the tasks seen on foot and at the door (pedask.rs).
+    entry_door: car::EntryDoor,
+    door_veh: Option<(usize, u32)>,
+    entry_log: EntryLog,
+    tasks_foot: pedask::Sweep,
+    tasks_door: pedask::Sweep,
+    /// (`veh_exit_out`) The vehicle the character was in at the call before it was out (with its
+    /// pool slot and kind, and when), and when the enter button was last down in a vehicle.
+    left_veh: Option<(usize, u32, ride::Ride, u64)>,
+    exit_press_us: u64,
     /// (`pad_look`) The heading the left stick walks from in Gamepad mode, a line for the log
     /// when one ends, and what was last said of the host turning the stick.
     walk: padwalk::Travel,
@@ -3300,6 +3369,13 @@ impl Frame {
             bumps: bumps::Bumps::NEW,
             entry_view: car::EntryView::NEW,
             entry_view_on: false,
+            entry_door: car::EntryDoor::NEW,
+            door_veh: None,
+            entry_log: EntryLog::NEW,
+            tasks_foot: pedask::Sweep::NEW,
+            tasks_door: pedask::Sweep::NEW,
+            left_veh: None,
+            exit_press_us: 0,
             third_seated: false,
             walk: padwalk::Travel::NEW,
             walked: padwalk::Walked::NEW,
@@ -4134,7 +4210,31 @@ impl Frame {
             self.car_off = 0.0;
         }
         let (mut vf, mut by, mut rot) = make(self.car_off);
-        if switched && cfg.veh_keep_view && !cfg.veh_fade && !behind {
+        // (`veh_exit_out`) Out of a car by the player's own button: the view's heading faces away
+        // from it at once, and is left there while the character climbs out (the head's own turn
+        // is on top of it as always; the game's camera is turned under it as after any getting
+        // out, so nothing turns when that is over).
+        let mut faced = false;
+        if switched && veh_frame.is_none() && cfg.veh_exit_out && !self.third && !cfg.larpvr_view {
+            match self.exit_heading(now_us) {
+                Ok(out) => {
+                    let was = by;
+                    self.car_off = wrap_angle(out - body_yaw);
+                    (vf, by, rot) = make(self.car_off);
+                    self.aligning_since = now_us.max(1);
+                    self.prev_gp = Some(body_yaw);
+                    faced = true;
+                    self.car_say(alloc::format!(
+                        "vr car: veh_exit_out: the view faces away from the vehicle ({:.0} deg from the heading it had); the head turns on top of it, and the game's camera turns under it",
+                        wrap_angle(by - was).to_degrees()
+                    ));
+                }
+                Err(why) => self.car_say(alloc::format!(
+                    "vr car: veh_exit_out: the view is left as it was ({why})"
+                )),
+            }
+        }
+        if switched && cfg.veh_keep_view && !cfg.veh_fade && !behind && !faced {
             if let Some(v) = self.view_yaw {
                 // Getting in or out: the view keeps looking where it looked.
                 let d = wrap_angle(v - rot.yaw);
@@ -5616,6 +5716,11 @@ impl Frame {
         };
         // Read once per vehicle.
         if veh.unwrap_or(0) != self.ride_veh {
+            // (`veh_exit_out`) Out of it at this call: which it was.
+            self.left_veh = viper_rt::engine::Pool::Vehicles
+                .slot_of(self.ride_veh)
+                .filter(|_| veh.is_none() && self.ride_veh != 0)
+                .map(|slot| (self.ride_veh, slot, self.ride, now_us));
             self.ride_veh = veh.unwrap_or(0);
             pose::forget_own_hands();
             self.ride = ride::of(self.ride_veh);
@@ -6103,13 +6208,19 @@ impl Frame {
             .filter(|t| viper_rt::engine::local_ped() == t.ped)
         else {
             self.entry_view = car::EntryView::NEW;
+            self.entry_door = car::EntryDoor::NEW;
+            self.door_veh = None;
             self.entry_view_on = false;
             return false;
         };
+        let inside = self.car.is_inside();
+        // (`veh_exit_out`) The button for getting out, while seated.
+        if cfg.veh_exit_out && inside && control_now(viper::controls::ENTER) >= 0.5 {
+            self.exit_press_us = now_us.max(1);
+        }
         if !set && !self.entry_view_on {
             return false;
         }
-        let inside = self.car.is_inside();
         let veh = self.ride_veh;
         // SAFETY: inside the hook; the vehicle the game gave as the player's at the last call
         // (`cockpit_frame`), checked to read as an entity.
@@ -6119,28 +6230,244 @@ impl Frame {
             0.0
         };
         let held = |v: f32| v.is_finite() && v >= AIM_HELD;
+        let busy = set
+            && (held(control_now(viper::controls::AIM))
+                || held(control_now(viper::controls::ATTACK)));
+        // Whether the character sits still: its head bone. From behind nothing else reads it
+        // (`third_camera`); with the own eyes `follow_head` has just read it.
+        let head = if self.entry_view.getting_in() {
+            if self.third {
+                // SAFETY: inside the hook; `t.ped` is the local player's ped (checked above).
+                let _ = unsafe { self.follower.read(t.ped) };
+            }
+            self.follower.last.map(|(h, _)| h)
+        } else {
+            None
+        };
         let seen = car::EntrySeen {
             inside,
             engine: car::engine_on(),
             speed: if speed.is_finite() { speed } else { 0.0 },
             stands: !inside && t.on_foot && !self.car.following(now_us),
-            busy: set
-                && (held(control_now(viper::controls::AIM))
-                    || held(control_now(viper::controls::ATTACK))),
+            busy,
+            head,
+            out_first: cfg.veh_exit_out,
         };
-        let on = self.entry_view.step(set, seen, now_us);
+        let was_in = self.entry_view.getting_in();
+        let seated = self.entry_view.step(set, seen, now_us);
+        if set && self.entry_view.getting_in() && !was_in {
+            self.entry_log.in_us = now_us.max(1);
+        }
+        let at_door = self.entry_door_now(set, t, inside, busy, now_us);
+        let on = seated || at_door;
         if on != self.entry_view_on {
             self.entry_view_on = on;
             if cfg.veh_fade {
                 car::start_fade(now_us);
             }
-            self.car_say(String::from(if on {
-                "vr car: veh_entry_view: getting in or out is seen from behind"
-            } else {
+            self.car_say(String::from(if !on {
                 "vr car: veh_entry_view: over, the view is the player's own again"
+            } else if at_door {
+                "vr car: veh_entry_view: getting in is seen from behind, from the door on"
+            } else {
+                "vr car: veh_entry_view: getting in or out is seen from behind"
             }));
+            if !on {
+                self.entry_told(now_us);
+            }
         }
         on
+    }
+
+    /// (`veh_entry_view = "third"`) One hook call of the part at the door (car.rs `EntryDoor`):
+    /// the enter button, the vehicle nearest at its press and that vehicle's doors, whether the
+    /// character moves without the stick, and the game's on-foot task. The vehicles are gone
+    /// through once a press (not at every call); its doors are asked only from the press until
+    /// the character is in or it is given up.
+    fn entry_door_now(
+        &mut self,
+        set: bool,
+        t: Target,
+        inside: bool,
+        busy: bool,
+        now_us: u64,
+    ) -> bool {
+        use viper_rt::engine::{self, Pool};
+        let mut seen = car::DoorSeen {
+            pressed: false,
+            inside,
+            near: None,
+            door: 0.0,
+            stick: 0.0,
+            speed: 0.0,
+            task_gone: false,
+            busy,
+        };
+        if !set || !engine::plausible(t.ped) {
+            self.door_veh = None;
+            return self.entry_door.step(false, seen, now_us);
+        }
+        seen.pressed = control_now(viper::controls::ENTER) >= 0.5;
+        // SAFETY: inside the hook; the local player's ped (checked by the caller), plausible.
+        let at = unsafe { engine::position(t.ped) };
+        let press = self.entry_door.press_now(seen.pressed, inside);
+        if press {
+            // A new press on foot: the nearest vehicle, and a new page for the log.
+            self.door_veh = nearest_vehicle(at, car::DOOR_NEAR_M);
+            self.entry_log = EntryLog {
+                press_us: now_us.max(1),
+                near: self.door_veh.is_some(),
+                ..EntryLog::NEW
+            };
+            self.tasks_door = pedask::Sweep::NEW;
+        }
+        if let Some((veh, _)) = self.door_veh.filter(|(veh, slot)| {
+            (press || self.entry_door.watches()) && Pool::Vehicles.slot_of(*veh) == Some(*slot)
+        }) {
+            // SAFETY: a live vehicle (its pool slot is the one it had at the press).
+            let (vp, handle) = unsafe { (engine::position(veh), engine::script_handle(veh)) };
+            let d = (at - vp).length();
+            seen.near = d.is_finite().then_some(d);
+            // The four doors people get in by (front and rear, left and right).
+            for door in 0..4 {
+                let mut a = Args::new();
+                a.push_slots(&handle);
+                a.i32(door);
+                // SAFETY: GET_VEHICLE_DOOR_ANGLE_RATIO is `(Handle, i32) -> f32` (0 for a door
+                // the vehicle has not); called inside the hook, with LIVE set.
+                let open = unsafe { raw::call(&cmd::GET_VEHICLE_DOOR_ANGLE_RATIO, &a, 1) }.f32();
+                if open.is_finite() && open > seen.door {
+                    seen.door = open.min(1.0);
+                }
+            }
+            let (x, y) = stick_now();
+            let stick = libm::sqrtf(x * x + y * y);
+            seen.stick = if stick.is_finite() { stick } else { 1.0 };
+            // SAFETY: as above.
+            seen.speed = unsafe { engine::velocity(t.ped) }
+                .map(|v| libm::sqrtf(v.x * v.x + v.y * v.y))
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+            seen.task_gone = !inside && pedask::ROAMING.just_no();
+            if seen.task_gone && self.entry_log.task_gone_us == 0 {
+                self.entry_log.task_gone_us = now_us.max(1);
+            }
+        } else {
+            // (Gone, or nothing is going on: not looked at again.)
+            self.door_veh = None;
+        }
+        let on = self.entry_door.step(true, seen, now_us);
+        if on && !inside {
+            // What runs at the door, for the log (40 of the 800 a call: all in under a second).
+            // SAFETY: as above.
+            unsafe { self.tasks_door.step(t.ped, 40) };
+        } else if !self.entry_door.watches()
+            && !inside
+            && t.on_foot
+            && self.tasks_foot.passes < FOOT_SWEEPS
+            && pedask::ROAMING.yes(now_us)
+        {
+            // What runs on foot as always, to tell it from that (8 a call, a few times a session).
+            // SAFETY: as above.
+            unsafe { self.tasks_foot.step(t.ped, 8) };
+        }
+        if let Some(times) = self.entry_door.take() {
+            self.entry_log.door = Some(times);
+        }
+        on
+    }
+
+    /// The log's line of one getting in, when the view is the player's own again: how long after
+    /// the press the first sign came and which, when the character was in, when the view came
+    /// back, when the on-foot task went, and the tasks that ran at the door only. Once for each.
+    fn entry_told(&mut self, now_us: u64) {
+        let log = core::mem::replace(&mut self.entry_log, EntryLog::NEW);
+        if log.door.is_none() && log.in_us == 0 {
+            return;
+        }
+        let ms = |us: u64| us.saturating_sub(log.press_us) / 1000;
+        let mut line = String::from("vr car: entry: ");
+        if log.press_us == 0 {
+            line += "no press of the enter button was seen on foot";
+        } else if let Some(d) = log.door {
+            line += &alloc::format!(
+                "first sign {} ms after the press ({}), {} +{} ms",
+                ms(d.first_us),
+                car::sign_word(d.why),
+                car::end_word(d.end),
+                ms(d.end_us)
+            );
+        } else {
+            line += &alloc::format!(
+                "no sign at the door after the press ({})",
+                if log.near {
+                    "a vehicle was near"
+                } else {
+                    "no vehicle within 8 m of it"
+                }
+            );
+        }
+        if log.press_us != 0 {
+            if log.in_us != 0 && log.door.is_none_or(|d| d.end != car::END_IN) {
+                line += &alloc::format!(", in the vehicle +{} ms", ms(log.in_us));
+            }
+            line += &alloc::format!(", the view back +{} ms", ms(now_us));
+            line += &match log.task_gone_us {
+                0 => String::from(" | on-foot task 14 never seen gone at the door"),
+                t => alloc::format!(" | on-foot task 14 gone +{} ms", ms(t)),
+            };
+        }
+        let mut only = [0u16; 24];
+        let n = self.tasks_door.only_here(&self.tasks_foot, &mut only);
+        line += " | tasks on at the door and not on foot before:";
+        for task in &only[..n.min(only.len())] {
+            line += &alloc::format!(" {task}");
+        }
+        line += &alloc::format!(
+            " ({n}; asked {} times at the door, {} on foot)",
+            self.tasks_door.passes,
+            self.tasks_foot.passes
+        );
+        self.car_say(line);
+    }
+
+    /// (`veh_exit_out`) The heading that faces away from the vehicle just left, on the
+    /// character's side of it (car.rs `exit_outward`), or why the view is left as it was.
+    fn exit_heading(&self, now_us: u64) -> core::result::Result<f32, &'static str> {
+        use viper_rt::engine::{self, Pool};
+        let Some(t) = self
+            .target
+            .filter(|t| engine::local_ped() == t.ped && engine::plausible(t.ped))
+        else {
+            return Err("no player");
+        };
+        let Some((veh, slot, kind, _)) = self
+            .left_veh
+            .filter(|l| now_us.saturating_sub(l.3) < EXIT_FRESH_US)
+        else {
+            return Err("the vehicle that was left is not known");
+        };
+        if Pool::Vehicles.slot_of(veh) != Some(slot) {
+            return Err("the vehicle is gone");
+        }
+        let asked = |at: u64| at != 0 && now_us.saturating_sub(at) < EXIT_ASKED_US;
+        let mut a = Args::new();
+        // SAFETY: inside the hook; a live vehicle (its pool slot is the one it had) and the
+        // local player's ped. GET_VEHICLE_WHEEL_COUNT is `(Handle) -> i32`.
+        let seen = unsafe {
+            a.push_slots(&engine::script_handle(veh));
+            car::ExitSeen {
+                car: kind == ride::Ride::Other,
+                wheels: raw::call(&cmd::GET_VEHICLE_WHEEL_COUNT, &a, 1).i32(),
+                at: engine::position(veh),
+                axes: engine::basis(veh),
+                speed: engine::velocity(veh).map_or(f32::NAN, |v| v.length()),
+                ped: engine::position(t.ped),
+                asked: asked(self.door_us) || asked(self.exit_press_us),
+                fallen: self.follower.fallen(ARMS_FALL_STREAK),
+            }
+        };
+        car::exit_outward(seen)
     }
 
     /// One hook call: whether the view is from behind the character (`camera = "third"`, on foot)
@@ -7784,7 +8111,7 @@ fn register(m: &mut Mod) {
         config.alternate_eyes
     );
     viper::log!(
-        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} veh_entry_hide={} veh_ride={} veh_entry_view={} pad_look={} veh_calm_entry={} body_with_view={}",
+        "vr: settings camera={} third_distance={} third_height={} third_side={} veh_camera={} third_veh_distance={} third_veh_height={} crash_cinematic={} veh_lean_hide={} veh_entry_hide={} veh_ride={} veh_entry_view={} veh_exit_out={} pad_look={} veh_calm_entry={} body_with_view={}",
         third::word(config.third),
         config.third_distance,
         config.third_height,
@@ -7797,6 +8124,7 @@ fn register(m: &mut Mod) {
         config.veh_entry_hide,
         bumps::word(config.veh_ride),
         third::word(config.veh_entry_third),
+        config.veh_exit_out,
         config.pad_look,
         config.veh_calm_entry,
         match config.body_with_view {

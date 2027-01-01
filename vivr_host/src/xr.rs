@@ -3810,14 +3810,15 @@ impl<'a> Session<'a> {
                 let [l, t, r, d] = [48, 32, 16, 0].map(|k| b >> k & 0xFFFF);
                 let made = crate::center::MADE.swap(0, Ordering::Relaxed) as f32 / secs;
                 let anew = crate::center::ANEW.swap(0, Ordering::Relaxed);
+                let blind = crate::center::NO_CAMERA.swap(0, Ordering::Relaxed);
                 if b == 0 {
                     // (It follows the eyes: where it is is not for the log.)
                     log!(
-                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew"
+                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew, {blind} without a camera"
                     );
                 } else {
                     log!(
-                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew; last box {l},{t} to {r},{d} of the game's picture"
+                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew, {blind} without a camera; last box {l},{t} to {r},{d} of the game's picture"
                     );
                 }
                 use crate::gaze::{ASKED, JUMPS, OLD_US, STEPS, TIMED, VALID};
@@ -3825,6 +3826,13 @@ impl<'a> Session<'a> {
                     [&ASKED, &VALID, &OLD_US, &TIMED, &STEPS, &JUMPS]
                         .map(|n| n.swap(0, Ordering::Relaxed) as f32);
                 let (steps, jumps) = (steps / secs, jumps / secs);
+                let take = |n: &AtomicU64| n.swap(0, Ordering::Relaxed);
+                let looked = take(&crate::gaze::LOOKED);
+                let [six, fifteen] = [0, 1]
+                    .map(|i| 100.0 * take(&crate::gaze::ASIDE[i]) as f32 / looked.max(1) as f32);
+                // (In the order of `gaze::Why`.)
+                let [camera, away, pose, old_gaze, off, busy] =
+                    [0, 1, 2, 3, 4, 5].map(|i| take(&crate::gaze::NOT[i]));
                 if cfg.dlss_center_follow == config::CenterFollow::Ahead {
                     log!("stats: dlss_center_follow ahead: the box took {steps:.1} steps/s and {jumps:.2} jumps/s, {anew} begun anew");
                 }
@@ -3833,6 +3841,9 @@ impl<'a> Session<'a> {
                         "stats: dlss_center_follow eyes: gaze valid {:.0} % of the time, {:.0} ms old when its frame is shown ({timed} timed); the box took {steps:.1} steps/s and {jumps:.2} jumps/s, {anew} begun anew",
                         100.0 * valid / asked.max(1.0),
                         old / timed.max(1.0) / 1000.0
+                    );
+                    log!(
+                        "stats: dlss_center_follow eyes: {looked} pictures with a gaze on them, {six:.0} % of those with it over 6 degrees from straight ahead of the head and {fifteen:.0} % over 15; without: {camera} no camera, {away} game's menu or a cutscene, {pose} no head pose, {old_gaze} gaze too old, {off} off the picture, {busy} busy"
                     );
                 }
             }

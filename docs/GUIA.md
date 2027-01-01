@@ -169,7 +169,7 @@ A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el 
 - La vista es la cabina del coche; inclínate para mirar por la ventanilla.
 - **Dónde te sientas:** si miras por la parte de arriba del parabrisas, baja menú VR > **Vehicles** > **Seat height** y recentra. **Seat forward** lleva tus ojos adelante o atrás.
 - **Al subir:** la vista va al asiento con un solo movimiento tranquilo y espera allí, sin seguir la cabeza del personaje (`veh_calm_entry = false` en `vivr.toml`: como antes). *De momento solo está compilado: aún no se ha probado con unas gafas.*
-- **Subir visto desde atrás:** menú VR > **Vehicles** > **Outside views** > **Getting in view** > **Third person** muestra al personaje subir (y hacer el puente) desde detrás del vehículo, y te sienta cuando está listo; al bajar, igual. *De momento solo está compilado: aún no se ha probado con unas gafas.*
+- **Subir visto desde atrás:** menú VR > **Vehicles** > **Outside views** > **Getting in view** > **Third person** muestra al personaje subir (y hacer el puente) desde atrás, ya desde la puerta, y te sienta cuando el personaje se queda quieto; al bajar, igual. **Get out facing out**, en la misma página, deja la bajada de un coche en primera persona, con la vista girada hacia fuera del coche. *El arranque desde la puerta y **Get out facing out** solo están compilados: aún no se han probado con unas gafas.*
 - **Carreteras con baches:** las sacudidas rápidas del vehículo no llegan a tu vista; menú VR > **Vehicles** > **Steady ride** dice cuánto (Off, Low, Medium, High). *De momento solo está compilado: aún no se ha probado con unas gafas.*
 - **Al subir no ves la espalda ni el cuello del personaje:** su torso no se dibuja hasta que tu vista y su cabeza vuelven a coincidir (menú VR > **Vehicles** > **Body and steering** > **Hide torso on entry**). *De momento solo está compilado: aún no se ha probado con unas gafas.*
 - **Si el personaje se echa adelante solo y te tapa la vista:** menú VR > **Vehicles** > **Body and steering** > **Hide torso on lean** deja de dibujar su torso mientras tanto. *De momento solo está compilado: aún no se ha probado con unas gafas.*
@@ -264,7 +264,7 @@ La primera página tiene lo que más se usa; cada página se abre en la fila con
 |---|---|
 | Primera página | **VR on** (como Num 0), **Recenter** (hacia donde miras pasa a ser «el frente», como Num 5), **Controls** (Motion o Gamepad), las páginas Picture, On foot, Vehicles y Settings, y **Exit game** (salir del juego) |
 | Picture | Profundidad 3D y su fuerza, más relieve a lo lejos (**More depth far away**), el centro nítido (**Sharp middle**) y dónde va la parte nítida (**Sharp part follows**) |
-| Picture > Size of the view | El ancho, el alto y la parte de arriba de la vista |
+| Picture > Size of the view | El ancho, el alto y la parte de arriba de la vista; **Steam Frame defaults** pone las tres como mejor se vieron en un Steam Frame |
 | On foot | A pie: cámara (**Camera on foot**: primera o tercera persona), giro (suave, o a saltos de 15° a 90°), mirar atrás, el cuerpo sigue a la vista y mirar alrededor al correr |
 | On foot > Third person view | Distancia, altura y lado |
 | Vehicles | Cámara (**Camera in vehicles**: primera o tercera persona), altura del asiento, asiento adelante y viaje estable (**Steady ride**) |

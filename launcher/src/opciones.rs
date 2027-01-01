@@ -535,6 +535,9 @@ pub static PAGINAS: &[Pagina] = &[
                         (("Primera persona", "First person"), 0.0, "first|1|primera|first_person"), (("Tercera persona", "Third person"), 1.0, "third|3|tercera|third_person")]), 0.0,
                     ("Vista al subir y bajar", "View getting in and out"),
                     ("En tercera persona ves al personaje subir (y hacer el puente) desde atrás, hasta que el coche arranca. Al bajar, hasta que está de pie.", "In third person you see the character get in (and hotwire) from behind, until the car is ready. Getting out, until it stands.")),
+                op(&["veh_exit_out"], M, SI, OFF,
+                    ("Bajar mirando hacia fuera", "Get out facing out"),
+                    ("Al bajar de un coche sigues en primera persona y la vista gira de golpe hacia fuera del coche. Con esto, bajar nunca se ve desde atrás.", "Getting out of a car stays first person and the view turns at once to face away from the car. With this on, getting out is never seen from behind.")),
                 op(&["veh_ride"], M, Tipo::Lista(&[
                         (("Apagado", "Off"), 0.0, "off|false|no|0"), (("Poco", "Low"), 1.0, "low|1"), (("Medio", "Medium"), 2.0, "medium|true|on|2"), (("Mucho", "High"), 3.0, "high|3")]), 2.0,
                     ("Viaje estable", "Steady ride"),

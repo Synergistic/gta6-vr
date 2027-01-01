@@ -186,7 +186,8 @@ Some of them:
 | `veh_calm_entry` (on) | `vivr.toml` | Getting in, the view goes to the seat in one calm movement instead of following the character's head. |
 | `veh_lean_hide` (off) | `vivr.toml` | In a vehicle, hides the torso while the character leans into your view by itself. |
 | `drawn_size` (off) | `vivr.toml` | Being tested: the characters are drawn a little smaller (Lucia) or larger (Jason) than their skeletons, so the hands end 2 to 4 cm off the controllers; this puts them on them. |
-| `veh_entry_view` (`"first"`) | `vivr.toml` | `"third"`: getting into a vehicle (and hotwiring) and out of it is seen from behind; seated, the view is first person again. |
+| `veh_entry_view` (`"first"`) | `vivr.toml` | `"third"`: getting into a vehicle (from the door on, and hotwiring) and out of it is seen from behind; seated, the view is first person again. |
+| `veh_exit_out` (off) | `vivr.toml` | Getting out of a car stays first person, with the view turned at once to face away from the car; never from behind. |
 | `veh_ride` (`"medium"`) | `vivr.toml` | Driving, the vehicle's fast shaking on bumps is kept out of the view (`"off"`, `"low"`, `"medium"`, `"high"`); your own head is never smoothed. |
 | `veh_entry_hide` (on) | `vivr.toml` | Getting in, hides the torso until your view and the character's head are together again. |
 | `net_pad` (off) | `vivr_host.toml` | Takes the gamepad paired to the headset. It needs `net_pad_key`, which is set by hand; `net_pad_port` and `net_pad_rumble` go with it. |

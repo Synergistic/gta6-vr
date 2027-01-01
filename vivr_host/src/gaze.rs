@@ -22,6 +22,43 @@ pub(crate) static TIMED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static OLD_US: AtomicU64 = AtomicU64::new(0);
 pub(crate) static STEPS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static JUMPS: AtomicU64 = AtomicU64::new(0);
+/// Pictures with the box that had a gaze on them, those of them with it more than 6 and more than 15 degrees
+/// from straight ahead of the head (how many, never to which side), and those without, by reason (`Why`).
+pub(crate) static LOOKED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ASIDE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+pub(crate) static NOT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+/// Why a picture has no gaze.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Why {
+    /// The mod did not tell the camera it was drawn with, or told nonsense.
+    NoCamera,
+    /// The game's menu is open, or it is a cutscene.
+    Away,
+    /// The pose it was drawn with is not among those given to the game lately.
+    NoPose,
+    /// The headset gives none, or the last one is too old.
+    TooOld,
+    /// It is outside of the picture (the box still goes as near as it can), or behind.
+    Off,
+    /// The headset thread was writing one just then.
+    Busy,
+}
+
+/// Counts a picture: how far its gaze is from straight ahead of the head (degrees), or why it has none.
+pub(crate) fn count(look: Result<f32, Why>) {
+    match look {
+        Ok(degrees) => {
+            LOOKED.fetch_add(1, Ordering::Relaxed);
+            for (n, least) in ASIDE.iter().zip([6.0, 15.0]) {
+                n.fetch_add(u64::from(degrees > least), Ordering::Relaxed);
+            }
+        }
+        Err(why) => {
+            NOT[why as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
 
 // --- From the headset thread to the upscaling -------------------------------------------------------------
 
@@ -80,13 +117,16 @@ impl Seen {
         self.gaze = Some((dir, now, sample));
     }
 
-    fn look(&self, seq: u32, now: Instant) -> Option<Look> {
+    fn look(&self, seq: u32, now: Instant) -> Result<Look, Why> {
         let (at, q) = self.heads[(seq >> 1) as usize % HEADS];
-        let (dir, read, _) = self.gaze?;
-        if seq == 0 || at != seq || now.saturating_duration_since(read) > FRESH {
-            return None;
+        if seq == 0 || at != seq {
+            return Err(Why::NoPose);
         }
-        Some(Look {
+        let (dir, _, _) = self
+            .gaze
+            .filter(|g| now.saturating_duration_since(g.1) <= FRESH)
+            .ok_or(Why::TooOld)?;
+        Ok(Look {
             dir: rotate([-q[0], -q[1], -q[2], q[3]], dir),
             settled: self.settled,
         })
@@ -115,7 +155,7 @@ pub(crate) fn forget() {
 }
 
 /// The gaze in a view.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Look {
     /// Right, up, back, from the head of the view.
     pub dir: [f32; 3],
@@ -123,9 +163,16 @@ pub(crate) struct Look {
     pub settled: bool,
 }
 
+impl Look {
+    /// Degrees from straight ahead of the head.
+    pub(crate) fn aside(&self) -> f32 {
+        angle(self.dir, [0.0, 0.0, -1.0])
+    }
+}
+
 /// The newest gaze as seen from the head that the picture was drawn with (pose `seq`).
-pub(crate) fn look(seq: u32, now: Instant) -> Option<Look> {
-    with(|s| s.look(seq, now)).flatten()
+pub(crate) fn look(seq: u32, now: Instant) -> Result<Look, Why> {
+    with(|s| s.look(seq, now)).unwrap_or(Err(Why::Busy))
 }
 
 // --- On the picture -------------------------------------------------------------------------------------------
@@ -323,7 +370,7 @@ mod tests {
         // The head of picture 8 is turned 20 degrees to the left, and that of 10 looks ahead.
         s.head(8, from_yaw(20f32.to_radians()));
         s.head(10, from_yaw(0.0));
-        assert!(s.look(8, t).is_none());
+        assert!(s.look(8, t).is_err());
         s.gaze(Some([0.0, 0.0, -1.0]), 1, t);
         let near = |a: [f32; 3], b: [f32; 3]| angle(a, b) < 0.05;
         assert!(near(s.look(10, t).unwrap().dir, [0.0, 0.0, -1.0]));
@@ -331,11 +378,11 @@ mod tests {
         let x = 20f32.to_radians().tan();
         assert!(near(s.look(8, t).unwrap().dir, towards(x, 0.0)));
         // A pose not known (or written over since), and a gaze that is too old.
-        assert!(s.look(12, t).is_none() && s.look(0, t).is_none());
-        assert!(s.look(8 + 2 * HEADS as u32, t).is_none());
-        assert!(s.look(8, t + ms(99)).is_some() && s.look(8, t + ms(101)).is_none());
+        assert!(s.look(12, t).is_err() && s.look(0, t).is_err());
+        assert!(s.look(8 + 2 * HEADS as u32, t).is_err());
+        assert!(s.look(8, t + ms(99)).is_ok() && s.look(8, t + ms(101)).is_err());
         s.gaze(None, 2, t);
-        assert!(s.look(8, t).is_none());
+        assert!(s.look(8, t).is_err());
     }
 
     #[test]

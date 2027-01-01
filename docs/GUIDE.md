@@ -273,7 +273,7 @@ game's own rumble is still to be confirmed.*
 - **Getting in:** the view goes to the seat in one calm movement and waits there, instead of following
   the character's head (`veh_calm_entry = false` in `vivr.toml`: as before). *Built only so far: not yet
   tried in a headset.*
-- **Getting in seen from behind:** menu > Vehicles > Outside views > "Getting in view" > Third person shows the character get in (and hotwire) from behind the vehicle, and puts you in the seat when it is ready; getting out the same. *Built only so far: not yet tried in a headset.*
+- **Getting in seen from behind:** menu > Vehicles > Outside views > "Getting in view" > Third person shows the character get in (and hotwire) from behind, from the door on, and puts you in the seat when the character sits still; getting out the same. "Get out facing out" on the same page keeps getting out of a car in first person instead, with your view turned to face away from the car. *The start at the door and "Get out facing out" are built only so far: not yet tried in a headset.*
 - **Bumpy roads:** the vehicle's fast shaking is kept out of your view; menu > Vehicles > "Steady ride" sets how much (Off, Low, Medium, High). *Built only so far: not yet tried in a headset.*
 - **Getting in, you do not see the character's back or neck:** its torso is not drawn until your view and its head are together again (menu > Vehicles > Body and steering > "Hide torso on entry"). *Built only so far: not yet tried in a headset.*
 - **If the character leans into your view by itself:** menu > Vehicles > Body and steering > "Hide torso on lean"
@@ -411,7 +411,7 @@ The first page has what is used most; a page is opened from the row of its name.
 |------|--------------------|
 | First page | VR on (as Numpad0), **Recenter** (where you look becomes "ahead", as Numpad5), **Controls** (Motion or Gamepad), the pages Picture, On foot, Vehicles and Settings, and **Exit game** |
 | Picture | 3D depth, depth strength, more depth far away, sharp middle, sharp part follows |
-| Picture > Size of the view | Width, height and top of the view |
+| Picture > Size of the view | Width, height and top of the view; **Steam Frame defaults** sets all three to what was found best in a Steam Frame |
 | On foot | Camera on foot (first or third person), turn (smooth, or snap turns of 15° to 90°), look back, body follows view, look while running |
 | On foot > Third person view | Distance, height, to the side |
 | Vehicles | Camera in vehicles (first or third person), seat height, seat forward, steady ride |

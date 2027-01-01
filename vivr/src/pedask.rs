@@ -164,3 +164,114 @@ pub static LADDER: Ask = Ask::new(
     ],
     Some(67),
 );
+
+/// `GET_IS_TASK_ACTIVE(Handle ped, int)` with any number, right now (`None`: the command is not
+/// where build 1.0.2.1 has it). Numbers under [`SWEEP_TASKS`] only: those were all asked before
+/// (see [`LADDER`]).
+///
+/// # Safety
+/// As [`Ask::look`].
+pub unsafe fn task_active(ped: usize, task: u16) -> Option<bool> {
+    if usize::from(task) >= SWEEP_TASKS {
+        return None;
+    }
+    let at = ROAMING.handler()?;
+    let mut a = Args::new();
+    a.push_slots(&viper_rt::engine::script_handle(ped));
+    a.i32(i32::from(task));
+    Some(raw::invoke(at, &a, 1).bool())
+}
+
+/// The tasks a sweep goes through.
+pub const SWEEP_TASKS: usize = 800;
+
+/// Which tasks were seen running, a few asked at each call (car.rs `EntryDoor`: what runs at a
+/// vehicle's door and not on foot before, for the log, so that the task of getting in is learnt).
+#[derive(Clone, Copy, Debug)]
+pub struct Sweep {
+    bits: [u64; SWEEP_TASKS.div_ceil(64)],
+    next: u16,
+    /// Times all of them were asked.
+    pub passes: u32,
+}
+
+impl Sweep {
+    pub const NEW: Sweep = Sweep {
+        bits: [0; SWEEP_TASKS.div_ceil(64)],
+        next: 0,
+        passes: 0,
+    };
+
+    pub fn mark(&mut self, task: u16) {
+        if usize::from(task) < SWEEP_TASKS {
+            self.bits[usize::from(task) / 64] |= 1 << (task % 64);
+        }
+    }
+
+    pub fn has(&self, task: u16) -> bool {
+        usize::from(task) < SWEEP_TASKS && self.bits[usize::from(task) / 64] >> (task % 64) & 1 != 0
+    }
+
+    pub fn count(&self) -> u32 {
+        self.bits.iter().map(|b| b.count_ones()).sum()
+    }
+
+    /// The next `n` tasks asked of `ped`; those running are kept (never taken back).
+    ///
+    /// # Safety
+    /// As [`Ask::look`].
+    pub unsafe fn step(&mut self, ped: usize, n: u16) {
+        for _ in 0..n {
+            match task_active(ped, self.next) {
+                Some(true) => self.mark(self.next),
+                Some(false) => {}
+                None => return,
+            }
+            self.next += 1;
+            if usize::from(self.next) >= SWEEP_TASKS {
+                self.next = 0;
+                self.passes += 1;
+            }
+        }
+    }
+
+    /// The tasks seen here and not in `before`: how many, and the first of them into `out`.
+    pub fn only_here(&self, before: &Sweep, out: &mut [u16]) -> usize {
+        let mut n = 0;
+        for task in 0..SWEEP_TASKS as u16 {
+            if self.has(task) && !before.has(task) {
+                if let Some(o) = out.get_mut(n) {
+                    *o = task;
+                }
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sweep_tells_what_runs_only_at_the_door() {
+        let (mut foot, mut door) = (Sweep::NEW, Sweep::NEW);
+        for t in [14, 63, 64, 799] {
+            foot.mark(t);
+        }
+        for t in [14, 64, 160, 161, 799, 800, 5000] {
+            door.mark(t);
+        }
+        assert_eq!((foot.count(), door.count()), (4, 5));
+        assert!(door.has(160) && !door.has(800) && !foot.has(160));
+        let mut out = [0u16; 8];
+        assert_eq!(door.only_here(&foot, &mut out), 2);
+        assert_eq!(&out[..2], &[160, 161]);
+        // More than fit: all are counted, the first are given.
+        let mut one = [0u16; 1];
+        assert_eq!(door.only_here(&foot, &mut one), 2);
+        assert_eq!(one, [160]);
+        assert_eq!(foot.only_here(&door, &mut out), 1);
+    }
+}

@@ -159,6 +159,10 @@ pub(crate) fn lookup(count: u32) -> Option<Cam> {
         for (k, v) in m.iter_mut().enumerate() {
             *v = f32::from_bits(rd(24 + k * 4));
         }
+        // (0.5.122) The last of each row is not the camera's: the game leaves there what was in its memory, in
+        // some runs something that is no number (0xFFE1FFDF after the place), and `sane` then refused
+        // every camera of the run.
+        (m[3], m[7], m[11], m[15]) = (0.0, 0.0, 0.0, 1.0);
         let cam = Cam {
             eye: rd(4),
             fov_deg: f32::from_bits(rd(8)),
@@ -247,8 +251,36 @@ fn pick(view: &[f32; 16], frames: impl Iterator<Item = (u32, Cam)>) -> Option<(u
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A block of our own in place of the mod's (not the named one: a game may be running), with one
+    /// frame's camera in it, and after its rows `rest`, as the game leaves it.
+    pub(crate) fn told(count: u32, c: &Cam, rest: [u32; 4]) {
+        static MADE: std::sync::Once = std::sync::Once::new();
+        MADE.call_once(|| {
+            let block: &'static mut [u32; SIZE / 4] = Box::leak(Box::new([0; SIZE / 4]));
+            BLOCK.store(block.as_mut_ptr() as usize, Ordering::Release);
+        });
+        let slot = BLOCK.load(Ordering::Acquire) + HEAD + (count as usize % SLOTS) * SLOT;
+        // SAFETY: the block just made, which lives for ever; the slot is inside it.
+        let w =
+            |off: usize, v: u32| unsafe { std::ptr::write_volatile((slot + off) as *mut u32, v) };
+        w(4, c.eye);
+        for (off, v) in [(8, c.fov_deg), (12, c.near), (16, c.far), (88, c.aspect)] {
+            w(off, v.to_bits());
+        }
+        w(20, c.pose_seq);
+        for (k, v) in c.m.iter().enumerate() {
+            w(
+                24 + k * 4,
+                if k % 4 == 3 { rest[k / 4] } else { v.to_bits() },
+            );
+        }
+        let [x, y] = c.shift.map(|v| (v * 32767.0).round() as i16 as u16 as u32);
+        w(92, x << 16 | y & 0xFFFE | 1);
+        w(0, count);
+    }
 
     /// Numbers of the game, 30-12-2026: the view DLSS got for a frame of the right eye, and the cameras
     /// the mod wrote for it and for the left eye's.

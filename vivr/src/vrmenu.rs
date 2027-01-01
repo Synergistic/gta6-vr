@@ -77,6 +77,8 @@ enum Act {
     Recenter,
     /// The weapon in the hand back as the game holds it (adjust.rs).
     Unadjust,
+    /// The size of the view that suits a Steam Frame ([`FRAME_VIEW`]).
+    FrameView,
     /// Closes the game, through the host (`vivr_host_exit`), at the second press.
     Exit,
 }
@@ -344,6 +346,15 @@ static VIEW_SIZE_ROWS: &[Item] = &[
         "How high the game draws: 1.00 is what your eyes see. Lower is sharper, but black shows above and below."),
     num("Top of the view", "view_top", H, (0.40, 1.00, 0.05, 2), "x", 1.0,
         "How much of the view above the middle is drawn. Lower cuts only the top and makes the rest sharper."),
+    act("Steam Frame defaults", Act::FrameView,
+        "Sets the three sizes to what was found best in a Steam Frame: sharp, with no black in sight."),
+];
+
+/// The size of the view found in a Steam Frame, step by step, by what its player could see of it.
+const FRAME_VIEW: [(&str, f32); 3] = [
+    ("square_margin", 0.76),
+    ("fov_margin", 0.933),
+    ("view_top", 0.65),
 ];
 
 static FOOT_ROWS: &[Item] = &[
@@ -418,6 +429,8 @@ static VEH_OUTSIDE_ROWS: &[Item] = &[
         "Third person: how far above the vehicle's middle the view is."),
     pick("Getting in view", "veh_entry_view", M, VIEWS, 0.0,
         "Third person: you see your character get in, hotwire and get out from behind. Then you are in the seat."),
+    flag("Get out facing out", "veh_exit_out", M, false,
+        "Getting out of a car stays first person, and your view is turned to face away from the car at once."),
     flag("Crash cinematic", "crash_cinematic", M, true,
         "After a hard crash, the game's slow-motion shot on a flat screen. Off: you stay in first person."),
 ];
@@ -1727,6 +1740,7 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "veh_entry_hide" => b(c.veh_entry_hide),
         "veh_ride" => f32::from(c.veh_ride),
         "veh_entry_view" => b(c.veh_entry_third),
+        "veh_exit_out" => b(c.veh_exit_out),
         "pad_look" => b(c.pad_look),
         "body_with_view" => match c.body_with_view {
             None => 0.0,
@@ -1846,6 +1860,7 @@ fn change_config(c: &mut crate::Config, key: &str, v: f32) -> bool {
         "veh_lean_hide" => c.veh_lean_hide = on,
         "veh_entry_hide" => c.veh_entry_hide = on,
         "veh_entry_view" => c.veh_entry_third = on,
+        "veh_exit_out" => c.veh_exit_out = on,
         "veh_ride" => c.veh_ride = (v + 0.5).clamp(0.0, 3.0) as u8,
         "pad_look" => c.pad_look = on,
         "body_with_view" => {
@@ -2188,6 +2203,13 @@ impl Menu {
                 }
                 Kind::Act(Act::Calibrate) => self.calibrate(g),
                 Kind::Act(Act::Unadjust) => adjust_weapon(g, None),
+                Kind::Act(Act::FrameView) => {
+                    for it in VIEW_SIZE_ROWS {
+                        if let Some((_, v)) = FRAME_VIEW.iter().find(|(k, _)| *k == it.key) {
+                            self.set_host(g, it, *v);
+                        }
+                    }
+                }
                 Kind::Act(Act::Recenter) => {
                     let done = FRAME.with(|f| f.want_recenter = true).is_some();
                     crate::scene::restart();
@@ -3043,6 +3065,18 @@ mod tests {
         }
         // The mode's own row is never held, or there would be no way back.
         assert!(!crate::control::is_gesture(row("control_mode").key));
+    }
+
+    /// Every size on the page is set, to a value its row can show and the file gives back.
+    #[test]
+    fn the_steam_frames_view_sets_the_whole_page() {
+        let sizes = VIEW_SIZE_ROWS.iter().filter(|i| !i.key.is_empty());
+        assert_eq!(sizes.clone().count(), FRAME_VIEW.len());
+        for it in sizes {
+            let (_, v) = FRAME_VIEW.iter().find(|(k, _)| *k == it.key).unwrap();
+            let back = parse_word(it, &file_word(it, *v)).unwrap();
+            assert!((back - v).abs() < 1e-4, "{}: {back}", it.key);
+        }
     }
 
     #[test]

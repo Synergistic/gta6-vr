@@ -1283,10 +1283,349 @@ const VIEW_ENGINE_US: u64 = 1_000_000;
 const VIEW_IN_LEAST_US: u64 = 2_500_000;
 const VIEW_IN_MOST_US: u64 = 30_000_000;
 const VIEW_OUT_MOST_US: u64 = 5_000_000;
+/// Sooner (run 29: "a little slow"): the engine runs and the head bone has been still in the seat
+/// for `VIEW_STILL_US` (within `VIEW_STILL_M` of where it was), no sooner than `VIEW_SOON_US`
+/// after getting in. With the engine off (the wires) the view stays behind as before.
+const VIEW_STILL_M: f32 = 0.025;
+const VIEW_STILL_US: u64 = 350_000;
+const VIEW_SOON_US: u64 = 400_000;
 /// A change of the view waits while a trigger is held, but no longer than this (us).
 const VIEW_BUSY_US: u64 = 4_000_000;
 /// Calls further apart than this (us) are not one getting in (a scene, VR off): first person.
 const VIEW_GAP_US: u64 = 1_000_000;
+
+/// (`veh_entry_view = "third"`, run 29: "it should trigger as you're opening the door") Getting
+/// in is seen from behind from the door on. The game has no word for "is getting in" that this
+/// mod knows, so it is told from several things that are certain each by itself: the enter
+/// button goes down on foot with a vehicle within `DOOR_NEAR_M`, and within `DOOR_WAIT_US` one
+/// of these follows: a door of that vehicle opens (`DOOR_OPENS` more than it was), or with the
+/// stick at rest the character walks `DOOR_WALK_M` nearer to it by itself, or with the stick at
+/// rest the game's on-foot task (pedask.rs, 14) is gone for `DOOR_TASK_US`. The press alone starts
+/// nothing. The view is the player's own again when the stick is pushed for `DOOR_CANCEL_US`
+/// with nothing going on, after `DOOR_IDLE_US` without progress, after `DOOR_MOST_US` in all, or
+/// when the vehicle is gone; in the vehicle, [`EntryView`] goes on with it.
+/// (From the vehicle's middle: a bus's door is 5 m from it.)
+pub const DOOR_NEAR_M: f32 = 8.0;
+const DOOR_WAIT_US: u64 = 2_000_000;
+const DOOR_IDLE_US: u64 = 2_000_000;
+const DOOR_MOST_US: u64 = 8_000_000;
+const DOOR_CANCEL_US: u64 = 300_000;
+const DOOR_OPENS: f32 = 0.05;
+const DOOR_STICK_REST: f32 = 0.25;
+const DOOR_STICK_PUSH: f32 = 0.5;
+const DOOR_WALK_MPS: f32 = 0.6;
+const DOOR_WALK_M: f32 = 0.15;
+const DOOR_WALK_US: u64 = 200_000;
+const DOOR_TASK_US: u64 = 150_000;
+/// Progress at the door: this much nearer or farther (m), a door moved this much.
+const DOOR_STEP_M: f32 = 0.10;
+const DOOR_MOVES: f32 = 0.03;
+
+/// What [`EntryDoor::step`] is told at each call.
+#[derive(Clone, Copy, Debug)]
+pub struct DoorSeen {
+    /// The enter button is down now.
+    pub pressed: bool,
+    /// In a vehicle (the game's word).
+    pub inside: bool,
+    /// How far the vehicle nearest at the press is (m); `None`: there was none, or it is gone.
+    pub near: Option<f32>,
+    /// How far its most open door stands open (0 to 1).
+    pub door: f32,
+    /// The movement stick (0 to 1) and how fast the character goes over the ground (m/s).
+    pub stick: f32,
+    pub speed: f32,
+    /// The game's on-foot task is not running (known, and the last answer was no).
+    pub task_gone: bool,
+    /// A trigger is held: nothing starts under it.
+    pub busy: bool,
+}
+
+/// The first sign of getting in ([`DoorTimes::why`]).
+pub const SIGN_DOOR: u8 = 1;
+pub const SIGN_WALK: u8 = 2;
+pub const SIGN_TASK: u8 = 3;
+/// How the part at the door ended ([`DoorTimes::end`]).
+pub const END_IN: u8 = 1;
+pub const END_STICK: u8 = 2;
+pub const END_IDLE: u8 = 3;
+pub const END_LONG: u8 = 4;
+pub const END_GONE: u8 = 5;
+
+/// One getting in at the door, for the log (us).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoorTimes {
+    pub press_us: u64,
+    pub first_us: u64,
+    pub why: u8,
+    pub end_us: u64,
+    pub end: u8,
+}
+
+pub fn sign_word(why: u8) -> &'static str {
+    match why {
+        SIGN_DOOR => "a door opens",
+        SIGN_WALK => "walks to it by itself",
+        SIGN_TASK => "the on-foot task is gone",
+        _ => "-",
+    }
+}
+
+pub fn end_word(end: u8) -> &'static str {
+    match end {
+        END_IN => "in the vehicle",
+        END_STICK => "given up: the stick",
+        END_IDLE => "given up: nothing went on for 2 s",
+        END_LONG => "given up: 8 s without being in",
+        END_GONE => "given up: the vehicle is gone",
+        _ => "-",
+    }
+}
+
+/// Whether the character is getting in at the door now.
+#[derive(Clone, Copy, Debug)]
+pub struct EntryDoor {
+    was_pressed: bool,
+    /// 0: nothing, 1: pressed (waiting for a sign), 2: getting in.
+    state: u8,
+    press_us: u64,
+    door0: f32,
+    dist0: f32,
+    walk_since: u64,
+    task_since: u64,
+    first_us: u64,
+    why: u8,
+    /// The last progress: when, and the distance and the door then.
+    mark_us: u64,
+    mark_dist: f32,
+    mark_door: f32,
+    push_since: u64,
+    last_us: u64,
+    done: Option<DoorTimes>,
+}
+
+impl EntryDoor {
+    pub const NEW: EntryDoor = EntryDoor {
+        was_pressed: false,
+        state: 0,
+        press_us: 0,
+        door0: 0.0,
+        dist0: 0.0,
+        walk_since: 0,
+        task_since: 0,
+        first_us: 0,
+        why: 0,
+        mark_us: 0,
+        mark_dist: 0.0,
+        mark_door: 0.0,
+        push_since: 0,
+        last_us: 0,
+        done: None,
+    };
+
+    /// A vehicle is wanted for the press of this call (the caller then finds the nearest).
+    pub fn press_now(&self, pressed: bool, inside: bool) -> bool {
+        pressed && !self.was_pressed && !inside && self.state == 0
+    }
+
+    /// Pressed or getting in: the vehicle's doors and distance are looked at.
+    pub fn watches(&self) -> bool {
+        self.state != 0
+    }
+
+    /// The last getting in that ended, once.
+    pub fn take(&mut self) -> Option<DoorTimes> {
+        self.done.take()
+    }
+
+    fn end(&mut self, end: u8, now_us: u64) {
+        if self.state == 2 {
+            self.done = Some(DoorTimes {
+                press_us: self.press_us,
+                first_us: self.first_us,
+                why: self.why,
+                end_us: now_us,
+                end,
+            });
+        }
+        self.state = 0;
+    }
+
+    /// One call at `now_us` (`set`: the setting is "third" and the view may be from behind).
+    pub fn step(&mut self, set: bool, s: DoorSeen, now_us: u64) -> bool {
+        let gap = self.last_us != 0 && now_us.saturating_sub(self.last_us) > VIEW_GAP_US;
+        if !set || gap {
+            let done = self.done.take();
+            *self = EntryDoor::NEW;
+            // (What ended before is still told.)
+            self.done = done;
+            self.was_pressed = s.pressed;
+            self.last_us = if set { now_us.max(1) } else { 0 };
+            return false;
+        }
+        self.last_us = now_us.max(1);
+        let edge = self.press_now(s.pressed, s.inside);
+        self.was_pressed = s.pressed;
+        let rest = s.stick.is_finite() && s.stick < DOOR_STICK_REST;
+        let push = s.stick.is_finite() && s.stick >= DOOR_STICK_PUSH;
+        match self.state {
+            0 => {
+                if let Some(d) = s
+                    .near
+                    .filter(|d| edge && d.is_finite() && *d <= DOOR_NEAR_M)
+                {
+                    self.state = 1;
+                    self.press_us = now_us;
+                    self.door0 = s.door;
+                    self.dist0 = d;
+                    self.walk_since = 0;
+                    self.task_since = 0;
+                }
+            }
+            1 => {
+                let Some(d) = s.near.filter(|d| d.is_finite()) else {
+                    self.state = 0;
+                    return false;
+                };
+                if s.inside || now_us.saturating_sub(self.press_us) > DOOR_WAIT_US {
+                    // (In already: `EntryView` has it. Or nothing came of the press.)
+                    self.state = 0;
+                    return false;
+                }
+                let walks = rest && s.speed > DOOR_WALK_MPS && d < self.dist0;
+                self.walk_since = match (walks, self.walk_since) {
+                    (false, _) => 0,
+                    (true, 0) => now_us.max(1),
+                    (true, t) => t,
+                };
+                let no_task = rest && s.task_gone;
+                self.task_since = match (no_task, self.task_since) {
+                    (false, _) => 0,
+                    (true, 0) => now_us.max(1),
+                    (true, t) => t,
+                };
+                let held = |since: u64, us: u64| since != 0 && now_us.saturating_sub(since) >= us;
+                let why = if s.door > self.door0 + DOOR_OPENS {
+                    SIGN_DOOR
+                } else if held(self.walk_since, DOOR_WALK_US) && self.dist0 - d >= DOOR_WALK_M {
+                    SIGN_WALK
+                } else if held(self.task_since, DOOR_TASK_US) {
+                    SIGN_TASK
+                } else {
+                    0
+                };
+                if why != 0 && !s.busy {
+                    self.state = 2;
+                    self.first_us = now_us;
+                    self.why = why;
+                    self.mark_us = now_us;
+                    self.mark_dist = d;
+                    self.mark_door = s.door;
+                    self.push_since = 0;
+                }
+            }
+            _ => {
+                if s.inside {
+                    self.end(END_IN, now_us);
+                    // (This call is still from behind: `EntryView` takes it from here.)
+                    return true;
+                }
+                let Some(d) = s.near.filter(|d| d.is_finite()) else {
+                    self.end(END_GONE, now_us);
+                    return false;
+                };
+                let moved = (d - self.mark_dist).abs() >= DOOR_STEP_M
+                    || (s.door - self.mark_door).abs() >= DOOR_MOVES;
+                if moved {
+                    self.mark_dist = d;
+                    self.mark_door = s.door;
+                }
+                let goes_on = moved || s.task_gone;
+                if goes_on {
+                    self.mark_us = now_us;
+                }
+                // The stick takes the character away from the door: pushed, and nothing goes on.
+                self.push_since = match (push && !goes_on, self.push_since) {
+                    (false, _) => 0,
+                    (true, 0) => now_us.max(1),
+                    (true, t) => t,
+                };
+                if self.push_since != 0 && now_us.saturating_sub(self.push_since) >= DOOR_CANCEL_US
+                {
+                    self.end(END_STICK, now_us);
+                } else if now_us.saturating_sub(self.first_us) >= DOOR_MOST_US {
+                    self.end(END_LONG, now_us);
+                } else if now_us.saturating_sub(self.mark_us) >= DOOR_IDLE_US {
+                    self.end(END_IDLE, now_us);
+                }
+            }
+        }
+        self.state == 2
+    }
+}
+
+/// (`veh_exit_out`) Getting out of a car by the player's own button, the view's heading is put
+/// facing away from the vehicle on the side the character gets out of, and left there (the
+/// head's own turn goes on top of it as always). What the caller found of the vehicle just left.
+#[derive(Clone, Copy, Debug)]
+pub struct ExitSeen {
+    /// A car, a van, a lorry (not a bike, not an aircraft), with this many wheels.
+    pub car: bool,
+    pub wheels: i32,
+    /// The vehicle's place, its axes (right, forward, up) and speed (m/s), and the character's.
+    pub at: Vec3,
+    pub axes: [Vec3; 3],
+    pub speed: f32,
+    pub ped: Vec3,
+    /// The player pressed the button for getting out a moment ago.
+    pub asked: bool,
+    /// The character has fallen (thrown out, knocked over).
+    pub fallen: bool,
+}
+
+/// Faster than this (m/s) the character jumps or falls out: as it was.
+const EXIT_SPEED_MPS: f32 = 3.0;
+/// Nearer the vehicle's middle line than this (m) the side is not known: as it was.
+const EXIT_SIDE_M: f32 = 0.12;
+/// The vehicle's up less upright than this (on its side, on its roof): as it was.
+const EXIT_UPRIGHT: f32 = 0.6;
+
+/// The heading that faces away from the vehicle on the character's side, or why the view is
+/// left as it was.
+pub fn exit_outward(s: ExitSeen) -> Result<f32, &'static str> {
+    if !s.car {
+        return Err("a bike or an aircraft");
+    }
+    if s.wheels <= 0 {
+        return Err("a boat, or its wheels were not told");
+    }
+    if !s.asked {
+        return Err("the button for getting out was not pressed: pulled or thrown out");
+    }
+    if s.fallen {
+        return Err("the character fell");
+    }
+    let [right, _, up] = s.axes;
+    if !(s.at.is_finite() && s.ped.is_finite() && right.is_finite() && up.is_finite()) {
+        return Err("the vehicle did not read");
+    }
+    if s.speed.is_nan() || s.speed >= EXIT_SPEED_MPS {
+        return Err("the vehicle was moving");
+    }
+    if up.z <= EXIT_UPRIGHT {
+        return Err("the vehicle is not upright");
+    }
+    let side = (s.ped - s.at).dot(right);
+    if side.abs() < EXIT_SIDE_M {
+        return Err("the character is in the middle of the vehicle");
+    }
+    let out = if side < 0.0 { right * -1.0 } else { right };
+    let flat = Vec3::new(out.x, out.y, 0.0);
+    if flat.length() <= 0.5 {
+        return Err("the vehicle is not upright");
+    }
+    Ok(heading_of(flat))
+}
 
 /// What [`EntryView::step`] is told at each call.
 #[derive(Clone, Copy, Debug)]
@@ -1300,6 +1639,10 @@ pub struct EntrySeen {
     pub stands: bool,
     /// A trigger is held (aiming, shooting): the view is not changed under it.
     pub busy: bool,
+    /// The head bone (the ped's axes), when it was read: for whether the character sits still.
+    pub head: Option<Vec3>,
+    /// (`veh_exit_out`) Getting out is seen with the player's own eyes.
+    pub out_first: bool,
 }
 
 /// Whether getting in or out is seen from behind now.
@@ -1313,6 +1656,9 @@ pub struct EntryView {
     last_us: u64,
     on: bool,
     waits_since: u64,
+    /// Where the head bone last moved from, and when (us; 0: not seen).
+    still_at: Option<Vec3>,
+    still_since: u64,
 }
 
 impl EntryView {
@@ -1324,7 +1670,15 @@ impl EntryView {
         last_us: 0,
         on: false,
         waits_since: 0,
+        still_at: None,
+        still_since: 0,
     };
+
+    /// Getting in is under way (the game has the character in the vehicle, and the view has not
+    /// been given back yet).
+    pub fn getting_in(&self) -> bool {
+        self.phase == 1
+    }
 
     /// One call at `now_us` (`set`: the setting is "third", and the vehicle's own view is not).
     pub fn step(&mut self, set: bool, s: EntrySeen, now_us: u64) -> bool {
@@ -1342,9 +1696,22 @@ impl EntryView {
                 self.phase = if s.inside { 1 } else { 2 };
                 self.since = now_us;
                 self.engine_since = 0;
+                self.still_at = None;
+                self.still_since = 0;
             }
             _ => {}
         }
+        if let Some(h) = s.head.filter(|h| h.is_finite()) {
+            match self.still_at {
+                Some(at) if (h - at).length() <= VIEW_STILL_M => {}
+                _ => {
+                    self.still_at = Some(h);
+                    self.still_since = now_us.max(1);
+                }
+            }
+        }
+        let still =
+            self.still_since != 0 && now_us.saturating_sub(self.still_since) >= VIEW_STILL_US;
         if !s.engine {
             self.engine_since = 0;
         } else if self.engine_since == 0 {
@@ -1358,8 +1725,9 @@ impl EntryView {
                     || (been >= VIEW_IN_LEAST_US
                         && self.engine_since != 0
                         && now_us.saturating_sub(self.engine_since) >= VIEW_ENGINE_US)
+                    || (s.engine && still && been >= VIEW_SOON_US)
             }
-            2 => s.stands || been >= VIEW_OUT_MOST_US,
+            2 => s.out_first || s.stands || been >= VIEW_OUT_MOST_US,
             _ => true,
         };
         if over {
@@ -1506,7 +1874,298 @@ mod tests {
             speed,
             stands,
             busy,
+            head: None,
+            out_first: false,
         }
+    }
+
+    #[test]
+    fn the_view_comes_back_as_soon_as_the_character_sits_still() {
+        let head = |z: f32| Some(Vec3::new(0.0, 0.1, z));
+        let sits = |engine: bool, z: f32| EntrySeen {
+            head: head(z),
+            ..seen(true, engine, 0.0, false, false)
+        };
+        let foot = seen(false, false, 0.0, true, false);
+        let (mut v, mut now) = (EntryView::NEW, 1_000_000u64);
+        view(&mut v, true, foot, &mut now, 1.0);
+        // Sitting down, the engine on already: the head still moves, from behind.
+        let mut z = 0.2;
+        for _ in 0..30 {
+            now += 33_000;
+            z += 0.03;
+            assert!(v.step(true, sits(true, z), now));
+        }
+        // Still: the player's own view within half a second (it was 2.5 s and more).
+        now += 33_000;
+        assert!(v.step(true, sits(true, z), now));
+        assert!(!view(&mut v, true, sits(true, z), &mut now, 0.45));
+        // The wires: still in the seat with the engine off, from behind until it runs.
+        let mut v = EntryView::NEW;
+        view(&mut v, true, foot, &mut now, 1.0);
+        assert!(view(&mut v, true, sits(false, 0.6), &mut now, 6.0));
+        assert!(!view(&mut v, true, sits(true, 0.6), &mut now, 0.1));
+        // A head that cannot be read: as before (2.5 s, the engine on for 1 s).
+        let mut v = EntryView::NEW;
+        view(&mut v, true, foot, &mut now, 1.0);
+        let blind = seen(true, true, 0.0, false, false);
+        assert!(view(&mut v, true, blind, &mut now, 2.3));
+        assert!(!view(&mut v, true, blind, &mut now, 0.4));
+    }
+
+    #[test]
+    fn getting_out_with_the_own_eyes_is_never_from_behind() {
+        let (mut v, mut now) = (EntryView::NEW, 1_000_000u64);
+        let sits = seen(true, true, 0.0, false, false);
+        let foot = seen(false, false, 0.0, true, false);
+        view(&mut v, true, foot, &mut now, 1.0);
+        view(&mut v, true, sits, &mut now, 5.0);
+        let out = EntrySeen {
+            out_first: true,
+            ..seen(false, false, 0.0, false, false)
+        };
+        assert!(!view(&mut v, true, out, &mut now, 0.034));
+        assert!(!view(&mut v, true, out, &mut now, 3.0));
+        // Without it: from behind, as before.
+        view(&mut v, true, sits, &mut now, 5.0);
+        let climbs = seen(false, false, 0.0, false, false);
+        assert!(view(&mut v, true, climbs, &mut now, 1.0));
+    }
+
+    /// What the door is told: on foot `d` m from the vehicle, its door `door` open.
+    fn at_door(pressed: bool, d: f32, door: f32) -> DoorSeen {
+        DoorSeen {
+            pressed,
+            inside: false,
+            near: Some(d),
+            door,
+            stick: 0.0,
+            speed: 0.0,
+            task_gone: false,
+            busy: false,
+        }
+    }
+
+    fn door(v: &mut EntryDoor, s: DoorSeen, now: &mut u64, secs: f32) -> bool {
+        let mut on = false;
+        for _ in 0..(secs / 0.033) as u32 {
+            *now += 33_000;
+            on = v.step(true, s, *now);
+        }
+        on
+    }
+
+    #[test]
+    fn the_press_alone_starts_nothing() {
+        let (mut v, mut now) = (EntryDoor::NEW, 1_000_000u64);
+        assert!(!door(&mut v, at_door(false, 3.0, 0.0), &mut now, 1.0));
+        // Pressed by a car, and nothing follows (the button did something else).
+        assert!(!door(&mut v, at_door(true, 3.0, 0.0), &mut now, 0.2));
+        assert!(v.watches());
+        assert!(!door(&mut v, at_door(false, 3.0, 0.0), &mut now, 2.5));
+        assert!(!v.watches() && v.take().is_none());
+        // A door that opens with no press (someone else gets in): nothing.
+        assert!(!door(&mut v, at_door(false, 3.0, 0.6), &mut now, 2.0));
+        // No vehicle near at the press: nothing, whatever follows.
+        let far = DoorSeen {
+            near: None,
+            ..at_door(true, 0.0, 0.0)
+        };
+        assert!(!door(&mut v, far, &mut now, 0.2));
+        assert!(!v.watches());
+        let mut v = EntryDoor::NEW;
+        assert!(!door(&mut v, at_door(true, 9.0, 0.0), &mut now, 0.2));
+        assert!(!v.watches());
+        // Walking to the car with the stick after the press: the player's own doing.
+        let mut v = EntryDoor::NEW;
+        door(&mut v, at_door(true, 4.0, 0.0), &mut now, 0.1);
+        let mut d = 4.0;
+        for _ in 0..40 {
+            now += 33_000;
+            d -= 0.05;
+            let s = DoorSeen {
+                stick: 0.9,
+                speed: 1.5,
+                ..at_door(false, d, 0.0)
+            };
+            assert!(!v.step(true, s, now));
+        }
+        // The setting off: nothing.
+        let mut v = EntryDoor::NEW;
+        v.step(false, at_door(true, 2.0, 0.0), now + 33_000);
+        assert!(!v.step(false, at_door(false, 2.0, 0.5), now + 66_000));
+    }
+
+    #[test]
+    fn the_door_opening_after_the_press_starts_it() {
+        let (mut v, mut now) = (EntryDoor::NEW, 1_000_000u64);
+        door(&mut v, at_door(false, 1.5, 0.0), &mut now, 0.5);
+        now += 33_000;
+        let press = now;
+        v.step(true, at_door(true, 1.5, 0.0), now);
+        assert!(!door(&mut v, at_door(false, 1.5, 0.03), &mut now, 0.3));
+        assert!(door(&mut v, at_door(false, 1.5, 0.2), &mut now, 0.034));
+        let first = now;
+        // The door goes on opening, the character climbs in: from behind all along.
+        let mut open = 0.2;
+        for _ in 0..30 {
+            now += 33_000;
+            open = (open + 0.04f32).min(1.0);
+            assert!(v.step(true, at_door(false, 1.5, open), now));
+        }
+        // In: this call is still from behind, and the times are told once.
+        now += 33_000;
+        let inside = DoorSeen {
+            inside: true,
+            ..at_door(false, 0.3, 1.0)
+        };
+        assert!(v.step(true, inside, now));
+        assert_eq!(
+            v.take(),
+            Some(DoorTimes {
+                press_us: press,
+                first_us: first,
+                why: SIGN_DOOR,
+                end_us: now,
+                end: END_IN
+            })
+        );
+        assert!(v.take().is_none());
+        assert!(!door(&mut v, inside, &mut now, 1.0));
+    }
+
+    #[test]
+    fn walking_to_the_door_by_itself_starts_it() {
+        let (mut v, mut now) = (EntryDoor::NEW, 1_000_000u64);
+        door(&mut v, at_door(true, 4.0, 0.0), &mut now, 0.1);
+        let mut d = 4.0;
+        let mut on_at = None;
+        for i in 0..30 {
+            now += 33_000;
+            d -= 0.05;
+            let s = DoorSeen {
+                speed: 1.5,
+                ..at_door(false, d, 0.0)
+            };
+            if v.step(true, s, now) && on_at.is_none() {
+                on_at = Some(i);
+            }
+        }
+        // After 0.2 s of it and 15 cm, not at the first step.
+        assert!(on_at.is_some_and(|i| (5..12).contains(&i)), "{on_at:?}");
+        // The on-foot task gone with the stick at rest (a slim jim at the door): the same.
+        let mut v = EntryDoor::NEW;
+        door(&mut v, at_door(true, 1.0, 0.0), &mut now, 0.1);
+        let jim = DoorSeen {
+            task_gone: true,
+            ..at_door(false, 1.0, 0.0)
+        };
+        assert!(!door(&mut v, jim, &mut now, 0.1));
+        assert!(door(&mut v, jim, &mut now, 0.2));
+        // And it goes on for as long as the task is gone, up to 8 s in all.
+        assert!(door(&mut v, jim, &mut now, 7.0));
+        assert!(!door(&mut v, jim, &mut now, 1.0));
+        assert_eq!(
+            v.take().map(|t| (t.why, t.end)),
+            Some((SIGN_TASK, END_LONG))
+        );
+    }
+
+    #[test]
+    fn the_door_gives_the_own_view_back() {
+        let begun = |now: &mut u64| {
+            let mut v = EntryDoor::NEW;
+            door(&mut v, at_door(true, 1.5, 0.0), now, 0.1);
+            assert!(door(&mut v, at_door(false, 1.5, 0.3), now, 0.1));
+            v
+        };
+        let mut now = 1_000_000u64;
+        // The stick: within a third of a second.
+        let mut v = begun(&mut now);
+        let away = DoorSeen {
+            stick: 0.9,
+            ..at_door(false, 1.5, 0.3)
+        };
+        assert!(door(&mut v, away, &mut now, 0.2));
+        assert!(!door(&mut v, away, &mut now, 0.2));
+        assert_eq!(v.take().map(|t| t.end), Some(END_STICK));
+        // Nothing goes on: 2 s.
+        let mut v = begun(&mut now);
+        assert!(door(&mut v, at_door(false, 1.5, 0.3), &mut now, 1.7));
+        assert!(!door(&mut v, at_door(false, 1.5, 0.3), &mut now, 0.4));
+        assert_eq!(v.take().map(|t| t.end), Some(END_IDLE));
+        // The vehicle gone: at once.
+        let mut v = begun(&mut now);
+        let gone = DoorSeen {
+            near: None,
+            ..at_door(false, 0.0, 0.0)
+        };
+        assert!(!door(&mut v, gone, &mut now, 0.034));
+        assert_eq!(v.take().map(|t| t.end), Some(END_GONE));
+        // A trigger held: it does not start under it.
+        let mut v = EntryDoor::NEW;
+        door(&mut v, at_door(true, 1.5, 0.0), &mut now, 0.1);
+        let shot = DoorSeen {
+            busy: true,
+            ..at_door(false, 1.5, 0.3)
+        };
+        assert!(!door(&mut v, shot, &mut now, 0.5));
+        assert!(door(&mut v, at_door(false, 1.5, 0.3), &mut now, 0.034));
+        // Calls that stopped for a while (a scene): nothing goes on after them.
+        now += 5_000_000;
+        assert!(!door(&mut v, at_door(false, 1.5, 0.5), &mut now, 1.0));
+    }
+
+    #[test]
+    fn getting_out_faces_away_from_the_vehicle() {
+        // A car that faces north (forward +y, right +x), the driver on its left.
+        let car = |ped: Vec3| ExitSeen {
+            car: true,
+            wheels: 4,
+            at: Vec3::new(10.0, 20.0, 0.5),
+            axes: [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ],
+            speed: 0.2,
+            ped,
+            asked: true,
+            fallen: false,
+        };
+        let left = car(Vec3::new(9.6, 20.2, 0.6));
+        let right = car(Vec3::new(10.4, 20.2, 0.6));
+        let back_left = car(Vec3::new(9.6, 19.2, 0.6));
+        let west = heading_of(Vec3::new(-1.0, 0.0, 0.0));
+        let east = heading_of(Vec3::new(1.0, 0.0, 0.0));
+        assert!((exit_outward(left).unwrap() - west).abs() < 1e-4);
+        assert!((exit_outward(right).unwrap() - east).abs() < 1e-4);
+        assert!((exit_outward(back_left).unwrap() - west).abs() < 1e-4);
+        assert!((west - east).abs() > 3.0);
+        // Left as it was: a bike, a boat, pulled out, fallen, at speed, on its roof, the middle.
+        assert!(exit_outward(ExitSeen { car: false, ..left }).is_err());
+        assert!(exit_outward(ExitSeen { wheels: 0, ..left }).is_err());
+        assert!(exit_outward(ExitSeen {
+            asked: false,
+            ..left
+        })
+        .is_err());
+        assert!(exit_outward(ExitSeen {
+            fallen: true,
+            ..left
+        })
+        .is_err());
+        assert!(exit_outward(ExitSeen { speed: 9.0, ..left }).is_err());
+        assert!(exit_outward(ExitSeen {
+            speed: f32::NAN,
+            ..left
+        })
+        .is_err());
+        let mut roof = left;
+        roof.axes[2] = Vec3::new(0.0, 0.0, -1.0);
+        assert!(exit_outward(roof).is_err());
+        assert!(exit_outward(car(Vec3::new(10.05, 20.0, 0.6))).is_err());
+        assert!(exit_outward(car(Vec3::new(f32::NAN, 20.0, 0.6))).is_err());
     }
 
     /// `secs` of calls 33 ms apart from `*now`; what the view was at the last one.

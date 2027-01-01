@@ -37,6 +37,7 @@ use crate::capture::transition;
 use crate::config::CenterFollow;
 use crate::depth::{depth_view_format, mem_ok, method, ngx_resource};
 use crate::eyedlss::{self, succeeded, EvaluateFn, READABLE, RETIRE_AFTER};
+use crate::gaze::Why;
 use crate::shm::GameFrame;
 use crate::{cam, config, gaze, log, math, render, shm};
 
@@ -44,6 +45,8 @@ use crate::{cam, config, gaze, log, math, render, shm};
 /// picture (left, top, right, bottom, 16 bits each).
 pub(crate) static MADE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ANEW: AtomicU64 = AtomicU64::new(0);
+/// Pictures whose camera is not known: made as if the view were not off the middle, with the box where it was.
+pub(crate) static NO_CAMERA: AtomicU64 = AtomicU64::new(0);
 /// (0 while it follows the eyes: that would tell where they look.)
 pub(crate) static BOX: AtomicU64 = AtomicU64::new(0);
 /// Upscalings measured, and their time on the card together (ns).
@@ -163,26 +166,89 @@ fn follow(
     if let Some(from) = side.held.take() {
         side.follow.at = Some(from);
     }
+    let following = cfg.dlss_center_follow == CenterFollow::Eyes;
     let Some(c) = cam else {
+        if following {
+            gaze::count(Err(Why::NoCamera));
+        }
         return side.follow.at.unwrap_or([0.5; 2]);
     };
     let now = std::time::Instant::now();
     let ahead = ahead(c.shift, alone);
-    let eyes = cfg.dlss_center_follow == CenterFollow::Eyes && !shm::game_paused() && !shm::scene();
-    let look = eyes
-        .then(|| gaze::look(c.pose_seq, now))
-        .flatten()
-        .and_then(|l| {
+    let look = if !following {
+        None
+    } else if shm::game_paused() || shm::scene() {
+        gaze::count(Err(Why::Away));
+        None
+    } else {
+        let look = gaze::look(c.pose_seq, now).and_then(|l| {
             // As the headset shows the picture (`xr.rs`).
             let aspect = crate::capture::view_aspect(c.aspect, sizes.out[0], sizes.out[1]);
             let half = math::fov_tangents(c.fov_deg, aspect, cfg.fov_horizontal, cfg.image_scale);
             let shift = [if alone { c.shift[0] } else { 0.0 }, c.shift[1]];
-            gaze::place(l.dir, half, shift).map(|p| (p, l.settled))
+            let at = gaze::place(l.dir, half, shift).ok_or(Why::Off)?;
+            Ok((at, l))
         });
+        gaze::count(look.and_then(|(at, l)| {
+            let on = at.iter().all(|v| (0.0..=1.0).contains(v));
+            on.then(|| l.aside()).ok_or(Why::Off)
+        }));
+        look.ok().map(|(at, l)| (at, l.settled))
+    };
     let most = longest(sizes);
     let part = |n: [f32; 2]| [0, 1].map(|i| n[i] / sizes.render[i] as f32);
     let half = part(sizes.given.map(|n| n as f32 * 0.5));
     side.follow.step(look, ahead, half, part(most), now)
+}
+
+/// The camera of the frame being upscaled.
+fn camera_of(count: u32) -> Option<Cam> {
+    let cam = cam::lookup(count).filter(Cam::sane);
+    if cam.is_none() {
+        NO_CAMERA.fetch_add(1, Ordering::Relaxed);
+    }
+    cam
+}
+
+/// What the move of a box that follows something means for its picture, now that it begins at `from`:
+/// what to add to the motion in it (the game's pixels), how strongly it goes over the edges, and whether
+/// its DLSS begins anew. `anew`: it does already.
+fn carry(
+    side: &mut Side,
+    from: [u32; 2],
+    follows: bool,
+    sizes: &Sizes,
+    anew: bool,
+) -> ([i32; 2], f32, bool) {
+    let (mut by, mut moved) = ([0i32; 2], false);
+    let before = side.last.replace(from);
+    if !follows {
+        side.soft = 0;
+    } else if let Some(before) = before.filter(|_| !anew) {
+        by = gaze::carried(before, from);
+        let gone = by.map(|n| n.unsigned_abs() as f32);
+        let most = longest(sizes);
+        let beyond = |part: f32| (0..2).any(|i| gone[i] > part * sizes.given[i] as f32);
+        // (A step may be longer by what `whole` looks around for.)
+        if (0..2).any(|i| gone[i] > most[i] + 2.0 * SEARCH as f32) {
+            gaze::JUMPS.fetch_add(1, Ordering::Relaxed);
+        } else if by != [0; 2] {
+            gaze::STEPS.fetch_add(1, Ordering::Relaxed);
+        }
+        // Where the box was not, its DLSS knows nothing yet: with much of that it comes in softly.
+        if beyond(0.5) {
+            side.soft = SOFT;
+        }
+        if beyond(0.999) {
+            (by, moved) = ([0; 2], true);
+        }
+    }
+    let mut strength = 1.0;
+    if side.soft > 0 {
+        strength = 1.0 - side.soft as f32 / (SOFT + 1) as f32;
+        side.soft -= 1;
+    }
+    (by, strength, moved)
 }
 
 /// All the sizes that the DLSSs and the textures depend on.
@@ -986,8 +1052,8 @@ impl State {
             );
         }
 
-        let cam = cam::lookup(frame.count).filter(Cam::sane);
-        let (middle, mut moved) = if cfg.dlss_center_follow == CenterFollow::Off {
+        let cam = camera_of(frame.count);
+        let (middle, moved) = if cfg.dlss_center_follow == CenterFollow::Off {
             let s = &mut self.sides[side];
             // (From where it was left.)
             if let Some(at) = std::mem::replace(&mut s.follow, gaze::Follow::NEW).at {
@@ -1021,38 +1087,15 @@ impl State {
         let anew = std::mem::take(&mut self.sides[side].stale);
         // (0.5.121) A box that follows something keeps what its DLSS has: the motion inside it is told with the
         // box's own movement in it.
-        let mut by = [0i32; 2];
-        let mut strength = 1.0;
-        {
-            let s = &mut self.sides[side];
-            let before = s.last.replace([x.from, y.from]);
-            if cfg.dlss_center_follow == CenterFollow::Off {
-                s.soft = 0;
-            } else if let Some(before) = before.filter(|_| !anew) {
-                by = gaze::carried(before, [x.from, y.from]);
-                let most = longest(&sizes);
-                let beyond = |part: f32| {
-                    (0..2).any(|i| by[i].unsigned_abs() as f32 > part * sizes.given[i] as f32)
-                };
-                // (A step may be longer by what `whole` looks around for.)
-                if (0..2).any(|i| by[i].unsigned_abs() as f32 > most[i] + 2.0 * SEARCH as f32) {
-                    gaze::JUMPS.fetch_add(1, Ordering::Relaxed);
-                } else if by != [0; 2] {
-                    gaze::STEPS.fetch_add(1, Ordering::Relaxed);
-                }
-                // Where the box was not, its DLSS knows nothing yet: with much of that it comes in softly.
-                if beyond(0.5) {
-                    s.soft = SOFT;
-                }
-                if beyond(0.999) {
-                    (by, moved) = ([0; 2], true);
-                }
-            }
-            if s.soft > 0 {
-                strength = 1.0 - s.soft as f32 / (SOFT + 1) as f32;
-                s.soft -= 1;
-            }
-        }
+        let follows = cfg.dlss_center_follow != CenterFollow::Off;
+        let (by, strength, apart) = carry(
+            &mut self.sides[side],
+            [x.from, y.from],
+            follows,
+            &sizes,
+            anew,
+        );
+        let moved = moved || apart;
         if anew || moved {
             ANEW.fetch_add(1, Ordering::Relaxed);
         }
