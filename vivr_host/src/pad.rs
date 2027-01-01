@@ -156,6 +156,10 @@ struct Shared {
     /// A real pad's both sticks pressed (the mod's menu; padmap.rs), the clock it counts on, and
     /// (for the log) whether a hold is the menu's now.
     both: crate::padmap::BothSticks,
+    /// (0.5.124) The buttons down as the mod's menu closed: hidden from the game until let go
+    /// (padmap.rs `MenuGuard`), and whether that was said in the log.
+    menu_guard: crate::padmap::MenuGuard,
+    menu_kept_said: bool,
     born: Option<Instant>,
     both_said: bool,
 }
@@ -366,6 +370,8 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     real_said: None,
     real_nav: None,
     both: crate::padmap::BothSticks::NEW,
+    menu_guard: crate::padmap::MenuGuard::NEW,
+    menu_kept_said: false,
     born: None,
     both_said: false,
     focused: false,
@@ -559,6 +565,7 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 || step.is_some()
                 || walk.is_some()
                 || menu_early
+                || s.menu_guard.busy(now_ms)
                 || seen_buttons != real_buttons;
             if !((real_pad || step.is_some()) && ours) {
                 AIMING.store(on_foot && real_pad && seen.lt > 128, Ordering::Relaxed);
@@ -870,6 +877,18 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 }
             );
         }
+        // (0.5.124) The button that closed it (B, or the sticks' clicks), still down or pressed
+        // once more right after, is not the game's until it is let go: B crouched the player.
+        merged.buttons = s.menu_guard.step(merged.buttons, menu, now_ms);
+        let kept = s.menu_guard.kept();
+        if (kept != 0 && !menu) != s.menu_kept_said {
+            s.menu_kept_said = kept != 0 && !menu;
+            if s.menu_kept_said {
+                log!(
+                    "pad: down as the mod's menu closed, or pressed right after: kept from the game until let go (buttons 0x{kept:04x}: A 0x1000, B 0x2000, stick clicks 0x0040 0x0080)"
+                );
+            }
+        }
         if menu {
             merged = Pad::default();
         }
@@ -1057,6 +1076,8 @@ mod tests {
         put(60, 0);
         read();
         (shared().menu_at, shared().own_packets) = (None, false);
+        // (The guard after the menu would hide the next test's buttons for a moment.)
+        shared().menu_guard = crate::padmap::MenuGuard::NEW;
         crate::shm::game_block_for_test(false);
         ORIG_GET.store(0, Ordering::SeqCst);
     }

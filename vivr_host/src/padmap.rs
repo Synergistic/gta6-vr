@@ -327,6 +327,67 @@ impl BothSticks {
     }
 }
 
+/// The buttons the mod's menu is worked with, and that do something in the game at once: A and B
+/// (select and back; B is the game's crouch), and the sticks' clicks (both open and close the
+/// menu; together they are the game's bullet time).
+pub const MENU_KEPT: u16 = A | B | LEFT_THUMB | RIGHT_THUMB;
+/// One of them pressed within this long (ms) after the menu closed is still the menu's: one
+/// press too many when backing out of it.
+pub const MENU_GUARD_MS: u64 = 600;
+
+/// (0.5.124) The mod's menu and the game: a button of [`MENU_KEPT`] that is down when the menu
+/// closes (the B that closed it, the sticks' clicks that did), or pressed within
+/// [`MENU_GUARD_MS`] after that, stays hidden from the game until it is let go. (Backing out of
+/// the menu with B crouched the player.) For the pad as the game gets it, the controllers' and a
+/// real one's alike.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct MenuGuard {
+    open: bool,
+    held: u16,
+    until: u64,
+}
+
+impl MenuGuard {
+    pub const NEW: Self = Self {
+        open: false,
+        held: 0,
+        until: 0,
+    };
+
+    /// The pad's `buttons` as the game is to see them at `now_ms` (any clock that only goes
+    /// forward), with the mod's menu open (`menu`) or not.
+    pub fn step(&mut self, buttons: u16, menu: bool, now_ms: u64) -> u16 {
+        let down = buttons & MENU_KEPT;
+        if menu {
+            // (The game gets the pad at rest meanwhile: pad.rs.)
+            self.open = true;
+            self.held = down;
+            return buttons & !MENU_KEPT;
+        }
+        if self.open {
+            self.open = false;
+            self.until = now_ms + MENU_GUARD_MS;
+        }
+        // Let go: the game's again. Pressed a moment after the menu closed: still the menu's.
+        self.held &= down;
+        if now_ms < self.until {
+            self.held |= down;
+        }
+        buttons & !self.held
+    }
+
+    /// The buttons kept from the game now.
+    pub fn kept(&self) -> u16 {
+        self.held
+    }
+
+    /// Whether the pad has to go through [`Self::step`] now: the menu was open at the last call,
+    /// a button is kept, or one pressed now would be.
+    pub fn busy(&self, now_ms: u64) -> bool {
+        self.open || self.held != 0 || now_ms < self.until
+    }
+}
+
 /// Of two sticks, the one pushed further.
 fn further(a: (i16, i16), b: (i16, i16)) -> (i16, i16) {
     let m = |s: (i16, i16)| i64::from(s.0).pow(2) + i64::from(s.1).pow(2);
@@ -1507,6 +1568,51 @@ mod tests {
         ));
         assert_eq!(all & !NAV_MASK, 0);
         assert_eq!(NAV_MASK & 0x003F_FFFF, 0);
+    }
+
+    #[test]
+    fn the_button_that_closes_the_mods_menu_never_reaches_the_game() {
+        let mut g = MenuGuard::NEW;
+        // Before any menu nothing is changed.
+        assert_eq!(g.step(B | X, false, 0), B | X);
+        assert!(!g.busy(0));
+        // The menu is open: B backs out of it (the game gets the pad at rest anyway).
+        assert_eq!(g.step(0, true, 1000), 0);
+        assert_eq!(g.step(B | X, true, 1100), X);
+        // It closed with B still down: held for 300 ms, and the game never sees it.
+        for t in (1150..1450).step_by(25) {
+            assert_eq!(g.step(B | X, false, t), X, "{t}");
+            assert_eq!(g.kept(), B);
+        }
+        assert_eq!(g.step(0, false, 1450), 0);
+        assert_eq!(g.kept(), 0);
+        // A fresh B a second later: the game's.
+        assert!(!g.busy(2450));
+        assert_eq!(g.step(B, false, 2450), B);
+        assert_eq!(g.step(0, false, 2500), 0);
+        // One press too many, 0.4 s after it closed: not the game's, until let go.
+        assert_eq!(g.step(0, true, 5000), 0);
+        assert_eq!(g.step(0, false, 5100), 0);
+        assert!(g.busy(5100 + MENU_GUARD_MS - 1) && !g.busy(5100 + MENU_GUARD_MS));
+        assert_eq!(g.step(B, false, 5500), 0);
+        assert_eq!(g.step(B, false, 6500), 0);
+        assert_eq!(g.step(0, false, 6600), 0);
+        assert_eq!(g.step(B, false, 6700), B);
+        // Both sticks' clicks close it (or B as the game's L3+R3 on foot): no bullet time, and
+        // the one let go last stays hidden too. A, the triggers and the rest are never kept long.
+        assert_eq!(g.step(LEFT_THUMB | RIGHT_THUMB, true, 8000), 0);
+        assert_eq!(g.step(LEFT_THUMB | RIGHT_THUMB | Y, false, 8100), Y);
+        assert_eq!(g.step(RIGHT_THUMB, false, 9000), 0);
+        assert_eq!(g.step(0, false, 9100), 0);
+        assert_eq!(
+            g.step(LEFT_THUMB | RIGHT_THUMB, false, 9200),
+            LEFT_THUMB | RIGHT_THUMB
+        );
+        // A that chose a row as the menu closed (Exit, VR off) is kept the same way.
+        assert_eq!(g.step(A, true, 10_000), 0);
+        assert_eq!(g.step(A, false, 10_100), 0);
+        assert_eq!(g.step(0, false, 10_200), 0);
+        assert_eq!(g.step(A, false, 10_900), A);
     }
 
     #[test]
