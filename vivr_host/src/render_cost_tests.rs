@@ -642,9 +642,10 @@ fn what_is_behind_an_edge_is_not_bent() {
         println!(
             "pixels of a row off, [wall, bar], and how it trembles: bent {bent:?}, whole {is:?}"
         );
-        // (The strip is 6 pixels wide, and the bar takes up to 2 or 3 of the wall with it, with its soft rim.)
+        // (The strip is 6 pixels wide, and the bar takes one or two of the wall with it, with its soft rim. Of
+        // stripes some are right by chance: 4.9, and 7.0 when it took 3 more.)
         assert!(
-            is.0[0] < 8.0 && bent.0[0] > 2.0 * is.0[0],
+            is.0[0] < 6.0 && bent.0[0] > 2.0 * is.0[0],
             "{bent:?} {is:?}"
         );
         assert!(is.0[1] < 1.0 && is.1 < 0.1, "{is:?}");

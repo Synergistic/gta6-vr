@@ -67,16 +67,19 @@ const SHADER: &str = r#"
 #ifndef WHOLE
 #define WHOLE 0
 #endif
-// The near side reaches WHOLE_OUT depth points past its edge, so that its whole soft rim goes with it: cut
-// nearer, its outline is saw-toothed and a thread of it stays behind. It begins where the moves have gone this
-// part (WHOLE_RIM) of the step; the two sides are looked for WHOLE_X (every second) and WHOLE_Y points around.
+// The near side reaches WHOLE_OUT depth points past its edge, so that its soft rim goes with it. What it takes
+// of the background beyond that hangs beside it at its distance, like an aura. (0.5.129) Measured on walking
+// people, a hand and poles: with 1.5 the cut was 4 to 5 pixels past the middle of the colour's own edge, with
+// 0.5 it is 2, where the rim ends; nearer yet, a thread of the thing stays behind. It begins where the moves
+// have gone this part (WHOLE_RIM) of the step; the two sides are looked for WHOLE_X (every second) and WHOLE_Y
+// points around.
 // (0.5.128) Kept moves go over two or three points from one to the other: looked for 3 points around, the near
 // side was sometimes only a part of it, and single pixels in the strip showed the rim again.
 #ifndef WHOLE_RIM
 #define WHOLE_RIM 0.3
 #endif
 #ifndef WHOLE_OUT
-#define WHOLE_OUT 1.5
+#define WHOLE_OUT 0.5
 #endif
 #ifndef WHOLE_X
 #define WHOLE_X 5
@@ -85,9 +88,11 @@ const SHADER: &str = r#"
 #define WHOLE_Y 2
 #endif
 // How much nearer (in 2 pixels) a place looked at is than the one before to be the rim of something in front.
+// (0.5.129) One pixel, from where a step is whole (`shift_at`): up to three, as for people 4 to 15 m away, the
+// strip beside them was not filled but showed their own rim a second time.
 #if WHOLE
 #ifndef WHOLE_EDGE
-#define WHOLE_EDGE 1.5
+#define WHOLE_EDGE 0.5
 #endif
 #define EDGE (WHOLE_EDGE * cam_forward.z)
 #else
