@@ -276,7 +276,9 @@ float4 get(Texture2D<float4> t, float2 p) {
     p -= 0.5;
     int2 q = int2(floor(p));
     float2 f = p - q;
-    #define AT(x, y) t.Load(int3(int2(base) + clamp(q + int2(x, y), 0, int2(from) - 1), 0))
+    // (As Ray Reconstruction was seen to do in play: it stays within the first `from` pixels of the whole
+    // texture, wherever the part begins.)
+    #define AT(x, y) t.Load(int3(clamp(int2(base) + q + int2(x, y), 0, int2(from) - 1), 0))
     return lerp(lerp(AT(0, 0), AT(1, 0), f.x), lerp(AT(0, 1), AT(1, 1), f.x), f.y);
 }
 [numthreads(8, 8, 1)]
@@ -367,8 +369,8 @@ void cs(uint3 id : SV_DispatchThreadID) {
             assert_eq!(i.base.map(u), base);
             if let Some(t) = map.texture(i.name) {
                 let d = t.GetDesc();
-                assert!(u64::from(base[0] + made.from[0]) <= d.Width);
-                assert!(base[1] + made.from[1] <= d.Height);
+                // (Of just what it is to see, from the corner.)
+                assert_eq!((base, [d.Width as u32, d.Height]), ([0; 2], made.from));
             }
         }
         let clip = map.at(POINTER, c"ViewToClipMatrix") as *const [f32; 16];

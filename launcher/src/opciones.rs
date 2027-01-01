@@ -336,6 +336,9 @@ pub static PAGINAS: &[Pagina] = &[
                     ("Tú en la silla y el personaje de pie.", "You on a chair, the character standing.")),
             ]},
             Grupo { nombre: ("El personaje te sigue", "The character follows you"), opciones: &[
+                op(&["drawn_size"], M, SI, OFF,
+                    ("Manos a tamaño real", "Hands at real size"),
+                    ("En pruebas: pone las manos del personaje justo en tus mandos; hoy se van de 2 a 4 cm.", "Being tested: puts the character's hands right on your controllers; now they are 2 to 4 cm off.")),
                 op(&["head_position"], M, SI, ON,
                     ("Agacharte y asomarte", "Crouch and lean"),
                     ("Si te mueves de verdad, la vista va contigo.", "When you really move, the view goes with you.")),

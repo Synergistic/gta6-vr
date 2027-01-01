@@ -184,6 +184,7 @@ Some of them:
 | `crash_cinematic` (on) | `vivr.toml` | The game's slow-motion shot after a hard crash, on the flat screen. `false`: you stay in first person. |
 | `veh_calm_entry` (on) | `vivr.toml` | Getting in, the view goes to the seat in one calm movement instead of following the character's head. |
 | `veh_lean_hide` (off) | `vivr.toml` | In a vehicle, hides the torso while the character leans into your view by itself. |
+| `drawn_size` (off) | `vivr.toml` | Being tested: the characters are drawn a little smaller (Lucia) or larger (Jason) than their skeletons, so the hands end 2 to 4 cm off the controllers; this puts them on them. |
 | `veh_entry_view` (`"first"`) | `vivr.toml` | `"third"`: getting into a vehicle (and hotwiring) and out of it is seen from behind; seated, the view is first person again. |
 | `veh_ride` (`"medium"`) | `vivr.toml` | Driving, the vehicle's fast shaking on bumps is kept out of the view (`"off"`, `"low"`, `"medium"`, `"high"`); your own head is never smoothed. |
 | `veh_entry_hide` (on) | `vivr.toml` | Getting in, hides the torso until your view and the character's head are together again. |
