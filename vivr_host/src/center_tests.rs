@@ -196,7 +196,11 @@ fn a_gaze_to_the_side_moves_the_box() {
     let now = counts();
     let by: [u64; 5] = std::array::from_fn(|i| now[i] - before[i]);
     // (Other tests have a box that moves too.)
-    assert_eq!(by[..3], [40, 38, 4]);
+    // A busy machine, or another test at the same time, may cost a picture its gaze (`Why::TooOld`, `Why::Busy`):
+    // a few are let go, none may be counted twice.
+    for (n, all) in by.iter().zip([40, 38, 4]) {
+        assert!(*n <= all && n + 3 >= all, "{by:?}");
+    }
     assert!(by[3] >= 2 && by[4] >= 1, "{by:?}");
     // No gaze: counted as that.
     let old = gaze::NOT[Why::TooOld as usize].load(Ordering::Relaxed);

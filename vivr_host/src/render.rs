@@ -47,6 +47,11 @@ const SHADER: &str = r#"
 #ifndef QUICK
 #define QUICK 0
 #endif
+// (0.5.123) `stereo_smooth`: 1 in the shaders that make and read the smooth moves (`ps_smooth`). There
+// t1 is that picture of moves, `cam_right.xy` the jitter (depth points) and `cam_right.zw` its size.
+#ifndef SMOOTH
+#define SMOOTH 0
+#endif
 Texture2D src : register(t0);
 Texture2D<float> dep : register(t1);
 // Alternate-eye stereo: the newest picture drawn for this eye (and its depth).
@@ -407,7 +412,10 @@ float shift_at(float u, float v) {
     if (du < 0.0 || du > 1.0) return 0.0;
     int2 last = int2(depth_used) - 1;
     int2 p = clamp(int2(float2(du, v) * depth_used), int2(0, 0), last);
-#if QUICK
+#if SMOOTH
+    float2 at = clamp(float2(du, v) * depth_used + cam_right.xy, 0.5, depth_used - 0.5);
+    return dep.SampleLevel(smp, at / cam_right.zw, 0) * quick_scale;
+#elif QUICK
     return dep.Load(int3(p, 0)) * quick_scale;
 #else
     return shift_of(p, last);
@@ -421,6 +429,77 @@ float4 ps_shift(V i) : SV_Target {
     return float4(shift_of(min(int2(i.pos.xy), last), last), 0.0, 0.0, 1.0);
 }
 
+#if SMOOTH
+// (0.5.123) `stereo_smooth`: the move sideways of each depth point, with no step in it. A step tears the
+// picture along the depth points, half as fine as the picture, and the tear jumps with the jitter.
+// Here near things are made wider by `steps` points, so that their soft rims move with them as one
+// piece, and then the moves are blurred over as many: what is behind is stretched beside them.
+// Passes (`view`): 0 to 3 are `ps_thin`'s four for three widths at once (x, y, z: `steps` - 1, `steps`
+// and `steps` + 1), whose mean is taken, so that nothing goes from thin to not in one picture; 4
+// instead of them without `stereo_thin`. 5, 6 wider, across and down; 7, 8 blurred, across and down.
+float moved(int2 p) {
+    float d = dep.Load(int3(p, 0));
+    if (inverted == 0) d = 1.0 - d;
+    return capped(flattened(saturate(d)) * k);
+}
+
+float3 smooth_in(int2 p, int2 last) {
+    p = clamp(p, int2(0, 0), last);
+    float3 c = float3(0.0, 0.0, 0.0);
+    if (view == 0) {
+        float m = moved(p);
+        c = float3(m, m, m);
+    } else {
+        c = src.Load(int3(p, 0)).rgb;
+    }
+    return c;
+}
+
+float4 ps_smooth(V i) : SV_Target {
+    int2 last = int2(depth_used) - 1;
+    int2 p = min(int2(i.pos.xy), last);
+    int reach = (int)steps;
+    if (view == 4) {
+        float plain = moved(p);
+        return float4(plain, plain, plain, 1.0);
+    }
+    int2 dir = (view == 1 || view == 3 || view == 6 || view == 8) ? int2(0, 1) : int2(1, 0);
+    float3 c = smooth_in(p, last);
+    if (view <= 3) {
+        [loop] for (int n = 1; n <= reach + 1; n++) {
+            float3 a3 = smooth_in(p - dir * n, last);
+            float3 b3 = smooth_in(p + dir * n, last);
+            float3 m3 = view <= 1 ? min(c, min(a3, b3)) : max(c, max(a3, b3));
+            c = float3(n < reach ? m3.x : c.x, n <= reach ? m3.y : c.y, m3.z);
+        }
+        if (view == 3) {
+            float own = moved(p);
+            float o = dot(min(c, float3(own, own, own)), float3(1.0, 1.0, 1.0) / 3.0);
+            c = float3(o, o, o);
+        }
+        return float4(c, 1.0);
+    }
+    float m = c.x;
+    if (view <= 6) {
+        int wide = view == 5 ? reach : 1;
+        [loop] for (int w = 1; w <= wide; w++) {
+            m = max(m, max(smooth_in(p - dir * w, last).x, smooth_in(p + dir * w, last).x));
+        }
+        return float4(m, m, m, 1.0);
+    }
+    // Two plain blurs, one after the other, in one: of `a` and of `b` points to each side.
+    int a = view == 7 ? reach / 2 + 1 : 1;
+    int b = view == 7 ? reach / 2 : 0;
+    float sum = m * float(2 * b + 1);
+    [loop] for (int q = 1; q <= a + b; q++) {
+        float much = float(min(2 * b + 1, a + b - q + 1));
+        sum += much * (smooth_in(p - dir * q, last).x + smooth_in(p + dir * q, last).x);
+    }
+    m = sum / float((2 * a + 1) * (2 * b + 1));
+    return float4(m, m, m, 1.0);
+}
+#endif
+
 // (0.5.118) The most of it in each block of depth points (t0: the moves), and then (t0: that) in
 // and beside each block: from the block to `reach_ahead` blocks right of it (x) and left of it
 // (y), to `reach_behind` right (z) and left (w). Where that is little, an eye's ray need not be
@@ -431,6 +510,14 @@ float4 ps_block(V i) : SV_Target {
     int2 last = int2(depth_used) - 1;
     int2 p = int2(i.pos.xy) * BLOCK;
     float most = 0.0;
+#if SMOOTH
+    // The places read there lie between points and beside them (the jitter): up to two farther.
+    [loop] for (int sy = -2; sy < BLOCK + 2; sy++) {
+        [loop] for (int sx = -2; sx < BLOCK + 2; sx++) {
+            most = max(most, src.Load(int3(clamp(p + int2(sx, sy), int2(0, 0), last), 0)).r);
+        }
+    }
+#endif
     [unroll] for (int y = 0; y < BLOCK; y++) {
         [unroll] for (int x = 0; x < BLOCK; x++) {
             most = max(most, src.Load(int3(min(p + int2(x, y), last), 0)).r);
@@ -587,6 +674,12 @@ float4 ps_stereo(V i) : SV_Target {
                         float dm = shift_at(u + eye * m, v);
                         if (dm - dhi > 0.5 * edge) { lo = m; dlo = dm; } else { hi = m; dhi = dm; }
                     }
+#if SMOOTH
+                    // (0.5.123) Hardly any gap is left, and a narrow one: the far side beside it.
+                    found = hi;
+                    rim_d = dhi;
+                    stretched = true;
+#else
                     float g = max(hi - dhi, 0.0);
                     found = max(hi + fill_margin + fill * g, dhi);
                     rim_d = dhi;
@@ -601,6 +694,7 @@ float4 ps_stereo(V i) : SV_Target {
                         found = hi + past + t * (wide - past) / (gap + wide);
                         stretched = true;
                     }
+#endif
                 } else {
                     float fc = dc - s;
                     float fp = dp - sp;
@@ -776,6 +870,9 @@ pub(crate) struct Stereo {
     /// (0.5.116) `stereo_thin`: near things up to twice this many depth points across take the
     /// depth of what is behind them (0: off).
     pub thin: u32,
+    /// (0.5.123) `stereo_smooth`: the moves sideways go over this many depth points from a near thing to
+    /// what is behind it, and `thin` works by degrees (0: off; `Renderer::smooth_depth`).
+    pub smooth: u32,
     /// (0.5.118) `stereo_quick`: the same picture with fewer reads (`Renderer::quicken`).
     pub quick: bool,
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
@@ -800,6 +897,8 @@ pub(crate) struct Renderer {
     ps_block: Vec<u8>,
     ps_around: Vec<u8>,
     ps_quick: Vec<u8>,
+    /// The shaders' text, for those made only once they are wanted (`smooth_code`).
+    source: String,
     srv_heap: ID3D12DescriptorHeap,
     srv_size: usize,
     allocators: Vec<ID3D12CommandAllocator>,
@@ -833,6 +932,11 @@ pub(crate) struct Renderer {
     quick: Option<Quick>,
     quick_pso: Option<ID3D12PipelineState>,
     quick_failed: bool,
+    /// (0.5.123) `stereo_smooth`: made when it is first wanted, and its shaders (`ps_smooth`, `ps_block`,
+    /// an eye's without and with `stereo_quick`).
+    smooth: Option<Smooth>,
+    smooth_code: Option<[Vec<u8>; 4]>,
+    smooth_failed: bool,
     /// (0.5.19) PureDark AFW, and the read fence's value after the last list it was recorded in
     /// (the plugin reuses its textures and descriptors: one list at a time on the card).
     afw: crate::afw::Afw,
@@ -855,12 +959,24 @@ pub(crate) struct Renderer {
 
 /// (0.5.118) `stereo_quick`: pictures worked out from each frame's depth.
 struct Quick {
-    /// The move sideways of each depth point (`ps_shift`).
-    shift: Targets,
+    /// The move sideways of each depth point (`ps_shift`); `stereo_smooth` has its own.
+    shift: Option<Targets>,
     /// The most of it in each block of them (`ps_block`), and around each (`ps_around`).
     block: Targets,
     around: Targets,
     /// The depth's size they were made for.
+    size: (u32, u32),
+}
+
+/// (0.5.123) `stereo_smooth`: two pictures of the depth's size its passes go between (the second holds the
+/// moves in the end), and the pipelines of what reads them.
+struct Smooth {
+    work: Targets,
+    /// `ps_block` for these moves.
+    block: ID3D12PipelineState,
+    /// An eye without and with `stereo_quick`, for targets of `format`.
+    eyes: [ID3D12PipelineState; 2],
+    format: DXGI_FORMAT,
     size: (u32, u32),
 }
 
@@ -884,6 +1000,11 @@ const VIEWS: usize = 36;
 /// game's depth; its second picture and the game's depth.
 const THIN_TABLE: usize = 12;
 const THIN_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32_FLOAT;
+/// (0.5.123) Half floats: a move of 12 pixels is right to about 0.01. Its passes use `stereo_thin`'s
+/// tables, which then has none.
+const SMOOTH_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+/// The most `stereo_smooth` can be (depth points).
+pub(crate) const SMOOTH_MOST: u32 = 8;
 /// (0.5.118) `stereo_quick`: what `ps_block` reads, what `ps_around` does, and what the eyes do.
 const QUICK_TABLE: usize = 24;
 const QUICK_EYES: usize = QUICK_TABLE + 2 * TABLE;
@@ -1326,6 +1447,7 @@ impl Renderer {
             ps_block,
             ps_around,
             ps_quick,
+            source,
             srv_heap,
             srv_size,
             allocators,
@@ -1347,6 +1469,9 @@ impl Renderer {
             quick: None,
             quick_pso: None,
             quick_failed: false,
+            smooth: None,
+            smooth_code: None,
+            smooth_failed: false,
             afw: crate::afw::Afw::new(),
             afw_busy: 0,
             own: Default::default(),
@@ -1645,7 +1770,7 @@ impl Renderer {
             .map(|t| t.start(&self.list));
     }
 
-    /// A part of the list ends here: what comes before the eyes, then the eyes.
+    /// A part of the list ends here: `stereo_smooth`, the rest before the eyes, then the eyes.
     unsafe fn time_mark(&mut self) {
         if let (Some(running), Some(t)) = (self.timing.as_mut(), self.timer.made_mut()) {
             t.mark(&self.list, running);
@@ -1662,13 +1787,14 @@ impl Renderer {
     /// (For the offline checks.) What the last list took on the card, once it has run (ms): before
     /// the eyes, the eyes, the interface.
     #[cfg(test)]
-    pub(crate) fn last_time(&self) -> Option<[f64; crate::cardtime::PARTS]> {
+    pub(crate) fn last_time(&self) -> Option<[f64; 3]> {
         // SAFETY: the buffer is mapped for as long as the timer lives.
         unsafe {
             self.timer
                 .made()
                 .zip(self.last_timed)
                 .and_then(|(t, s)| t.of(s))
+                .map(|[smooth, before, eyes, ui]| [smooth + before, eyes, ui])
         }
     }
 
@@ -1830,6 +1956,7 @@ impl Renderer {
         let (pso, format) = (t.pso.clone(), t.format);
         self.begin(&pso, frame, None)?;
         self.time_start();
+        self.time_mark();
         self.time_mark();
         let Some(t) = self.targets.as_ref() else {
             return Err(windows::core::Error::empty());
@@ -2087,11 +2214,176 @@ impl Renderer {
         self.make_targets(&raw, format, size.0, size.1, ps)
     }
 
+    /// (0.5.123) The pictures and pipelines of `stereo_smooth`, for eyes of `format`. The shaders are made
+    /// the first time.
+    unsafe fn make_smooth(
+        &mut self,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+    ) -> Result<Smooth, String> {
+        if self.smooth_code.is_none() {
+            let source = format!("#define SMOOTH 1\n{}", self.source);
+            let quick = format!("#define QUICK 1\n{source}");
+            self.smooth_code = Some([
+                compile(&source, s!("ps_smooth"), s!("ps_5_0"))?,
+                compile(&source, s!("ps_block"), s!("ps_5_0"))?,
+                compile(&source, s!("ps_stereo"), s!("ps_5_0"))?,
+                compile(&quick, s!("ps_stereo"), s!("ps_5_0"))?,
+            ]);
+        }
+        let Some([passes, block, eye, eye_quick]) = self.smooth_code.as_ref() else {
+            return Err("no shaders".into());
+        };
+        Ok(Smooth {
+            work: self.make_work(2, size, SMOOTH_FORMAT, passes)?,
+            block: self.make_pso(THIN_FORMAT, block)?,
+            eyes: [
+                self.make_pso(format, eye)?,
+                self.make_pso(format, eye_quick)?,
+            ],
+            format,
+            size,
+        })
+    }
+
+    /// (0.5.123) `stereo_smooth`, in the open list after `begin`, instead of `thin_depth`: the moves
+    /// sideways of the frame's depth with no step in them (`ps_smooth`), which the eyes then read (t1)
+    /// with their own pipelines. Returns whether they do; without it all is as before. Not with
+    /// alternate eyes, and nothing at all where nothing moves.
+    unsafe fn smooth_depth(&mut self, frame: &Frame, stereo: &Stereo) -> bool {
+        let wanted = stereo.smooth > 0
+            && !stereo.alternate
+            && !stereo.pure
+            && stereo.k > 0.0
+            && stereo.max_shift > 0.0;
+        let Some(depth) = frame.depth.as_ref().filter(|_| wanted) else {
+            return false;
+        };
+        let Some(format) = self.eyes.as_ref().map(|e| e[0].format) else {
+            return false;
+        };
+        let size = depth.size;
+        if self.smooth_failed || size.0 == 0 || size.1 == 0 {
+            return false;
+        }
+        if self
+            .smooth
+            .as_ref()
+            .is_none_or(|s| s.size != size || s.format != format)
+        {
+            // Another size (seldom): the card finishes with the old pictures first.
+            if self.smooth.is_some() && !self.wait_idle(500) {
+                return false;
+            }
+            self.smooth = None;
+            match self.make_smooth(size, format) {
+                Ok(s) => {
+                    log!(
+                        "headset: stereo_smooth: moves of {}x{} depth points without steps",
+                        size.0,
+                        size.1
+                    );
+                    self.smooth = Some(s);
+                }
+                Err(e) => {
+                    self.smooth_failed = true;
+                    log!("headset: stereo_smooth is not used: {e}");
+                    return false;
+                }
+            }
+        }
+        let Some(s) = self.smooth.as_ref() else {
+            return false;
+        };
+        let a = self.next_allocator;
+        let cpu = |k: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr
+                + (a * VIEWS + k) * self.srv_size,
+        };
+        let gpu = |k: usize| D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: self.srv_heap.GetGPUDescriptorHandleForHeapStart().ptr
+                + ((a * VIEWS + k) * self.srv_size) as u64,
+        };
+        // Three tables as `thin_depth`'s: what a pass reads (t0; the rest to have them filled) and the
+        // game's depth (t1).
+        let own = (&depth.tex, DXGI_FORMAT_R32_FLOAT);
+        let firsts = [
+            own,
+            (&s.work.images[0], SMOOTH_FORMAT),
+            (&s.work.images[1], SMOOTH_FORMAT),
+        ];
+        for (n, first) in firsts.into_iter().enumerate() {
+            for k in 0..TABLE {
+                let (tex, format) = if k == 1 { own } else { first };
+                self.device.CreateShaderResourceView(
+                    tex,
+                    Some(&srv_desc(format)),
+                    cpu(THIN_TABLE + n * TABLE + k),
+                );
+            }
+        }
+        let mut constants = [0u32; CONSTANTS];
+        let floats = [
+            (5, stereo.k),
+            (6, stereo.max_shift),
+            (8, depth.used.0 as f32),
+            (9, depth.used.1 as f32),
+            (10, if stereo.inverted { 1.0 } else { 0.0 }),
+            (32, stereo.flat.0),
+            (33, stereo.flat.1),
+            (35, stereo.knee.clamp(0.0, 1.0)),
+        ];
+        for (at, v) in floats {
+            constants[at] = v.to_bits();
+        }
+        let at = [0, 0, depth.used.0 as i32, depth.used.1 as i32];
+        let (read, write) = (
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        self.list.SetPipelineState(&s.work.pso);
+        let (thin, wide) = (stereo.thin.min(THIN_MOST), stereo.smooth.min(SMOOTH_MOST));
+        // (what it reads, what it writes, which pass, points). The last one always writes the second.
+        let thinned = [
+            (0, 0, 0, thin),
+            (1, 1, 1, thin),
+            (2, 0, 2, thin),
+            (1, 1, 3, thin),
+        ];
+        let plain = [(0, 1, 4, 0)];
+        let firsts = if thin > 0 { &thinned[..] } else { &plain[..] };
+        let lasts = [
+            (2, 0, 5, wide),
+            (1, 1, 6, wide),
+            (2, 0, 7, wide),
+            (1, 1, 8, wide),
+        ];
+        for &(from, to, what, points) in firsts.iter().chain(&lasts) {
+            constants[2] = what;
+            constants[3] = points;
+            let tex = &s.work.images[to];
+            self.list
+                .ResourceBarrier(&[crate::capture::transition(tex, read, write)]);
+            self.list
+                .SetGraphicsRootDescriptorTable(0, gpu(THIN_TABLE + from * TABLE));
+            self.fill_part(&s.work, to, &constants, at);
+            self.list
+                .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
+        }
+        // What the eyes read instead of the depth.
+        self.device.CreateShaderResourceView(
+            &s.work.images[1],
+            Some(&srv_desc(SMOOTH_FORMAT)),
+            cpu(1),
+        );
+        true
+    }
+
     /// (0.5.118) `stereo_quick`, in the open list after `begin` and `thin_depth`: the move sideways
     /// of each point of the depth the eyes would read (t1), and the most of it around each block of
     /// points, into the table at `QUICK_EYES`. Returns whether the eyes can be drawn from
-    /// them (`quick_pso`); if not they are drawn as before.
-    unsafe fn quicken(&mut self, frame: &Frame, stereo: &Stereo) -> bool {
+    /// them (`quick_pso`); if not they are drawn as before. `smooth`: with the moves of `smooth_depth`.
+    unsafe fn quicken(&mut self, frame: &Frame, stereo: &Stereo, smooth: bool) -> bool {
         let Some(depth) = frame.depth.as_ref() else {
             return false;
         };
@@ -2103,7 +2395,11 @@ impl Renderer {
         let Some((ahead, behind)) = quick_reach(stereo, depth.used.0) else {
             return false;
         };
-        if self.quick.as_ref().is_none_or(|q| q.size != size) {
+        if self
+            .quick
+            .as_ref()
+            .is_none_or(|q| q.size != size || (!smooth && q.shift.is_none()))
+        {
             // Another size (seldom): the card finishes with the old pictures first.
             if self.quick.is_some() && !self.wait_idle(500) {
                 return false;
@@ -2112,7 +2408,11 @@ impl Renderer {
             let blocks = (size.0.div_ceil(BLOCK), size.1.div_ceil(BLOCK));
             let made = (|| {
                 Ok::<Quick, String>(Quick {
-                    shift: self.make_work(1, size, THIN_FORMAT, &self.ps_shift)?,
+                    shift: if smooth {
+                        None
+                    } else {
+                        Some(self.make_work(1, size, THIN_FORMAT, &self.ps_shift)?)
+                    },
                     block: self.make_work(1, blocks, THIN_FORMAT, &self.ps_block)?,
                     around: self.make_work(1, blocks, AROUND_FORMAT, &self.ps_around)?,
                     size,
@@ -2139,7 +2439,13 @@ impl Renderer {
             ptr: self.srv_heap.GetGPUDescriptorHandleForHeapStart().ptr
                 + ((a * VIEWS + k) * self.srv_size) as u64,
         };
-        let moves = (&q.shift.images[0], THIN_FORMAT);
+        let own = q.shift.as_ref().filter(|_| !smooth);
+        let given = self.smooth.as_ref().filter(|_| smooth);
+        let moves = match (own, given) {
+            (Some(t), _) => (&t.images[0], THIN_FORMAT),
+            (None, Some(s)) => (&s.work.images[1], SMOOTH_FORMAT),
+            _ => return false,
+        };
         let block = (&q.block.images[0], THIN_FORMAT);
         let around = (&q.around.images[0], AROUND_FORMAT);
         let picture = (&frame.tex, frame.format);
@@ -2177,16 +2483,17 @@ impl Renderer {
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
             D3D12_RESOURCE_STATE_RENDER_TARGET,
         );
+        let block_pso = given.map_or(&q.block.pso, |s| &s.block);
         let passes = [
-            (&q.shift, 0, depth.used),
-            (&q.block, QUICK_TABLE, blocks),
-            (&q.around, QUICK_TABLE + TABLE, blocks),
+            own.map(|t| (t, &t.pso, 0, depth.used)),
+            Some((&q.block, block_pso, QUICK_TABLE, blocks)),
+            Some((&q.around, &q.around.pso, QUICK_TABLE + TABLE, blocks)),
         ];
-        for (t, table, of) in passes {
+        for (t, pso, table, of) in passes.into_iter().flatten() {
             let tex = &t.images[0];
             self.list
                 .ResourceBarrier(&[crate::capture::transition(tex, read, write)]);
-            self.list.SetPipelineState(&t.pso);
+            self.list.SetPipelineState(pso);
             self.list.SetGraphicsRootDescriptorTable(0, gpu(table));
             self.fill_part(t, 0, &constants, [0, 0, of.0 as i32, of.1 as i32]);
             self.list
@@ -2300,11 +2607,18 @@ impl Renderer {
         }
         self.begin(&eyes[0].pso, frame, other)?;
         self.time_start();
+        let smooth = self.smooth_depth(frame, stereo);
+        self.time_mark();
+        // (With smooth moves there is no gap to stretch the far side over.)
+        let stereo = &Stereo {
+            fill_wide: if smooth { 0.0 } else { stereo.fill_wide },
+            ..*stereo
+        };
         let warped = self.warp(frame, other, stereo);
-        if !stereo.pure && stereo.k > 0.0 && stereo.max_shift > 0.0 {
+        if !smooth && !stereo.pure && stereo.k > 0.0 && stereo.max_shift > 0.0 {
             self.thin_depth(frame, stereo.thin, stereo.inverted);
         }
-        let quick = self.quicken(frame, stereo);
+        let quick = self.quicken(frame, stereo, smooth);
         self.time_mark();
         let Some(eyes) = self.eyes.as_ref() else {
             return Err(windows::core::Error::empty());
@@ -2315,8 +2629,11 @@ impl Renderer {
                 + ((a * VIEWS + k) * self.srv_size) as u64,
         };
         for (i, t) in eyes.iter().enumerate() {
-            let (pso, own_table) = match &self.quick_pso {
-                Some(pso) if quick => (pso, QUICK_EYES),
+            let smooth = self.smooth.as_ref().filter(|_| smooth);
+            let (pso, own_table) = match (&self.quick_pso, smooth) {
+                (_, Some(s)) if quick => (&s.eyes[1], QUICK_EYES),
+                (_, Some(s)) => (&s.eyes[0], 0),
+                (Some(pso), None) if quick => (pso, QUICK_EYES),
                 _ => (&t.pso, 0),
             };
             self.list.SetPipelineState(pso);
@@ -2333,7 +2650,7 @@ impl Renderer {
                     alt_of(stereo, frame, other, i)
                 }
             };
-            let constants = stereo_constants(
+            let mut constants = stereo_constants(
                 frame,
                 t.format,
                 (t.width, t.height),
@@ -2341,6 +2658,14 @@ impl Renderer {
                 if i == 0 { -1.0 } else { 1.0 },
                 alt,
             );
+            if let (Some(s), Some(depth)) = (smooth, &frame.depth) {
+                // Where a depth point really is, in points (not a number: `depth.rs` gives 0).
+                let [x, y] = depth.jitter.map(|j| j.clamp(-1.0, 1.0));
+                let floats = [x, y, s.size.0 as f32, s.size.1 as f32];
+                for (to, v) in constants[20..24].iter_mut().zip(floats) {
+                    *to = v.to_bits();
+                }
+            }
             self.fill(t, indices[i], &constants);
         }
         Ok(())
@@ -2516,6 +2841,7 @@ impl Drop for Renderer {
             std::mem::forget(self.thin.take());
             std::mem::forget(self.quick.take());
             std::mem::forget(self.quick_pso.take());
+            std::mem::forget(self.smooth.take());
             std::mem::forget(std::mem::take(&mut self.timer));
             std::mem::forget(std::mem::take(&mut self.own));
             std::mem::forget(std::mem::replace(&mut self.afw, crate::afw::Afw::new()));
@@ -3286,6 +3612,11 @@ pub(crate) mod tests {
             ),
             // VR_THIN: `stereo_thin`.
             thin: std::env::var("VR_THIN")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            // VR_SMOOTH: `stereo_smooth`.
+            smooth: std::env::var("VR_SMOOTH")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),

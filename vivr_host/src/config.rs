@@ -137,6 +137,10 @@ pub(crate) struct Config {
     /// wire, a drop on the glass, the dots of a dithered edge) have no depth of their own: they
     /// move with what is behind them and are not torn (0: off, up to 8). render.rs, `ps_thin`.
     pub stereo_thin: u32,
+    /// (0.5.123) Depth stereo: over this many points of the depth the move sideways goes from a near
+    /// thing's to that of what is behind it, which is stretched there and not torn (0: off, up to 8; 3 was
+    /// the best in recorded pictures). `stereo_thin` then works by degrees. render.rs, `ps_smooth`.
+    pub stereo_smooth: u32,
     /// (0.5.18) Depth stereo: the nearest depth of the 2 x 2 around each point (steadier edges
     /// with the game's jittered depth). render.rs.
     pub stereo_depth_nearest: bool,
@@ -356,6 +360,7 @@ impl Config {
         ready_pictures: false,
         stereo_car_far: 0.0,
         stereo_thin: 0,
+        stereo_smooth: 0,
         stereo_depth_nearest: true,
         fine_filter: true,
         sharpen: 0.3,
@@ -667,6 +672,11 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .parse::<u32>()
                 .ok()
                 .map(|x| c.stereo_thin = x.min(crate::render::THIN_MOST))
+                .is_some(),
+            "stereo_smooth" => v
+                .parse::<u32>()
+                .ok()
+                .map(|x| c.stereo_smooth = x.min(crate::render::SMOOTH_MOST))
                 .is_some(),
             "ready_pictures" | "imagenes_listas" => {
                 parse_bool(v).map(|x| c.ready_pictures = x).is_some()
@@ -1046,6 +1056,7 @@ pub(crate) fn load(first: bool) {
         c.stereo_car_far
     );
     crate::log!("settings (0.5.116): stereo_thin={}", c.stereo_thin);
+    crate::log!("settings (0.5.123): stereo_smooth={}", c.stereo_smooth);
     crate::log!(
         "settings (0.5.117): stereo_fill_wide={} stereo_knee={} stereo_steps_auto={} host_timing={}",
         c.stereo_fill_wide,
@@ -1169,6 +1180,16 @@ mod tests {
         assert_eq!(
             [thin("2"), thin("99"), thin("x"), parse("").0.stereo_thin],
             [2, 8, 0, 0]
+        );
+        let smooth = |v: &str| parse(&format!("stereo_smooth = {v}\n")).0.stereo_smooth;
+        assert_eq!(
+            [
+                smooth("3"),
+                smooth("99"),
+                smooth("x"),
+                parse("").0.stereo_smooth
+            ],
+            [3, 8, 0, 0]
         );
         assert!(!parse("hdr_off = false\n").0.hdr_off && parse("").0.hdr_off);
         // (0.5.117) Off unless asked for, and kept in their ranges.

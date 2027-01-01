@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
 /// Readings of the clock in one piece of work: the times between them are its parts.
-pub(crate) const MARKS: usize = 4;
+pub(crate) const MARKS: usize = 5;
 /// Parts of one piece of work.
 pub(crate) const PARTS: usize = MARKS - 1;
 /// Pieces of work whose readings are kept until they are read: one is read this many later.
@@ -38,7 +38,7 @@ impl Sum {
     const fn new() -> Sum {
         Sum {
             n: AtomicU64::new(0),
-            ns: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            ns: [const { AtomicU64::new(0) }; PARTS],
             least: AtomicU64::new(u64::MAX),
         }
     }
@@ -56,14 +56,14 @@ impl Sum {
     pub(crate) fn take(&self) -> (u64, [f64; PARTS], f64) {
         let n = self.n.swap(0, Ordering::Relaxed);
         let each = n.max(1) as f64 * 1e6;
-        let parts = [0, 1, 2].map(|k| self.ns[k].swap(0, Ordering::Relaxed) as f64 / each);
+        let parts = std::array::from_fn(|k| self.ns[k].swap(0, Ordering::Relaxed) as f64 / each);
         let least = self.least.swap(u64::MAX, Ordering::Relaxed);
         (n, parts, if n == 0 { 0.0 } else { least as f64 / 1e6 })
     }
 }
 
-/// The headset's draws for a game picture: what comes before the eyes (`stereo_thin`'s depth, an
-/// eye made by another), the two eyes, the interface's panel.
+/// The headset's draws for a game picture: `stereo_smooth`'s moves, what else comes before the eyes
+/// (`stereo_thin`'s depth, an eye made by another), the two eyes, the interface's panel.
 pub(crate) static DRAWS: Sum = Sum::new();
 /// The copy of a game picture (and of its interface) at its present; one part.
 pub(crate) static COPIES: Sum = Sum::new();
@@ -215,7 +215,7 @@ impl Timer {
     /// What the readings of `slot` say now (after the card ran its list).
     unsafe fn read(&self, slot: usize) -> Option<[u64; PARTS]> {
         let at = (self.at as *const u64).add(slot * MARKS);
-        let t = [0, 1, 2, 3].map(|k| at.add(k).read_volatile());
+        let t = std::array::from_fn(|k| at.add(k).read_volatile());
         parts(t, self.ticks)
     }
 
@@ -290,23 +290,26 @@ mod tests {
     #[test]
     fn readings_become_parts_only_when_they_can_be() {
         // A clock of 10 MHz: 100 ns a tick.
-        let t = [1_000, 11_000, 31_000, 31_000];
-        assert_eq!(parts(t, 10_000_000), Some([1_000_000, 2_000_000, 0]));
+        let t = [1_000, 11_000, 31_000, 31_000, 32_000];
+        assert_eq!(
+            parts(t, 10_000_000),
+            Some([1_000_000, 2_000_000, 0, 100_000])
+        );
         // Never written, out of order, no clock, or far too long.
-        assert_eq!(parts([0, 5, 6, 7], 10_000_000), None);
-        assert_eq!(parts([9, 5, 6, 7], 10_000_000), None);
+        assert_eq!(parts([0, 5, 6, 7, 8], 10_000_000), None);
+        assert_eq!(parts([9, 5, 6, 7, 8], 10_000_000), None);
         assert_eq!(parts(t, 0), None);
-        assert_eq!(parts([1, 2, 3, 3_000_000_000], 10_000_000), None);
+        assert_eq!(parts([1, 2, 3, 4, 3_000_000_000], 10_000_000), None);
     }
 
     #[test]
     fn a_sum_gives_averages_and_the_least_and_starts_anew() {
         let s = Sum::new();
         assert_eq!(s.take(), (0, [0.0; PARTS], 0.0));
-        s.add([1_000_000, 2_000_000, 0]);
-        s.add([3_000_000, 2_000_000, 1_000_000]);
+        s.add([1_000_000, 2_000_000, 0, 0]);
+        s.add([3_000_000, 2_000_000, 1_000_000, 0]);
         let (n, parts, least) = s.take();
-        assert_eq!((n, parts, least), (2, [2.0, 2.0, 0.5], 3.0));
+        assert_eq!((n, parts, least), (2, [2.0, 2.0, 0.5, 0.0], 3.0));
         assert_eq!(s.take().0, 0);
     }
 }

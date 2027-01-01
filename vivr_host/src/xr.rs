@@ -2450,6 +2450,7 @@ impl<'a> Session<'a> {
                 },
             ),
             thin: cfg.stereo_thin,
+            smooth: cfg.stereo_smooth,
             quick: cfg.stereo_quick,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
@@ -3864,11 +3865,12 @@ impl<'a> Session<'a> {
                 let drawn: f64 = draw.iter().sum();
                 let all = n as f64 * drawn + copies as f64 * copy[0] + depths as f64 * depth[0];
                 log!(
-                    "stats: host_timing: for each game picture the card took {:.2} ms on the headset's draws ({:.2} before the eyes, {:.2} the two eyes, {:.2} the interface; least {:.2}; {n} measured), {:.2} ms copying it (least {:.2}; {copies}) and {:.2} ms copying its depth (least {:.2}; {depths}): {:.1} ms of the card in each second, {:.3} ms for each headset frame; a headset frame without a new picture draws nothing here",
+                    "stats: host_timing: for each game picture the card took {:.2} ms on the headset's draws ({:.2} stereo_smooth, {:.2} the rest before the eyes, {:.2} the two eyes, {:.2} the interface; least {:.2}; {n} measured), {:.2} ms copying it (least {:.2}; {copies}) and {:.2} ms copying its depth (least {:.2}; {depths}): {:.1} ms of the card in each second, {:.3} ms for each headset frame; a headset frame without a new picture draws nothing here",
                     drawn,
                     draw[0],
                     draw[1],
                     draw[2],
+                    draw[3],
                     draw_least,
                     copy[0],
                     copy_least,

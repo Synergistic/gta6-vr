@@ -197,6 +197,15 @@ stereo_car_far = 0
 # finger seen from its side) then lose their depth too. Changes while playing. Builds only so far.
 stereo_thin = 0
 
+# (Test) With 3D depth: calmer and cleaner edges round poles, people and other near things. Each eye's
+# picture is not cut along the depth's coarse points any more, which jump about from picture to picture:
+# over this many points the background beside a near thing is stretched a little instead (0 = off and
+# exactly as before, up to 8; try 3). The edges of near things move with them in one piece. The background
+# right beside them is up to a few pixels off, which may be seen as a slight bend as you move. stereo_thin
+# then works by degrees, and stereo_fill, stereo_fill_margin, stereo_fill_blur, stereo_fill_wide and
+# stereo_depth_nearest do nothing. Not used with stereo_alternate. Changes while playing. Builds only so far.
+stereo_smooth = 0
+
 # (Test) With 3D depth: the gap one eye sees beside something close is filled with the background
 # beside it stretched over the gap, with no seam and no blur: what lies within this many widths of
 # the gap past the edge is spread over the gap and itself (0 = off: stereo_fill, stereo_fill_margin

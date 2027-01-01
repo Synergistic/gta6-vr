@@ -300,6 +300,8 @@ game's own rumble is still to be confirmed.*
   (menu > On foot > "Look back").
 - **Motorbikes:** lean your body back to lift the front wheel (menu > Vehicles > Body and steering > "Lean on
   the bike").
+- **Edges round poles and people flicker** with 3D depth: try `stereo_smooth = 3` in `vivr_host.toml`
+  (the launcher's "Calm edges"; being tested).
 - **Rain and dirt on the glass** can look torn with 3D depth. Menu > Settings > Advanced > "Flat far
   scenery" shows what is farther than that many metres as one flat backdrop (0 = off; the menu
   suggests 6). *Built only so far: not yet tried in a headset.*

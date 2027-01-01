@@ -180,6 +180,8 @@ A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el 
 - **La pistola** se queda en la mano izquierda al soltar el agarre: apunta con ella. En un vehículo el juego dispara con RB, el botón superior derecho. La pistola se guarda cuando esa mano coge el volante, si sueltas el agarre con la mano en el regazo o tras unos 15 a 20 segundos sin usarla (`veh_gun_stays = false` en `vivr.toml`: nada más soltar).
 - **Mirar atrás:** mantén el stick derecho hacia atrás y ves lo que tienes detrás; al soltarlo vuelves a mirar al frente (menú VR > **On foot** > **Look back**).
 - **En moto:** echa el cuerpo hacia atrás para levantar la rueda de delante (menú VR > **Vehicles** > **Body and steering** > **Lean on the bike**).
+- **Los bordes de postes y gente parpadean** con la profundidad 3D: prueba `stereo_smooth = 3` en
+  `vivr_host.toml` («Bordes tranquilos» en el lanzador; en pruebas).
 - **La lluvia y la suciedad del cristal** pueden verse rotas con la profundidad 3D. Menú VR > **Settings** > **Advanced** > **Flat far scenery** enseña lo que está más lejos de esos metros como un solo fondo plano (0 = apagado; el menú propone 6). *De momento solo está compilado: aún no se ha probado con unas gafas.*
 
 Los demás botones son los del propio juego, en cualquier vehículo de tierra o agua:

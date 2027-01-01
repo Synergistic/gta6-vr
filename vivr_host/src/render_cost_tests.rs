@@ -3,7 +3,7 @@
 //!
 //! `cargo test --release eyes_cost -- --ignored --nocapture`, with `VR_DUMPS` the folders of dumps
 //! of the game (`dump.rs`) between `;`, and `VR_OUT` a folder for the worst places' pictures.
-//! `VR_PARTS=1`: also with parts of the work left out. `VR_BUSY=1`: also while the card is kept
+//! `VR_SMOOTH=3`: with `stereo_smooth`. `VR_PARTS=1`: also with parts of the work left out. `VR_BUSY=1`: also while the card is kept
 //! busy on another queue, as the game does.
 
 use std::path::PathBuf;
@@ -94,6 +94,188 @@ fn quick_eyes_are_the_same_eyes() {
     }
 }
 
+/// On the software card: a slanted bar close by before a plain wall, 6 pixels to each side for the eyes.
+/// Its depth is drawn with `jitter`, as the game does; its colour is not (the upscaling takes that out).
+unsafe fn bar(device: &ID3D12Device, queue: &ID3D12CommandQueue, jitter: [f32; 2]) -> Frame {
+    let inside = |x: f32, y: f32| (520.0 + 0.2 * y..640.0 + 0.2 * y).contains(&x);
+    let mut color = Vec::new();
+    for y in 0..720 {
+        for x in 0..1280 {
+            let n = (0..8).filter(|n| inside(x as f32 + (*n as f32 + 0.5) / 8.0, y as f32 + 0.5));
+            let c = 200 - 15 * n.count() as u8;
+            color.extend([c, c, c, 255]);
+        }
+    }
+    let mut depth = Vec::new();
+    for y in 0..360 {
+        for x in 0..640 {
+            let at = |n: i32, j: f32| (n as f32 + 0.5 - j) * 2.0;
+            let d = if inside(at(x, jitter[0]), at(y, jitter[1])) {
+                0.5f32
+            } else {
+                0.0
+            };
+            depth.extend(d.to_le_bytes());
+        }
+    }
+    let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+    let mut frame = plain_frame(
+        upload(device, queue, 1280, 720, rgba, &color),
+        (1280, 720),
+        rgba,
+    );
+    let tex = upload(device, queue, 640, 360, DXGI_FORMAT_R32_FLOAT, &depth);
+    frame.depth = Some(Depth {
+        jitter,
+        ..plain_depth(tex, (640, 360), (640, 360))
+    });
+    frame
+}
+
+/// How far (pixels) the two edges of that bar are from where the eye should see them, in each row.
+fn edges(picture: &[u8], eye: f32) -> Vec<[f32; 2]> {
+    (40..680usize)
+        .map(|y| {
+            [0.0, 120.0].map(|side| {
+                let want = 520.0 + 0.2 * (y as f32 + 0.5) + side - 6.0 * eye;
+                let from = want.floor() as usize - 12;
+                let dark = |x: usize| (200.0 - f32::from(picture[(y * 1280 + x) * 4])) / 120.0;
+                let sum: f32 = (from..from + 25).map(dark).sum();
+                let at = if side == 0.0 { 25.0 - sum } else { sum };
+                from as f32 + at - want
+            })
+        })
+        .collect()
+}
+
+unsafe fn software_card() -> ID3D12Device {
+    LoadLibraryW(w!("d3d12.dll")).unwrap();
+    let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory4 =
+        windows::Win32::Graphics::Dxgi::CreateDXGIFactory1().unwrap();
+    let adapter: windows::Win32::Graphics::Dxgi::IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
+    let mut device: Option<ID3D12Device> = None;
+    let level = windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    D3D12CreateDevice(&adapter, level, &mut device).unwrap();
+    device.unwrap()
+}
+
+/// `stereo_smooth`: the edges of something near are where they should be, straight and sharp, and stay
+/// there when the jitter changes, where the older way's jump. Off it makes the same picture as ever, and
+/// nothing is made for it while nothing moves.
+#[test]
+fn smooth_moves_keep_an_edge_whole_and_still() {
+    let _one = super::tests::one_software_card();
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        let device = software_card();
+        let mut b = Bench::new(&device, 1280, 720, None);
+        let queue = b.r.queue().clone();
+        let frames = [[-0.4, 0.3], [0.4, -0.3]].map(|j| bar(&device, &queue, j));
+        let old = Stereo {
+            k: 6.0 / 0.5 / 1280.0,
+            max_shift: 12.0 / 1280.0,
+            steps: 8,
+            knee: 0.0,
+            quick: true,
+            ..play(16.0 / 9.0, 1280, 720, 640)
+        };
+        let new = Stereo { smooth: 3, ..old };
+        // Nothing moves, or there is no depth: nothing is made.
+        b.pictures(&device, &frames[0], &Stereo { k: 0.0, ..new });
+        let flat = Frame {
+            tex: frames[0].tex.clone(),
+            depth: None,
+            ui: None,
+            ..frames[0]
+        };
+        b.pictures(&device, &flat, &new);
+        assert!(b.r.smooth.is_none() && b.r.smooth_code.is_none() && b.r.thin.is_none());
+
+        let before = b.pictures(&device, &frames[0], &old);
+        assert!(b.r.smooth.is_none());
+        // (The largest error, and how far the edges jump between the two pictures, on average.)
+        let mut seen = |how: &Stereo| {
+            let [a, c] = [0, 1].map(|n| b.pictures(&device, &frames[n], how));
+            let (mut most, mut jumps) = (0f32, [0f32; 4]);
+            for (i, eye) in [-1.0, 1.0].into_iter().enumerate() {
+                let (p, q) = (edges(&a[i], eye), edges(&c[i], eye));
+                for (p, q) in p.iter().zip(&q) {
+                    for side in 0..2 {
+                        most = most.max(p[side].abs()).max(q[side].abs());
+                        jumps[i * 2 + side] += (p[side] - q[side]).abs() / 640.0;
+                    }
+                }
+            }
+            (most, jumps.into_iter().fold(0.0, f32::max))
+        };
+        let (was, is) = (seen(&old), seen(&new));
+        println!("edges off by (most, jumps): before {was:?}, smooth {is:?}");
+        assert!(is.0 < 0.6 && is.1 < 0.15, "{is:?}");
+        assert!(was.1 > 5.0 * is.1, "{was:?} {is:?}");
+        // The edge is no softer: few pixels of a row are neither bar nor wall.
+        let soft = b.pictures(&device, &frames[0], &new);
+        let row = &soft[0][360 * 1280 * 4..361 * 1280 * 4];
+        let between = row.chunks_exact(4).filter(|p| (95..185).contains(&p[0]));
+        assert!(between.count() <= 4);
+        // Off again: as it was.
+        let after = b.pictures(&device, &frames[0], &old);
+        assert!(after == before);
+    }
+}
+
+/// `stereo_smooth` makes the same eyes with `stereo_quick` as without.
+#[test]
+fn smooth_eyes_are_the_same_when_quick() {
+    let _one = super::tests::one_software_card();
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        let device = software_card();
+        let mut b = Bench::new(&device, 1920, 1080, None);
+        let queue = b.r.queue().clone();
+        let (color, (w, h), depth, (dw, dh), used) = super::tests::scene(0.05);
+        let depth: Vec<u8> = depth.iter().flat_map(|d| d.to_le_bytes()).collect();
+        let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let mut frame = plain_frame(upload(&device, &queue, w, h, rgba, &color), (w, h), rgba);
+        let tex = upload(&device, &queue, dw, dh, DXGI_FORMAT_R32_FLOAT, &depth);
+        frame.depth = Some(Depth {
+            jitter: [0.45, -0.4],
+            ..plain_depth(tex, (dw, dh), used)
+        });
+        let s = Stereo {
+            smooth: 3,
+            ..play(16.0 / 9.0, w, h, used.0)
+        };
+        let hows = [
+            s,
+            Stereo {
+                k: s.k * 5.0,
+                knee: 0.0,
+                bars: 0.02,
+                thin: 0,
+                smooth: 8,
+                ..s
+            },
+            Stereo {
+                k: s.k * 3.0,
+                aim: 0.7,
+                flat: crate::math::flat_depths(0.05, 10.0),
+                smooth: 1,
+                ..s
+            },
+        ];
+        for how in hows {
+            let old = b.pictures(&device, &frame, &how);
+            let new = b.pictures(&device, &frame, &Stereo { quick: true, ..how });
+            assert!(compare(&old[0], &old[1], w as usize).0 > 100);
+            for (a, q) in old.iter().zip(&new) {
+                let (most, _, n, at) = compare(a, q, w as usize);
+                assert!(most <= 2, "{most} at {at:?}, {n:?}: {how:?}");
+            }
+        }
+        assert!(b.r.quick.as_ref().is_some_and(|q| q.shift.is_none()));
+    }
+}
+
 /// The settings of play (stereo_strength 0.2, stereo_max 0.015...) for a picture of this shape.
 fn play(aspect: f32, w: u32, h: u32, used: u32) -> Stereo {
     let num = |k: &str, d: f32| {
@@ -121,6 +303,7 @@ fn play(aspect: f32, w: u32, h: u32, used: u32) -> Stereo {
         knee: num("VR_KNEE", 1.0),
         flat: crate::math::flat_depths(0.05, num("VR_FAR", 0.0)),
         thin: 2,
+        smooth: num("VR_SMOOTH", 0.0) as u32,
         quick: false,
         afw_baseline: 0.0,
         blurred: false,
