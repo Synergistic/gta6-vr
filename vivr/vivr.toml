@@ -77,7 +77,7 @@ third_walls = true
 test_time = ""
 test_weather = ""
 # Less traffic while playing, to compare the game's speed on one spot without a relaunch (VR
-# menu: Settings > Advanced > Being tested > Traffic): the part of the moving and parked
+# menu: Settings > Advanced > Being tested > Light and traffic): the part of the moving and parked
 # vehicles that is left, 0.0 to 1.0 (or "50%"). 1.0 = what the launch gave, and then the mod asks
 # the game for nothing. It cannot go above what the launch gave (the emulator's own traffic
 # setting stays on top). Vehicles already out drive on and are not replaced, so the streets follow

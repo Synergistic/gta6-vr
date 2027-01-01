@@ -2458,6 +2458,7 @@ impl<'a> Session<'a> {
             thin: cfg.stereo_thin,
             smooth: cfg.stereo_smooth,
             steady: cfg.stereo_steady,
+            whole: cfg.stereo_whole,
             quick: cfg.stereo_quick,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
@@ -2859,6 +2860,11 @@ impl<'a> Session<'a> {
         // (0.5.12) Pure alternate eyes: which pictures went to which eye, for their poses.
         let mut pure_pair: Option<(usize, u32)> = None;
         let mut lens = taken.as_ref().map(|(f, _, _)| [Lens::of(f); 2]);
+        // (0.5.125) `move_between`: one that comes later than they usually do is moved on at once.
+        let moved = match &taken {
+            Some((frame, fence, _)) => self.start_between(cfg, stereo, frame, fence),
+            None => None,
+        };
         let drawn = match &taken {
             // (A frame that came without its depth in between is drawn the same for both eyes.)
             Some((frame, fence, value)) if stereo => {
@@ -2885,7 +2891,7 @@ impl<'a> Session<'a> {
                 }
                 let r = self.renderer.draw_stereo(
                     [indices[0], indices[1]],
-                    frame,
+                    moved.as_ref().map_or(frame, |(m, _)| m),
                     other.as_ref(),
                     &how,
                     ui_index,
@@ -2941,7 +2947,7 @@ impl<'a> Session<'a> {
                 self.stats.ui_pictures += 1;
             }
         }
-        let Some((frame, fence, _)) = taken else {
+        let Some((frame, _, _)) = taken else {
             // The picture went away in between (a new swap chain): the image was released as it
             // was; nothing new to show.
             return Ok(());
@@ -2957,7 +2963,6 @@ impl<'a> Session<'a> {
         }
         self.last_serial = frame.serial;
         self.stats.pictures += 1;
-        self.keep_between(cfg, stereo, &frame, fence);
         if frame.head_driven && frame.pose_seq != 0 {
             let old = self.last_head_seq.wrapping_sub(frame.pose_seq) / 2;
             if old < 1000 {
@@ -2991,7 +2996,7 @@ impl<'a> Session<'a> {
         self.turns = frame.eye != 0;
         self.top_seen(&cfg, &frame);
         self.shown = Some(Shown {
-            pose,
+            pose: moved.map(|(_, at)| at).or(pose),
             fov_deg: frame.fov_deg,
             width: frame.width,
             height: frame.height,
@@ -3897,12 +3902,13 @@ impl<'a> Session<'a> {
                     all / f64::from(s.frames.max(1))
                 );
             }
-            if cfg.stereo_steady > 0.0 {
+            if cfg.stereo_steady > 0.0 || cfg.stereo_whole > 0 {
                 let joined = crate::render::STEADIED.swap(0, Ordering::Relaxed);
                 let anew = crate::render::STARTED_ANEW.swap(0, Ordering::Relaxed);
                 log!(
-                    "stats: stereo_steady {}: the moves of {joined} pictures joined to those before, {anew} begun anew",
-                    cfg.stereo_steady
+                    "stats: stereo_steady {}, stereo_whole {}: the moves of {joined} pictures joined to those before, {anew} begun anew",
+                    cfg.stereo_steady,
+                    cfg.stereo_whole
                 );
             }
             if self.square != 0.0 {

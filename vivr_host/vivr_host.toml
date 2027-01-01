@@ -215,8 +215,19 @@ stereo_smooth = 0
 # little in every picture, which can look like hot air round poles. This much of the last picture's
 # stretch is kept in the next one, following the game's own motion (0 = off, up to 0.95; try 0.85). Where
 # something is uncovered or newly there, or after a cut, the new one is taken at once. The picture itself
-# is never blended, so nothing gets softer. Changes while playing. Builds only so far.
+# is never blended, so nothing gets softer. With move_between the pictures between are steadied as the
+# game's are. Changes while playing. Builds only so far.
 stereo_steady = 0
+
+# (Test) With 3D depth, in place of stereo_smooth and stereo_steady (which then do nothing): nothing
+# beside a near thing is bent any more, so what is behind it does not look as in a fun-house mirror.
+# The background is shown as it is right up to the edge; edges shimmer a little more than with
+# stereo_steady. Only the strip that one eye sees past the edge, which the game never drew, is filled;
+# it is as wide as the thing is nearer than what is behind it. 0 = off; 1 = the strip shows the
+# background beside it mirrored (try this first); 2 = repeated and softened; 3 = as stereo_fill,
+# stereo_fill_margin, stereo_fill_blur and stereo_fill_wide say. stereo_thin still counts. Not used
+# with stereo_alternate. Changes while playing. Builds only so far.
+stereo_whole = 0
 
 # (Test) With 3D depth: the gap one eye sees beside something close is filled with the background
 # beside it stretched over the gap, with no seam and no blur: what lies within this many widths of
@@ -260,10 +271,17 @@ stereo_far_depth = false
 # host_timing: ..."). A few readings of the card's clock for each picture. Changes while playing.
 host_timing = false
 
-# The headset shows 90 pictures a second and the game gives far fewer: most of them are the last one once
-# more, turned with your head. "redraw" draws that picture's two eyes again each time. It looks exactly the
-# same: it is only to measure what such a draw costs while playing ("stats: move_between" and "stats:
-# host_timing" in vivr_host.log, with stats = true). Not with stereo_alternate. Changes while playing.
+# (Test) The headset shows 90 pictures a second and the game gives far fewer: most of them are the last one
+# once more, turned with your head. true: in those the world goes on instead, from that one picture, its
+# depth and the game's own motion: what stands still as you walk, lean, drive or turn with the stick, and
+# what moves at more than about 1 m as it went. Nothing is blended from two pictures. Your arms, the gun and
+# the car round you stay as the game drew them. Nothing is moved in the menu, the map, the weapon wheel,
+# cutscenes, through a scope, over a snap turn or a cut, or when the game's interface is not on its panel
+# (ui_panel). It takes some of the card. Not with stereo_alternate. Changes while playing.
+# "all" is as true, and your arms, the gun and the car round you go on too: the cabin then nods as smoothly as
+# the street goes by, but small faults can show along arms, wheel and pillars.
+# "redraw" draws the last picture again as it was: it looks the same, and is only to measure what the draws
+# alone cost ("stats: move_between" and "stats: host_timing" in vivr_host.log, with stats = true).
 # Builds only so far.
 move_between = false
 

@@ -67,6 +67,9 @@ impl Sum {
 pub(crate) static DRAWS: Sum = Sum::new();
 /// (0.5.125) The same for the draws of a picture already shown (`move_between`).
 pub(crate) static EXTRAS: Sum = Sum::new();
+/// (0.5.125) `move_between = true`: the passes that move a picture on (ahead.rs): how each point moves, where
+/// each is read, the colours.
+pub(crate) static MOVES: Sum = Sum::new();
 /// The copy of a game picture (and of its interface) at its present; one part.
 pub(crate) static COPIES: Sum = Sum::new();
 /// The copy of a picture's depth and motion where DLSS reads them; one part.

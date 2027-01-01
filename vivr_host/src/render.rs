@@ -57,8 +57,43 @@ const SHADER: &str = r#"
 #ifndef STEADY
 #define STEADY 0
 #endif
+// (0.5.126) `stereo_whole`: 1 in the shaders where nothing is bent: the moves keep their steps, each at the
+// place the steadied moves give (`ps_smooth`, 9). There t1 holds those moves, and the most and the least
+// beside each depth point.
+#ifndef WHOLE
+#define WHOLE 0
+#endif
+// The near side reaches WHOLE_OUT depth points past its edge, so that its whole soft rim goes with it: cut
+// nearer, its outline is saw-toothed and a thread of it stays behind. It begins where the moves have gone this
+// part (WHOLE_RIM) of the step; the two sides are looked for WHOLE_X and WHOLE_Y points around, farther than
+// WHOLE_OUT, or the strip is combed.
+#ifndef WHOLE_RIM
+#define WHOLE_RIM 0.3
+#endif
+#ifndef WHOLE_OUT
+#define WHOLE_OUT 1.5
+#endif
+#ifndef WHOLE_X
+#define WHOLE_X 3
+#endif
+#ifndef WHOLE_Y
+#define WHOLE_Y 2
+#endif
+// How much nearer (in 2 pixels) a place looked at is than the one before to be the rim of something in front.
+#if WHOLE
+#ifndef WHOLE_EDGE
+#define WHOLE_EDGE 1.5
+#endif
+#define EDGE (WHOLE_EDGE * cam_forward.z)
+#else
+#define EDGE edge
+#endif
 Texture2D src : register(t0);
+#if WHOLE
+Texture2D<float4> dep : register(t1);
+#else
 Texture2D<float> dep : register(t1);
+#endif
 // Alternate-eye stereo: the newest picture drawn for this eye (and its depth).
 Texture2D hsrc : register(t2);
 Texture2D<float> hdep : register(t3);
@@ -417,7 +452,15 @@ float shift_at(float u, float v) {
     if (du < 0.0 || du > 1.0) return 0.0;
     int2 last = int2(depth_used) - 1;
     int2 p = clamp(int2(float2(du, v) * depth_used), int2(0, 0), last);
-#if SMOOTH
+#if WHOLE
+    // Here or there, and nothing between: on the near side from the place where its soft rim begins.
+    float2 at = clamp(float2(du, v) * depth_used + cam_right.xy, 0.5, depth_used - 0.5);
+    float s = dep.SampleLevel(smp, at / cam_right.zw, 0).r;
+    float2 side = dep.Load(int3(int2(at), 0)).gb;
+    float gap = side.x - side.y;
+    float there = s - side.y > WHOLE_RIM * gap ? side.x : side.y;
+    return lerp(s, there, smoothstep(0.25, 0.5, gap / cam_forward.z)) * quick_scale;
+#elif SMOOTH
     float2 at = clamp(float2(du, v) * depth_used + cam_right.xy, 0.5, depth_used - 0.5);
     return dep.SampleLevel(smp, at / cam_right.zw, 0) * quick_scale;
 #elif QUICK
@@ -484,6 +527,23 @@ float4 ps_smooth(V i) : SV_Target {
         }
         return float4(c, 1.0);
     }
+    if (view == 9) {
+        // (0.5.126) `stereo_whole`: the steadied moves, and the most and the least of them around.
+        float2 range = c.xx;
+        [unroll] for (int y = -WHOLE_Y; y <= WHOLE_Y; y++) {
+            [unroll] for (int x = -WHOLE_X; x <= WHOLE_X; x++) {
+                float s = smooth_in(p + int2(x, y), last).x;
+                range = float2(max(range.x, s), min(range.y, s));
+            }
+        }
+        // The near side goes further out, with its soft rim.
+        float2 to = float2(WHOLE_OUT, 0.0);
+        float2 mid = float2(p) + 0.5;
+        float m0 = max(src.SampleLevel(smp, (mid - to.xy) / cam_right.zw, 0).r, src.SampleLevel(smp, (mid + to.xy) / cam_right.zw, 0).r);
+        float m1 = max(src.SampleLevel(smp, (mid - to.yx) / cam_right.zw, 0).r, src.SampleLevel(smp, (mid + to.yx) / cam_right.zw, 0).r);
+        c.x = max(c.x, max(m0, m1));
+        return float4(c.x, range, 1.0);
+    }
     float m = c.x;
     if (view <= 6) {
         int wide = view == 5 ? reach : 1;
@@ -535,6 +595,19 @@ float4 ps_steady(V i) : SV_Target {
     // (Written so that a motion that is not a number is out too.)
     bool seen = was.x >= 0.5 && was.y >= 0.5 && was.x <= depth_used.x - 0.5 && was.y <= depth_used.y - 0.5;
     if (!seen) return float4(now, 0.0, 0.0, 1.0);
+    if (cam_forward.w > 0.0) {
+        // (0.5.126) `stereo_whole`: with their steps, the two differ by a whole step right at an edge. What
+        // is kept is held between the least and the most of the new ones around instead.
+        float2 range = float2(now, now);
+        [unroll] for (int b = -1; b <= 1; b++) {
+            [unroll] for (int a = -1; a <= 1; a++) {
+                float s = src.Load(int3(clamp(int2(at) + int2(a, b), int2(0, 0), last), 0)).r;
+                range = float2(min(range.x, s), max(range.y, s));
+            }
+        }
+        float kept = clamp(catmull_rom(hsrc, was / cam_right.zw).r, range.x - 0.05 * cam_forward.z, range.y + 0.05 * cam_forward.z);
+        return float4(lerp(now, kept, fill), 0.0, 0.0, 1.0);
+    }
     // (Bilinear reads, one after the other for many pictures, would wash the bend out as the head turns.)
     float old = catmull_rom(hsrc, was / cam_right.zw).r;
     float keep = fill * saturate(2.0 - abs(old - now) / max(cam_forward.z, 1e-6));
@@ -556,7 +629,11 @@ float4 ps_block(V i) : SV_Target {
     // The places read there lie between points and beside them (the jitter): up to two farther.
     [loop] for (int sy = -2; sy < BLOCK + 2; sy++) {
         [loop] for (int sx = -2; sx < BLOCK + 2; sx++) {
+#if WHOLE
+            most = max(most, src.Load(int3(clamp(p + int2(sx, sy), int2(0, 0), last), 0)).g);
+#else
             most = max(most, src.Load(int3(clamp(p + int2(sx, sy), int2(0, 0), last), 0)).r);
+#endif
         }
     }
 #endif
@@ -702,7 +779,7 @@ float4 ps_stereo(V i) : SV_Target {
             float s = max(max_shift - st * float(n), 0.0);
             float dc = shift_at(u + eye * s, v);
             if (dc >= s) {
-                if (dc - dp > edge) {
+                if (dc - dp > EDGE) {
                     // The ray went behind the rim of something nearer: this eye sees past it
                     // what the game's picture does not have. The rim is looked for, and what is
                     // beside it (farther) is shown: mirrored at the rim (fill 1), repeated
@@ -714,9 +791,9 @@ float4 ps_stereo(V i) : SV_Target {
                     for (int j = 0; j < 5; j++) {
                         float m = 0.5 * (lo + hi);
                         float dm = shift_at(u + eye * m, v);
-                        if (dm - dhi > 0.5 * edge) { lo = m; dlo = dm; } else { hi = m; dhi = dm; }
+                        if (dm - dhi > 0.5 * EDGE) { lo = m; dlo = dm; } else { hi = m; dhi = dm; }
                     }
-#if SMOOTH
+#if SMOOTH && !WHOLE
                     // (0.5.123) Hardly any gap is left, and a narrow one: the far side beside it.
                     found = hi;
                     rim_d = dhi;
@@ -760,14 +837,14 @@ float4 ps_stereo(V i) : SV_Target {
         // No gap is wider than the most there is on that side makes it, nor any looked for beyond.
         near_by = around(u + eye * found, v);
         float widest = (eye > 0.0 ? near_by.w : near_by.z) - found;
-        most = widest > edge ? min(most, (int)(fill_wide * widest / at + 1.01)) : 0;
+        most = widest > EDGE ? min(most, (int)(fill_wide * widest / at + 1.01)) : 0;
 #endif
         float back = 0.0;
         [loop] for (int q = 1; q <= most; q++) {
             float sg = at * float(q);
             float dq = shift_at(u + eye * (found - sg), v);
             float gap = dq - found;
-            if (gap > edge) {
+            if (gap > EDGE) {
                 if (sg - at < fill_wide * gap) {
                     float lo = back;
                     float hi = sg;
@@ -775,7 +852,7 @@ float4 ps_stereo(V i) : SV_Target {
                     for (int j = 0; j < 4; j++) {
                         float m = 0.5 * (lo + hi);
                         float dm = shift_at(u + eye * (found - m), v);
-                        if (dm - found > 0.5 * edge) { hi = m; dn = dm; } else { lo = m; }
+                        if (dm - found > 0.5 * EDGE) { hi = m; dn = dm; } else { lo = m; }
                     }
                     gap = max(dn - found, 1e-6);
                     float wide = fill_wide * gap;
@@ -796,7 +873,7 @@ float4 ps_stereo(V i) : SV_Target {
     if (alt == 2.0 && hist != 0.0 && rim_d >= 0.0) {
         // In the gap: what this eye really saw there in its own last picture, when that was the
         // far side (not the near thing, which may have moved since).
-        if (hist_shift_at(u, v) - rim_d <= edge) {
+        if (hist_shift_at(u, v) - rim_d <= EDGE) {
             c = saturate(hsrc.SampleLevel(smp, i.uv, 0).rgb);
             real = true;
         }
@@ -810,7 +887,7 @@ float4 ps_stereo(V i) : SV_Target {
         [unroll] for (int ty = -1; ty <= 1; ty++) {
             [unroll] for (int tx = -1; tx <= 1; tx++) {
                 float2 t = float2(cu + eye * float(tx) * fill_blur, v + float(ty) * fill_blur_v);
-                if (shift_at(t.x, t.y) - rim_d <= edge) {
+                if (shift_at(t.x, t.y) - rim_d <= EDGE) {
                     sum += saturate(src.SampleLevel(smp, t, 0).rgb);
                     n += 1.0;
                 }
@@ -917,6 +994,9 @@ pub(crate) struct Stereo {
     pub smooth: u32,
     /// (0.5.124) `stereo_steady`: how much of the last picture's smooth moves is kept (0: none).
     pub steady: f32,
+    /// (0.5.126) `stereo_whole`: nothing is bent, also with `smooth` 0; only the gap beside an edge is filled
+    /// (0: off, 1: mirrored, 2: repeated and softened, 3: as `fill`, `fill_wide`... say).
+    pub whole: u32,
     /// (0.5.118) `stereo_quick`: the same picture with fewer reads (`Renderer::quicken`).
     pub quick: bool,
     /// (0.5.19) PureDark AFW (`puredark`, with `pure`): the distance between the two cameras in
@@ -925,6 +1005,17 @@ pub(crate) struct Stereo {
     /// (0.5.99) The game blurs its picture now (its markers, its weapon wheel): what is near runs out
     /// past the edge its depth gives, which `own_other_eye` cuts along.
     pub blurred: bool,
+}
+
+impl Stereo {
+    /// How much of the last picture's moves is kept (`steady_moves`).
+    fn kept(&self) -> f32 {
+        if self.whole > 0 {
+            WHOLE_KEPT
+        } else {
+            self.steady.clamp(0.0, STEADY_MOST)
+        }
+    }
 }
 
 pub(crate) struct Renderer {
@@ -979,7 +1070,7 @@ pub(crate) struct Renderer {
     /// (0.5.123) `stereo_smooth`: made when it is first wanted, and its shaders (`ps_smooth`, `ps_block`,
     /// an eye's without and with `stereo_quick`).
     smooth: Option<Smooth>,
-    smooth_code: Option<[Vec<u8>; 4]>,
+    smooth_code: [Option<[Vec<u8>; 4]>; 2],
     smooth_failed: bool,
     /// (0.5.124) `stereo_steady`: its shader, made when it is first wanted.
     steady_code: Option<Vec<u8>>,
@@ -1027,20 +1118,27 @@ struct Smooth {
     eyes: [ID3D12PipelineState; 2],
     format: DXGI_FORMAT,
     size: (u32, u32),
+    /// For `stereo_whole`, not `stereo_smooth`.
+    whole: bool,
     /// (0.5.124) `stereo_steady`: the moves of this picture and of the last, in turns (`ps_steady`).
     memory: Option<Targets>,
     /// What is in the memory's newest; `None`: nothing of use.
     last: Option<Remembered>,
-    /// The eyes read the memory's newest (which has no jitter in it), not the moves just made.
+    /// The eyes read the memory's (which has no jitter in it), not the moves just made.
     steadied: bool,
+    /// Which of the memory's two: the newest, or the other, which then has those of a picture moved on by
+    /// `move_between`. Those are only shown: the next real picture goes on from the last real one.
+    shown: usize,
+    /// Moved pictures were shown since the newest: real ones may be left out between.
+    moved_since: bool,
 }
 
 impl Smooth {
     /// The moves the eyes read.
     fn moves(&self) -> (&ID3D12Resource, DXGI_FORMAT) {
-        match (&self.memory, &self.last) {
-            (Some(m), Some(l)) if self.steadied => (&m.images[l.at], STEADY_FORMAT),
-            _ => (&self.work.images[1], SMOOTH_FORMAT),
+        match &self.memory {
+            Some(m) if self.steadied && !self.whole => (&m.images[self.shown], STEADY_FORMAT),
+            _ => (&self.work.images[usize::from(!self.whole)], SMOOTH_FORMAT),
         }
     }
 }
@@ -1057,7 +1155,7 @@ struct Remembered {
     k: f32,
     max_shift: f32,
     /// Where it bends and how: `knee`, `flat`, `thin`, `smooth`.
-    shape: (f32, (f32, f32), u32, u32),
+    shape: (f32, (f32, f32), u32, u32, bool),
     fov_deg: f32,
     aspect: f32,
     shift: [f32; 2],
@@ -1073,7 +1171,13 @@ impl Remembered {
             made: depth.made,
             k: stereo.k,
             max_shift: stereo.max_shift,
-            shape: (stereo.knee, stereo.flat, stereo.thin, stereo.smooth),
+            shape: (
+                stereo.knee,
+                stereo.flat,
+                stereo.thin,
+                stereo.smooth,
+                stereo.whole > 0,
+            ),
             fov_deg: frame.fov_deg,
             aspect: frame.aspect,
             shift: frame.shift,
@@ -1100,7 +1204,7 @@ impl Remembered {
         // (Rows right, forward, up, place. A cut: over 5 m in one picture, or turned by over 30 degrees.)
         let cut = match (&self.cam, &now.cam) {
             (Some(a), Some(b)) => {
-                let far: f32 = (12..15).map(|n| (a[n] - b[n]).powi(2)).sum();
+                let far: f32 = crate::cam::way(a, b).iter().map(|v| v * v).sum();
                 let along: f32 = (4..7).map(|n| a[n] * b[n]).sum();
                 far > 25.0 || along < 0.866
             }
@@ -1139,7 +1243,7 @@ const MEMORY_REACH: f32 = 4.0;
 /// Descriptors per allocator: the picture, its depth, the other eye's last picture and its depth;
 /// then the interface (four times: the table is four wide), PureDark's eye, and three tables of
 /// `stereo_thin`'s passes; three of `stereo_quick`'s; one of `stereo_steady`'s.
-const VIEWS: usize = 40;
+const VIEWS: usize = 44;
 /// (0.5.116) Where the tables of `stereo_thin` start: the game's depth; its first picture and the
 /// game's depth; its second picture and the game's depth.
 const THIN_TABLE: usize = 12;
@@ -1149,14 +1253,24 @@ const THIN_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32_FLOAT;
 const SMOOTH_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 /// (0.5.124) `stereo_steady`: the moves just made, the game's depth, the last moves, the game's motion.
 const STEADY_TABLE: usize = 36;
+/// (0.5.126) `stereo_whole`: the moves `ps_smooth` looks around in.
+const SIDES_TABLE: usize = 40;
 const STEADY_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16_FLOAT;
 /// The most of the last moves that can be kept.
 pub(crate) const STEADY_MOST: f32 = 0.95;
+/// (0.5.126) This much is kept with `stereo_whole`, which needs its edges still.
+const WHOLE_KEPT: f32 = 0.92;
+/// What is shown in a gap is read this far (pixels of the eye's picture) past the near thing's rim.
+const WHOLE_MARGIN: f32 = 0.5;
+/// How far apart (the same pixels) the places are that a softened gap is made of.
+const WHOLE_BLUR: f32 = 2.0;
 /// The moves of two pictures are blended whole while they differ by less than this part of the largest move
 /// (2 pixels of 12), and not at all from twice that.
 const STEADY_LIMIT: f32 = 1.0 / 6.0;
 /// The moves of a picture longer ago than this are of no use.
 const STEADY_GAP: std::time::Duration = std::time::Duration::from_millis(250);
+/// (0.5.125) Pictures from a real one to the next, late ones moved on by `move_between` between them.
+const OVER_MOST: u64 = 4;
 /// The most `stereo_smooth` can be (depth points).
 pub(crate) const SMOOTH_MOST: u32 = 8;
 /// (0.5.118) `stereo_quick`: what `ps_block` reads, what `ps_around` does, and what the eyes do.
@@ -1624,7 +1738,7 @@ impl Renderer {
             quick_pso: None,
             quick_failed: false,
             smooth: None,
-            smooth_code: None,
+            smooth_code: [None, None],
             smooth_failed: false,
             steady_code: None,
             steady_failed: false,
@@ -2401,18 +2515,21 @@ impl Renderer {
         &mut self,
         size: (u32, u32),
         format: DXGI_FORMAT,
+        whole: bool,
     ) -> Result<Smooth, String> {
-        if self.smooth_code.is_none() {
-            let source = format!("#define SMOOTH 1\n{}", self.source);
+        if self.smooth_code[usize::from(whole)].is_none() {
+            let more = if whole { "#define WHOLE 1\n" } else { "" };
+            let source = format!("{more}#define SMOOTH 1\n{}", self.source);
             let quick = format!("#define QUICK 1\n{source}");
-            self.smooth_code = Some([
+            self.smooth_code[usize::from(whole)] = Some([
                 compile(&source, s!("ps_smooth"), s!("ps_5_0"))?,
                 compile(&source, s!("ps_block"), s!("ps_5_0"))?,
                 compile(&source, s!("ps_stereo"), s!("ps_5_0"))?,
                 compile(&quick, s!("ps_stereo"), s!("ps_5_0"))?,
             ]);
         }
-        let Some([passes, block, eye, eye_quick]) = self.smooth_code.as_ref() else {
+        let Some([passes, block, eye, eye_quick]) = self.smooth_code[usize::from(whole)].as_ref()
+        else {
             return Err("no shaders".into());
         };
         Ok(Smooth {
@@ -2424,9 +2541,12 @@ impl Renderer {
             ],
             format,
             size,
+            whole,
             memory: None,
             last: None,
             steadied: false,
+            shown: 0,
+            moved_since: false,
         })
     }
 
@@ -2454,7 +2574,14 @@ impl Renderer {
             return;
         };
         s.steadied = false;
-        let keep = stereo.steady.clamp(0.0, STEADY_MOST);
+        // (0.5.125) One moved on by `move_between`: its motion leads to the newest real one's place.
+        let moved = crate::ahead::moved_from(depth.serial);
+        let keep = stereo.kept();
+        if moved.is_some()
+            && (depth.motion.is_none() || keep <= 0.0 || s.memory.is_none() || s.last.is_none())
+        {
+            return;
+        }
         let Some(motion) = depth.motion.as_ref().filter(|_| keep > 0.0) else {
             s.last = None;
             return;
@@ -2488,7 +2615,22 @@ impl Renderer {
         };
         let to = s.last.map_or(0, |l| 1 - l.at);
         let now = Remembered::of(to, frame, depth, stereo);
-        let follows = s.last.is_some_and(|l| l.leads_to(&now));
+        // Pictures from the last real one to this: more than one only where a late one was moved on at once and so
+        // never shown itself. Things are then taken to have gone on alike.
+        let over = s.last.map_or(1, |l| match moved {
+            Some(_) => 1,
+            None if s.moved_since => depth.serial.wrapping_sub(l.serial).clamp(1, OVER_MOST),
+            None => 1,
+        });
+        let follows = s.last.is_some_and(|l| {
+            l.leads_to(&Remembered {
+                serial: moved.map_or(now.serial.wrapping_sub(over - 1), |to| to + 1),
+                ..now
+            })
+        });
+        if moved.is_some() && !follows {
+            return;
+        }
         let a = self.next_allocator;
         let views = [
             (&s.work.images[1], SMOOTH_FORMAT),
@@ -2513,11 +2655,17 @@ impl Renderer {
             (21, y),
             (22, size.0 as f32),
             (23, size.1 as f32),
-            (24, depth.mv_scale[0]),
-            (25, depth.mv_scale[1]),
+            (24, depth.mv_scale[0] * over as f32),
+            (25, depth.mv_scale[1] * over as f32),
             (26, stereo.max_shift * STEADY_LIMIT),
+            (27, if stereo.whole > 0 { 1.0 } else { 0.0 }),
         ];
-        constants[3] = stereo.smooth.min(SMOOTH_MOST);
+        // (With `stereo_whole` a step is kept where it is: only what is beside it counts.)
+        constants[3] = if stereo.whole > 0 {
+            1
+        } else {
+            stereo.smooth.min(SMOOTH_MOST)
+        };
         for (at, v) in floats {
             constants[at] = v.to_bits();
         }
@@ -2540,12 +2688,63 @@ impl Renderer {
         self.fill_part(m, to, &constants, all);
         self.list
             .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
-        let count = if follows { &STEADIED } else { &STARTED_ANEW };
-        count.fetch_add(1, Ordering::Relaxed);
+        if moved.is_none() {
+            let count = if follows { &STEADIED } else { &STARTED_ANEW };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
         if let Some(s) = self.smooth.as_mut() {
-            s.last = Some(now);
+            if moved.is_none() {
+                s.last = Some(now);
+            }
+            s.moved_since = moved.is_some();
+            s.shown = to;
             s.steadied = true;
         }
+    }
+
+    /// (0.5.126) `stereo_whole`, in the open list after `steady_moves`: the moves to show and the most and the
+    /// least of them around each point, into the picture the eyes then read.
+    unsafe fn both_sides(&self, mut constants: [u32; CONSTANTS], all: [i32; 4]) {
+        let Some(s) = self.smooth.as_ref() else {
+            return;
+        };
+        // (The moves just made are in the second picture, the kept ones in the memory.)
+        let from = match &s.memory {
+            Some(m) if s.steadied => (&m.images[s.shown], STEADY_FORMAT),
+            _ => (&s.work.images[1], SMOOTH_FORMAT),
+        };
+        let a = self.next_allocator * VIEWS + SIDES_TABLE;
+        let heap = self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr;
+        for k in 0..TABLE {
+            self.device.CreateShaderResourceView(
+                from.0,
+                Some(&srv_desc(from.1)),
+                D3D12_CPU_DESCRIPTOR_HANDLE {
+                    ptr: heap + (a + k) * self.srv_size,
+                },
+            );
+        }
+        let (read, write) = (
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        constants[2] = 9;
+        constants[22] = (s.size.0 as f32).to_bits();
+        constants[23] = (s.size.1 as f32).to_bits();
+        self.list.SetPipelineState(&s.work.pso);
+        self.list.SetGraphicsRootDescriptorTable(
+            0,
+            D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: self.srv_heap.GetGPUDescriptorHandleForHeapStart().ptr
+                    + (a * self.srv_size) as u64,
+            },
+        );
+        let tex = &s.work.images[0];
+        self.list
+            .ResourceBarrier(&[crate::capture::transition(tex, read, write)]);
+        self.fill_part(&s.work, 0, &constants, all);
+        self.list
+            .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
     }
 
     /// (0.5.123) `stereo_smooth`, in the open list after `begin`, instead of `thin_depth`: the moves
@@ -2553,7 +2752,7 @@ impl Renderer {
     /// with their own pipelines. Returns whether they do; without it all is as before. Not with
     /// alternate eyes, and nothing at all where nothing moves.
     unsafe fn smooth_depth(&mut self, frame: &Frame, stereo: &Stereo) -> bool {
-        let wanted = stereo.smooth > 0
+        let wanted = (stereo.smooth > 0 || stereo.whole > 0)
             && !stereo.alternate
             && !stereo.pure
             && stereo.k > 0.0
@@ -2571,17 +2770,22 @@ impl Renderer {
         if self
             .smooth
             .as_ref()
-            .is_none_or(|s| s.size != size || s.format != format)
+            .is_none_or(|s| (s.size, s.format, s.whole) != (size, format, stereo.whole > 0))
         {
             // Another size (seldom): the card finishes with the old pictures first.
             if self.smooth.is_some() && !self.wait_idle(500) {
                 return false;
             }
             self.smooth = None;
-            match self.make_smooth(size, format) {
+            match self.make_smooth(size, format, stereo.whole > 0) {
                 Ok(s) => {
                     log!(
-                        "headset: stereo_smooth: moves of {}x{} depth points without steps",
+                        "headset: {}: moves of {}x{} depth points",
+                        if stereo.whole > 0 {
+                            "stereo_whole: nothing beside an edge is bent"
+                        } else {
+                            "stereo_smooth: no steps"
+                        },
                         size.0,
                         size.1
                     );
@@ -2589,7 +2793,7 @@ impl Renderer {
                 }
                 Err(e) => {
                     self.smooth_failed = true;
-                    log!("headset: stereo_smooth is not used: {e}");
+                    log!("headset: stereo_smooth and stereo_whole are not used: {e}");
                     return false;
                 }
             }
@@ -2600,9 +2804,11 @@ impl Renderer {
         let a = self.next_allocator;
         // (0.5.124) The same picture once more: the moves kept of it are the ones it was shown with.
         let same = s.steadied
-            && stereo.steady > 0.0
+            && stereo.kept() > 0.0
             && s.last.is_some_and(|l| {
-                l.serial == depth.serial && l.alike(&Remembered::of(0, frame, depth, stereo))
+                l.at == s.shown
+                    && l.serial == depth.serial
+                    && l.alike(&Remembered::of(0, frame, depth, stereo))
             });
         let cpu = |k: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
             ptr: self.srv_heap.GetCPUDescriptorHandleForHeapStart().ptr
@@ -2672,7 +2878,12 @@ impl Renderer {
             (2, 0, 7, wide),
             (1, 1, 8, wide),
         ];
-        for &(from, to, what, points) in firsts.iter().chain(&lasts) {
+        let lasts = if stereo.whole > 0 {
+            &[][..]
+        } else {
+            &lasts[..]
+        };
+        for &(from, to, what, points) in firsts.iter().chain(lasts) {
             constants[2] = what;
             constants[3] = points;
             let tex = &s.work.images[to];
@@ -2685,6 +2896,9 @@ impl Renderer {
                 .ResourceBarrier(&[crate::capture::transition(tex, write, read)]);
         }
         self.steady_moves(frame, depth, stereo, constants);
+        if stereo.whole > 0 {
+            self.both_sides(constants, at);
+        }
         // What the eyes read instead of the depth.
         let Some((tex, format)) = self.smooth.as_ref().map(Smooth::moves) else {
             return false;
@@ -2932,8 +3146,25 @@ impl Renderer {
         self.time_mark();
         // (With smooth moves there is no gap to stretch the far side over.)
         let stereo = &Stereo {
-            fill_wide: if smooth { 0.0 } else { stereo.fill_wide },
+            fill_wide: if smooth && stereo.whole != 3 {
+                0.0
+            } else {
+                stereo.fill_wide
+            },
             ..*stereo
+        };
+        // (0.5.126) `stereo_whole`: the gap mirrored, or repeated and softened (unsoftened it is a comb of
+        // stripes), or as the settings of the fill say.
+        let stereo = &if smooth && matches!(stereo.whole, 1 | 2) {
+            let mirrored = stereo.whole == 1;
+            Stereo {
+                fill: if mirrored { 1.0 } else { 0.0 },
+                fill_margin_px: WHOLE_MARGIN,
+                fill_blur_px: if mirrored { 0.0 } else { WHOLE_BLUR },
+                ..*stereo
+            }
+        } else {
+            *stereo
         };
         let warped = self.warp(frame, other, stereo);
         if !smooth && !stereo.pure && stereo.k > 0.0 && stereo.max_shift > 0.0 {
@@ -2986,8 +3217,10 @@ impl Renderer {
                 } else {
                     jitter_of(depth)
                 };
-                let floats = [x, y, s.size.0 as f32, s.size.1 as f32];
-                for (to, v) in constants[20..24].iter_mut().zip(floats) {
+                // (`cam_forward.z`: a step of so much is one, for `stereo_whole`: 2 pixels.)
+                let step = 2.0 / frame.width.max(1) as f32;
+                let floats = [x, y, s.size.0 as f32, s.size.1 as f32, 0.0, 0.0, step];
+                for (to, v) in constants[20..27].iter_mut().zip(floats) {
                     *to = v.to_bits();
                 }
             }
@@ -3946,6 +4179,7 @@ pub(crate) mod tests {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0),
             steady: 0.0,
+            whole: 0,
             quick: false,
             afw_baseline: 0.0,
             blurred: false,

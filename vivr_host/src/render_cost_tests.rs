@@ -203,7 +203,7 @@ fn smooth_moves_keep_an_edge_whole_and_still() {
             ..frames[0]
         };
         b.pictures(&device, &flat, &new);
-        assert!(b.r.smooth.is_none() && b.r.smooth_code.is_none() && b.r.thin.is_none());
+        assert!(b.r.smooth.is_none() && b.r.smooth_code[0].is_none() && b.r.thin.is_none());
 
         let before = b.pictures(&device, &frames[0], &old);
         assert!(b.r.smooth.is_none());
@@ -274,6 +274,14 @@ fn smooth_eyes_are_the_same_when_quick() {
                 aim: 0.7,
                 flat: crate::math::flat_depths(0.05, 10.0),
                 smooth: 1,
+                ..s
+            },
+            Stereo { whole: 1, ..s },
+            Stereo {
+                k: s.k * 5.0,
+                bars: 0.02,
+                thin: 0,
+                whole: 1,
                 ..s
             },
         ];
@@ -491,6 +499,27 @@ fn steadied_moves_keep_the_bend_still() {
         // The same picture again is the same picture, however often it is drawn.
         let once = shown(&first, &steady, &next);
         assert!(same(&shown(&next, &steady, &next), &once));
+        // (0.5.125) One moved on by `move_between` in between (here with nothing that moves, and another jitter)
+        // has the bend where the last one had it, and changes nothing for the next real one, even where
+        // the real one between was never shown.
+        let mut moved = frame(2, crate::ahead::MOVED | 30);
+        moved.cam = first.cam;
+        moved.depth.as_mut().unwrap().made = first.depth.as_ref().unwrap().made;
+        let was = shown(&next, &plain, &first);
+        let bend =
+            |p: &[Vec<u8>; 2]| -> f64 { (0..2).map(|e| compare(&p[e], &was[e], 1280).1).sum() };
+        let kept = bend(&shown(&first, &steady, &moved));
+        let motion = moved.depth.as_mut().unwrap().motion.take();
+        let not = bend(&shown(&first, &steady, &moved));
+        println!("a moved picture is off by {kept:.4}, {not:.4} not steadied");
+        assert!(kept < 0.45 * not, "{kept} {not}");
+        moved.depth.as_mut().unwrap().motion = motion;
+        for serial in [31, 32] {
+            next.depth.as_mut().unwrap().serial = serial;
+            shown(&first, &steady, &moved);
+            assert!(same(&shown(&moved, &steady, &next), &once), "{serial}");
+        }
+        next.depth.as_mut().unwrap().serial = 31;
         next.cam = cam(9.0);
         assert!(same(&shown(&first, &steady, &next), &want));
         // No motion, or one that is not a number.
@@ -504,6 +533,72 @@ fn steadied_moves_keep_the_bend_still() {
         next.depth.as_mut().unwrap().motion = None;
         let none = shown(&first, &steady, &next);
         assert!(same(&none, &b.pictures(&device, &next, &plain)));
+    }
+}
+
+/// `stereo_whole`: the wall behind something near is as it is right up to its edge, but for the strip it did not
+/// show; the near thing is where it should be, whole; and all of it keeps still while the jitter changes.
+#[test]
+fn what_is_behind_an_edge_is_not_bent() {
+    let _one = super::tests::one_software_card();
+    // SAFETY: Direct3D 12 calls on objects made here.
+    unsafe {
+        let device = software_card();
+        let mut b = Bench::new(&device, 1280, 360, None);
+        let queue = b.r.queue().clone();
+        let smooth = Stereo {
+            k: 6.0 / 0.5 / 1280.0,
+            max_shift: 12.0 / 1280.0,
+            steps: 8,
+            knee: 0.0,
+            smooth: 3,
+            steady: 0.85,
+            quick: true,
+            ..play(1280.0 / 360.0, 1280, 360, 640)
+        };
+        let whole = Stereo { whole: 1, ..smooth };
+        let jitters = [[-0.4, 0.3], [0.4, -0.3], [0.1, 0.45], [-0.2, -0.1]];
+        let frames: Vec<Frame> = (0..32)
+            .map(|n| striped(&device, &queue, jitters[n % 4], (0.0, 0.0), n as u64 + 1))
+            .collect();
+        let game = {
+            let state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+            download(&device, &queue, &frames[0].tex, state)
+        };
+        // How many pixels of a row, of those beside the bar, are not the wall's own; and the bar's.
+        let mut seen = |how: &Stereo| {
+            let all: Vec<_> = frames.iter().map(|f| b.pictures(&device, f, how)).collect();
+            let still: f64 = (28..32)
+                .flat_map(|n| [0, 1].map(|e| trembles(&all[n - 1][e], &all[n][e], 0)))
+                .sum();
+            let mut off = [0f64; 2];
+            for (e, sign) in [(0, -1.0), (1, 1.0)] {
+                for y in 20..340usize {
+                    let left = 300.0 + 0.2 * (y as f32 + 0.5) - 6.0 * sign;
+                    for x in 250..560usize {
+                        let at = |x: usize| (y * 1280 + x) * 4;
+                        let to = x as f32 + 0.5;
+                        let bar = to > left + 1.0 && to < left + 119.0;
+                        let beside = to < left - 2.0 || to > left + 122.0;
+                        let from = (to + 6.0 * sign) as usize;
+                        let d = |x0: usize| all[31][e][at(x)].abs_diff(game[at(x0)]) > 12;
+                        off[0] += f64::from(beside && d(x));
+                        off[1] += f64::from(bar && d(from));
+                    }
+                }
+            }
+            (off.map(|n| n / 640.0), still / 8.0)
+        };
+        let (bent, is) = (seen(&smooth), seen(&whole));
+        println!(
+            "pixels of a row off, [wall, bar], and how it trembles: bent {bent:?}, whole {is:?}"
+        );
+        // (The strip is 6 pixels wide, and the bar takes up to 2 or 3 of the wall with it, with its soft rim.)
+        assert!(
+            is.0[0] < 8.0 && bent.0[0] > 2.0 * is.0[0],
+            "{bent:?} {is:?}"
+        );
+        assert!(is.0[1] < 1.0 && is.1 < 0.1, "{is:?}");
     }
 }
 
@@ -524,9 +619,9 @@ fn play(aspect: f32, w: u32, h: u32, used: u32) -> Stereo {
         inverted: true,
         show_depth: false,
         bars: 0.0,
-        fill: 0.3,
-        fill_margin_px: 1.5,
-        fill_blur_px: 6.0,
+        fill: num("VR_FILL", 0.3),
+        fill_margin_px: num("VR_MARGIN", 1.5),
+        fill_blur_px: num("VR_BLUR", 6.0),
         alternate: false,
         pure: false,
         aim: num("VR_AIM", 0.0),
@@ -536,6 +631,7 @@ fn play(aspect: f32, w: u32, h: u32, used: u32) -> Stereo {
         thin: 2,
         smooth: num("VR_SMOOTH", 0.0) as u32,
         steady: num("VR_STEADY", 0.0),
+        whole: num("VR_WHOLE", 0.0) as u32,
         quick: false,
         afw_baseline: 0.0,
         blurred: false,
@@ -734,13 +830,24 @@ fn crop(p: &[u8], w: usize, h: usize, at: (usize, usize), side: usize) -> Vec<u8
 }
 
 /// `cargo test --release steady_eyes -- --ignored --nocapture`: the eyes of pictures in a row (`VR_DUMPS`: folders
-/// with the folders a, b, c... of `vivr_host.dump2`), without and with `stereo_steady` (`VR_STEADY`), written to
-/// `VR_OUT` as they are (4 bytes a pixel), and what each takes on the card.
+/// with the folders a, b, c... of `vivr_host.dump2`, or 00, 01... of a burst), written to `VR_OUT` as they are (4 bytes a pixel), and what
+/// each takes on the card. `VR_WAYS`: the ways compared, `name stereo_smooth stereo_steady stereo_whole
+/// stereo_fill_wide stereo_fill stereo_fill_margin stereo_fill_blur` between `;`. `VR_PLAIN=1`: without
+/// sharpening. `VR_CODE=1`: a picture that tells each pixel's column instead of the game's (`column_code`).
+/// `VR_LAST`: only so many of the last pictures are written. `VR_TIMES=0`: not timed.
 #[test]
 #[ignore]
 fn steady_eyes() {
     let dumps = std::env::var("VR_DUMPS").unwrap();
     let out = PathBuf::from(std::env::var("VR_OUT").unwrap());
+    let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
+    let count = |k: &str, d: usize| {
+        let v = std::env::var(k).ok();
+        v.and_then(|v| v.parse().ok()).unwrap_or(d)
+    };
+    let ways =
+        std::env::var("VR_WAYS").unwrap_or("plain 3 0 0 0 0 0 0;steady 3 0.85 0 0 0 0 0".into());
+    std::fs::create_dir_all(&out).unwrap();
     // SAFETY: Direct3D 12 calls on objects made here.
     unsafe {
         LoadLibraryW(w!("d3d12.dll")).unwrap();
@@ -749,56 +856,122 @@ fn steady_eyes() {
         let device = device.unwrap();
         for (i, dir) in dumps.split(';').map(PathBuf::from).enumerate() {
             let first = Renderer::new(&device).unwrap();
-            let mut frames: Vec<Frame> = ('a'..='z')
-                .map(|c| dir.join(c.to_string()))
-                .take_while(|d| d.join("estereo_info.txt").is_file())
-                .map(|d| load(&device, first.queue(), &d))
+            let mut all: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|d| d.unwrap().path())
+                .filter(|d| d.join("estereo_info.txt").is_file())
+                .collect();
+            all.sort();
+            let mut frames: Vec<Frame> = all
+                .iter()
+                .map(|d| load(&device, first.queue(), d))
                 .collect();
             let (w, h) = (frames[0].width, frames[0].height);
+            if on("VR_CODE") {
+                let code = column_code(w as usize, h as usize);
+                let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+                let code = upload(&device, first.queue(), w, h, rgba, &code);
+                for f in &mut frames {
+                    (f.tex, f.format) = (code.clone(), rgba);
+                }
+            }
             let used = frames[0].depth.as_ref().unwrap().used.0;
-            let how = Stereo {
-                quick: true,
-                ..play(frames[0].aspect, w, h, used)
-            };
-            for (what, steady) in [("plain", 0.0), ("steady", how.steady)] {
-                let how = Stereo { steady, ..how };
+            for way in ways.split(';') {
+                let mut way = way.split_whitespace();
+                let what = way.next().unwrap();
+                let v: Vec<f32> = way.map(|v| v.parse().unwrap()).collect();
+                let how = Stereo {
+                    quick: true,
+                    smooth: v[0] as u32,
+                    steady: v[1],
+                    whole: v[2] as u32,
+                    fill_wide: v[3],
+                    fill: v[4],
+                    fill_margin_px: v[5],
+                    fill_blur_px: v[6],
+                    ..play(frames[0].aspect, w, h, used)
+                };
                 let mut b = Bench::new(&device, w, h, None);
-                // (`VR_PLAIN=1`: without sharpening, which makes the game's own trembling larger too.)
-                if std::env::var("VR_PLAIN").is_ok_and(|v| v == "1") {
-                    b.r.source = shader_source(&crate::config::Config {
+                // (Experiments with the shaders' constants: `VR_DEFINES=WHOLE_OUT=0.4,...`.)
+                if on("VR_PLAIN") {
+                    let source = shader_source(&crate::config::Config {
                         sharpen: 0.0,
                         ..crate::config::Config::DEFAULT
                     });
+                    b.r.ps_stereo = compile(&source, s!("ps_stereo"), s!("ps_5_0")).unwrap();
+                    let quick = format!("#define QUICK 1\n{source}");
+                    b.r.ps_quick = compile(&quick, s!("ps_stereo"), s!("ps_5_0")).unwrap();
+                    b.r.source = format!(
+                        "{}\n{source}",
+                        std::env::var("VR_DEFINES")
+                            .unwrap_or_default()
+                            .split(',')
+                            .filter(|d| !d.is_empty())
+                            .map(|d| format!("#define {}\n", d.replace('=', " ")))
+                            .collect::<String>()
+                    );
+                    let fmt = EYE;
+                    let eyes = [0, 1].map(|e| b.eyes[e].as_raw());
+                    b.r.set_eye_targets([&[eyes[0]], &[eyes[1]]], fmt, w, h)
+                        .unwrap();
                 }
+                let from = frames.len().saturating_sub(count("VR_LAST", 99));
                 for (n, f) in frames.iter().enumerate() {
                     for (e, p) in b.pictures(&device, f, &how).iter().enumerate() {
-                        std::fs::write(out.join(format!("{i}_{what}_{n}_{e}.raw")), p).unwrap();
+                        if n >= from {
+                            std::fs::write(out.join(format!("{i}_{what}_{n}_{e}.raw")), p).unwrap();
+                        }
                     }
                 }
+                if b.r.smooth_failed || b.r.steady_failed {
+                    let (format, size) = (EYE, (64, 64));
+                    panic!(
+                        "{what}: {:?} {:?}",
+                        b.r.make_smooth(size, format, how.whole > 0).err(),
+                        b.r.make_steady(size).err()
+                    );
+                }
                 // Each a picture of its own again and again, for the time.
+                let times = count("VR_TIMES", 120);
                 let mut all = Vec::new();
-                for n in 0..120u64 {
-                    let f = n as usize % frames.len();
+                for n in 0..times {
+                    let f = n % frames.len();
                     let d = frames[f].depth.as_mut().unwrap();
-                    (d.serial, d.made) = (1000 + n, Instant::now());
+                    (d.serial, d.made) = (1000 + n as u64, Instant::now());
                     b.give(&frames[f], &how);
                     assert!(b.r.wait_idle(20_000));
                     all.extend(b.r.last_time());
                 }
-                let mid = [0, 1].map(|k| {
-                    let mut v: Vec<f64> = all[20..].iter().map(|t| t[k]).collect();
-                    v.sort_by(f64::total_cmp);
-                    v[v.len() / 2]
-                });
-                println!(
-                    "{} {what}: {:.3} ms before the eyes, {:.3} ms the eyes",
-                    dir.display(),
-                    mid[0],
-                    mid[1]
-                );
+                if times > 20 {
+                    let mid = [0, 1].map(|k| {
+                        let mut v: Vec<f64> = all[20..].iter().map(|t| t[k]).collect();
+                        v.sort_by(f64::total_cmp);
+                        v[v.len() / 2]
+                    });
+                    println!(
+                        "{} {what}: {:.3} ms before the eyes, {:.3} ms the eyes",
+                        dir.display(),
+                        mid[0],
+                        mid[1]
+                    );
+                }
             }
         }
     }
+}
+
+/// A picture that tells the column of each pixel: green goes up and down once in 64 columns, red and blue
+/// say roughly where.
+fn column_code(w: usize, h: usize) -> Vec<u8> {
+    let row: Vec<u8> = (0..w)
+        .flat_map(|x| {
+            let t = (x % 64) as f32 + 0.5;
+            let g = if t < 32.0 { t } else { 64.0 - t } * 7.5 + 7.0;
+            let r = (x as f32 + 0.5) / w as f32 * 240.0 + 7.0;
+            [r as u8, g as u8, 0, 255]
+        })
+        .collect();
+    row.repeat(h)
 }
 
 #[test]

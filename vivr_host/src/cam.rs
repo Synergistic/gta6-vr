@@ -103,8 +103,25 @@ impl Cam {
 /// jump in between. (30 m/s at 20 frames a second are 1.5 m, a fast turn of the head 15 degrees.)
 pub(crate) fn same_shot(a: &Cam, b: &Cam) -> bool {
     let dot: f32 = (4..7).map(|k| a.m[k] * b.m[k]).sum();
-    let way: f32 = (12..15).map(|k| (a.m[k] - b.m[k]).powi(2)).sum();
+    let way: f32 = way(&a.m, &b.m).iter().map(|v| v * v).sum();
     dot > 0.95 && way < 2.5 * 2.5
+}
+
+/// The game counts places from a point it keeps near the player: when that moves, every place jumps by this much
+/// (m) east or north from one picture to the next. Seen in recordings of driving (build 1.0.2.1): 31 m one way
+/// where about 1 m the other was driven, five times in 64 m, and the game's motion knows nothing of it.
+const PLACES_JUMP_M: f32 = 32.0;
+
+/// The way from the camera `a` to the camera `b` (`Cam::m`), one picture later, in the world's directions.
+pub(crate) fn way(a: &[f32; 16], b: &[f32; 16]) -> [f32; 3] {
+    std::array::from_fn(|k| {
+        let way = b[12 + k] - a[12 + k];
+        if k < 2 && (way.abs() - PLACES_JUMP_M).abs() < 5.0 {
+            way - PLACES_JUMP_M.copysign(way)
+        } else {
+            way
+        }
+    })
 }
 
 /// Makes the block (once; a fresh mapping is zero-filled). Returns whether it is there.
@@ -407,6 +424,11 @@ pub(crate) mod tests {
         assert!(same_shot(&c, &moved([0.064, 1.5, 0.0], false)));
         assert!(!same_shot(&c, &moved([0.064, 0.0, 0.0], true)));
         assert!(!same_shot(&c, &moved([0.0, 4.0, 0.0], false)));
+        // The point the game counts from moved on, in a car at 1 m a picture.
+        assert!(same_shot(&c, &moved([-31.1, 0.5, 0.0], false)));
+        assert!(same_shot(&c, &moved([0.4, 32.9, 0.0], false)));
+        assert!(!same_shot(&c, &moved([0.0, 27.5, 0.0], false)));
+        assert!(!same_shot(&c, &moved([0.0, 0.0, 32.0], false)));
         assert!(!same_shot(&c, &moved([f32::NAN; 3], false)));
     }
 }

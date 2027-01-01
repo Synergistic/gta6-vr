@@ -211,6 +211,7 @@ const CONTROLLERS: u8 = 17;
 const ADVANCED: u8 = 18;
 const VIEW_SIZE: u8 = 19;
 const SAME_LIGHT: u8 = 20;
+const TRIALS: u8 = 21;
 
 /// What is changed in play is on the first page or one page from it; what is set once is under
 /// "Settings". A page has at most the rows seen at once at the "Large" size (6), so that it does
@@ -298,8 +299,12 @@ static PAGES: &[Page] = &[
         rows: VIEW_SIZE_ROWS,
     },
     Page {
-        title: "Being tested",
+        title: "Light and traffic",
         rows: SAME_LIGHT_ROWS,
+    },
+    Page {
+        title: "Being tested",
+        rows: TRIALS_ROWS,
     },
 ];
 
@@ -913,13 +918,11 @@ static ADVANCED_ROWS: &[Item] = &[
         "In a vehicle, past this distance there is no 3D depth. Try 6 if rain on the glass looks torn. 0 is off."),
     flag("Weapon wheel in 3D", "wheel_3d", M, true,
         "The weapon wheel opens over the VR view. Off: on the flat screen."),
-    page("Being tested", SAME_LIGHT,
+    page("Being tested", TRIALS,
         "New settings to try, and the same light and weather at every launch to compare them."),
 ];
 
-// (samelight.rs. The numbers: the minute of the day + 1, and the weather's kind. A time or a
-// weather of the file that is not one of these is shown as the nearest and stays until changed.)
-static SAME_LIGHT_ROWS: &[Item] = &[
+static TRIALS_ROWS: &[Item] = &[
     flag("Free hands in a car", "arms_in_vehicle", M, false,
         "Driving, a hand you take off the wheel follows its controller. By the wheel it holds it. Off: both stay on the wheel unless a gun is out."),
     flag("Game arms getting in", "veh_entry_arms", M, true,
@@ -927,6 +930,18 @@ static SAME_LIGHT_ROWS: &[Item] = &[
     // (In the file 0 to 0.95: another number is shown as the nearer of the two.)
     pick("Steady edges", "stereo_steady", H, &[("Off", 0.0, "0"), ("On", 0.85, "0.85")], 0.0,
         "Less shimmer, like hot air, beside poles and people. Needs Calm edges on. Does nothing at depth strength 0."),
+    pick("In-between pictures", "move_between", H,
+        &[("Off", 0.0, "false"), ("World", 1.0, "true"), ("All", 2.0, "all")], 0.0,
+        "Moves the game's last picture on until the next one comes: smoother cars and streets. World: not your arms and the cabin. Needs 3D depth."),
+    pick("Straight background", "stereo_whole", H, &[("Off", 0.0, "0"), ("On", 1.0, "1")], 0.0,
+        "What is behind a near thing is no longer stretched beside its edge. Edges shimmer a little more. In place of Calm and Steady edges."),
+    page("Light and traffic", SAME_LIGHT,
+        "The same time of day, weather and traffic every time, to compare settings."),
+];
+
+// (samelight.rs. The numbers: the minute of the day + 1, and the weather's kind. A time or a
+// weather of the file that is not one of these is shown as the nearest and stays until changed.)
+static SAME_LIGHT_ROWS: &[Item] = &[
     pick("Time of day", "test_time", M,
         &[("Runs", 0.0, "off"), ("Morning", 541.0, "09:00"), ("Noon", 721.0, "12:00"),
             ("Evening", 1111.0, "18:30"), ("Night", 1381.0, "23:00")], 0.0,
@@ -3120,10 +3135,10 @@ mod tests {
         }
         assert_eq!(parts.len(), 4);
         assert!(traffic.desc.contains("Never more than the launch gave"));
-        // They are one page under Settings > Advanced.
-        assert!(page_items(ADVANCED)
-            .iter()
-            .any(|i| i.kind == Kind::Page(SAME_LIGHT)));
+        // They are one page under Settings > Advanced > Being tested.
+        for (from, to) in [(ADVANCED, TRIALS), (TRIALS, SAME_LIGHT)] {
+            assert!(page_items(from).iter().any(|i| i.kind == Kind::Page(to)));
+        }
     }
 
     #[test]

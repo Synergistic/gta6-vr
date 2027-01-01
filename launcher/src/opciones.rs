@@ -180,6 +180,14 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["stereo_steady"], G, Tipo::Numero(0.0, 0.95, 0.05, 2, ""), 0.0,
                     ("Bordes quietos", "Steady edges"),
                     ("En pruebas: con Bordes tranquilos, quita el temblor del aire junto a los postes. 0 lo apaga; prueba 0,85.", "Being tested: with Calm edges, takes away the hot-air shimmer beside poles. 0 is off; try 0.85.")).con(Con::Normal),
+                op(&["stereo_whole"], G, Tipo::Lista(&[
+                        (("No", "Off"), 0.0, "0|off"), (("Reflejado", "Mirrored"), 1.0, "1"), (("Repetido", "Repeated"), 2.0, "2"), (("Como el relleno", "As the filling"), 3.0, "3")]), 0.0,
+                    ("Fondo sin deformar", "Straight background"),
+                    ("En pruebas: lo que hay detrás de algo cercano no se estira junto a su borde; los bordes tiemblan algo más. En lugar de Bordes tranquilos y Bordes quietos.", "Being tested: what is behind a near thing is no longer stretched beside its edge; edges shimmer a little more. In place of Calm edges and Steady edges.")).con(Con::Normal),
+                op(&["move_between"], G, Tipo::Lista(&[
+                        (("No", "Off"), 0.0, "false|off|no|0"), (("El mundo", "World"), 1.0, "true|on|1"), (("Todo", "All"), 2.0, "all")]), 0.0,
+                    ("Imágenes intermedias", "In-between pictures"),
+                    ("En pruebas: mueve la última imagen del juego hasta que llega la siguiente; coches y calles más fluidos. «El mundo» deja quietos tus brazos y la cabina.", "Being tested: moves the game's last picture on until the next one comes; smoother cars and streets. \"World\" leaves your arms and the cabin still.")).con(Con::Normal),
                 op(&["stereo_far_depth"], G, SI, OFF,
                     ("Más relieve a lo lejos", "More depth far away"),
                     ("Más relieve en la gente y las calles, más o menos el mismo en tus manos.", "More depth on people and streets, about the same on your hands.")).con(Con::Normal),
@@ -1056,7 +1064,7 @@ mod tests {
                 "true" => 1.0,
                 "false" => 0.0,
                 "MoveDir::Hand" => 1.0,
-                "Mode::Auto" | "CenterFollow::Off" => 0.0,
+                "Mode::Auto" | "CenterFollow::Off" | "MoveBetween::Off" => 0.0,
                 n => n.parse::<f32>().unwrap_or_else(|_| panic!("{c}: {n}")),
             };
             assert_eq!(o.palabra(v), o.palabra(o.si_falta), "{c}");

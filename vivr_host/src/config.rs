@@ -45,6 +45,17 @@ pub(crate) enum MoveBetween {
     Off,
     /// The last picture is drawn again as it was, to measure what that costs.
     Redraw,
+    /// The last picture is drawn as it would look by then (ahead.rs), what is near and moves by itself held.
+    On,
+    /// The same, and the near things (arms, gun, the car round the player) go on too.
+    All,
+}
+
+impl MoveBetween {
+    /// The last picture is moved on.
+    pub(crate) fn moves(self) -> bool {
+        matches!(self, MoveBetween::On | MoveBetween::All)
+    }
 }
 
 /// How the game is played (`control_mode`; the mod has the same setting, control.rs there).
@@ -154,6 +165,11 @@ pub(crate) struct Config {
     /// one's, so that the bend beside an edge does not tremble (0: off, up to 0.95; 0.85 was the best in
     /// recorded and made-up pictures). The picture itself is never blended. render.rs, `ps_steady`.
     pub stereo_steady: f32,
+    /// (0.5.126) Depth stereo, in place of `stereo_smooth` and `stereo_steady`: nothing beside a near thing
+    /// is bent. What is behind it is shown as it is up to its edge, and only the strip one eye would see
+    /// past it, which the game did not draw, is filled: 1 mirrored, 2 repeated and softened, 3 as the
+    /// `stereo_fill` settings say (0: off). render.rs, `both_sides`.
+    pub stereo_whole: u32,
     /// (0.5.18) Depth stereo: the nearest depth of the 2 x 2 around each point (steadier edges
     /// with the game's jittered depth). render.rs.
     pub stereo_depth_nearest: bool,
@@ -380,6 +396,7 @@ impl Config {
         stereo_thin: 0,
         stereo_smooth: 0,
         stereo_steady: 0.0,
+        stereo_whole: 0,
         stereo_depth_nearest: true,
         fine_filter: true,
         sharpen: 0.3,
@@ -707,6 +724,11 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stereo_steady" => parse_f32(v, 0.0, crate::render::STEADY_MOST)
                 .map(|x| c.stereo_steady = x)
                 .is_some(),
+            "stereo_whole" => v
+                .parse::<u32>()
+                .ok()
+                .map(|x| c.stereo_whole = x.min(3))
+                .is_some(),
             "ready_pictures" | "imagenes_listas" => {
                 parse_bool(v).map(|x| c.ready_pictures = x).is_some()
             }
@@ -877,8 +899,16 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                     c.move_between = MoveBetween::Redraw;
                     true
                 }
-                (_, Some(false)) => {
-                    c.move_between = MoveBetween::Off;
+                ("all", _) => {
+                    c.move_between = MoveBetween::All;
+                    true
+                }
+                (_, Some(on)) => {
+                    c.move_between = if on {
+                        MoveBetween::On
+                    } else {
+                        MoveBetween::Off
+                    };
                     true
                 }
                 _ => false,
@@ -1102,6 +1132,7 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.116): stereo_thin={}", c.stereo_thin);
     crate::log!("settings (0.5.123): stereo_smooth={}", c.stereo_smooth);
     crate::log!("settings (0.5.124): stereo_steady={}", c.stereo_steady);
+    crate::log!("settings (0.5.126): stereo_whole={}", c.stereo_whole);
     crate::log!(
         "settings (0.5.117): stereo_fill_wide={} stereo_knee={} stereo_steps_auto={} host_timing={}",
         c.stereo_fill_wide,
@@ -1239,6 +1270,9 @@ mod tests {
             ],
             [3, 8, 0, 0]
         );
+        let whole = |v: &str| parse(&format!("stereo_whole = {v}\n")).0.stereo_whole;
+        assert!(whole("1") == 1 && whole("9") == 3 && whole("x") == 0);
+        assert!(parse("").0.stereo_whole == 0);
         let steady = |v: &str| parse(&format!("stereo_steady = {v}\n")).0.stereo_steady;
         assert_eq!(
             [steady("0.85"), steady("9"), steady("x")],
@@ -1257,6 +1291,9 @@ mod tests {
         assert!(bad.is_empty() && between("false").2.is_empty());
         assert_eq!(between("false").0.move_between, MoveBetween::Off);
         assert_eq!(between("sideways").2.len(), 1);
+        assert_eq!(between("true").0.move_between, MoveBetween::On);
+        let all = between("\"all\"").0.move_between;
+        assert!(all == MoveBetween::All && all.moves() && !MoveBetween::Redraw.moves());
         // (0.5.118) On unless turned off: the picture is the same.
         assert!(c.stereo_quick && !parse("stereo_quick = false").0.stereo_quick);
         assert!(c.square_turn_need && !parse("square_turn_need = false").0.square_turn_need);
