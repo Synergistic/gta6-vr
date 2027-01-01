@@ -173,9 +173,10 @@ Some of them:
 | `hide_clothes` (off) | `vivr.toml` | Takes the character's clothes off while VR is on and puts them back after. The game sees the character undressed meanwhile. Not working yet, see [Status](#status). |
 | `ui_dash` (off) | `vivr_host.toml` | In a vehicle the radar leaves the HUD panel and sits on the dash like a GPS screen, fixed in the cabin. `ui_dash_right`, `ui_dash_up`, `ui_dash_ahead` and `ui_dash_width` place and size it. |
 | `veh_eye_up`, `veh_eye_forward` | `vivr.toml` | Where your eyes sit in a vehicle (the menu's seat height). |
-| `square_margin` (1.2) | `vivr_host.toml` | How much wider than your eyes see the game draws to the sides, 0.7 to 1.5. Lower is sharper. Under 1.0 the far sides are always black, as in a diving mask. |
+| `square_margin` (1.2) | `vivr_host.toml` | How much wider than your eyes see the game draws to the sides, 0.5 to 1.5. Lower is sharper. Under 1.0 the far sides are always black, as in a diving mask. |
 | `square_turn_need` (on) | `vivr_host.toml` | The game draws wider only in head turns that need it, so slow looking around stays sharp. A little black may show at the edge if `square_margin` is near 1. `false`: wider in every turn. |
-| `view_top` (1.0) | `vivr_host.toml` | The part of the view above the middle that the game draws, 0.6 to 1.0. Lower cuts only the top and makes the rest sharper. Builds only so far. |
+| `view_top` (1.0) | `vivr_host.toml` | The part of the view above the middle that the game draws, 0.4 to 1.0. Lower cuts only the top and makes the rest sharper. Builds only so far. |
+| `dlss_center_follow` (`"off"`) | `vivr_host.toml` | With `dlss_center`: the sharp box stays round straight ahead (`"ahead"`) or goes where your eyes look (`"eyes"`, for headsets with eye tracking that share it; on a Steam Frame, SteamVR's "Share eye tracking data to other apps on this PC"). Where you look is not saved or sent. Builds only so far. |
 | `stereo_far_depth` (off) | `vivr_host.toml` | With 3D depth: more depth on people, cars and streets, about the same on your hands. Menu > Picture > "More depth far away". |
 | `stereo_quick` (on) | `vivr_host.toml` | The two eyes' pictures for about a fifth of the graphics card's work, with the same result. `false`: the older way, to compare. |
 | `control_mode` (`"motion"`) | `vivr.toml` | `"gamepad"`: the game's own buttons and no hand gestures. The mod copies it into `vivr_host.toml`. |

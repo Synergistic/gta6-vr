@@ -1753,6 +1753,8 @@ struct Config {
     /// metres; the pistol's range is 250).
     aim_dot_scale: f32,
     aim_dot_far: f32,
+    /// How solid the dot is (`aim_dot_alpha`, 0.2 to 1.0; 1.0: as before, nothing seen through it).
+    aim_dot_alpha: f32,
     /// On foot, the body keeps facing the view while the stick points to a side or back
     /// (`strafe`, see strafe.rs; host 0.3.1 or later presses the aim for it).
     strafe: bool,
@@ -2087,6 +2089,7 @@ impl Config {
         aim_dot: Some(0),
         aim_dot_scale: 1.0,
         aim_dot_far: 250.0,
+        aim_dot_alpha: 1.0,
     };
 
     fn from_mod(m: &Mod) -> Self {
@@ -2192,6 +2195,7 @@ impl Config {
             },
             aim_dot_scale: f32_setting(m, "aim_dot_scale", 1.0, 0.01, 50.0),
             aim_dot_far: f32_setting(m, "aim_dot_far", 250.0, 1.0, 250.0),
+            aim_dot_alpha: f32_setting(m, "aim_dot_alpha", 1.0, 0.2, 1.0),
             strafe: bool_setting(m, "strafe", true),
             sidestep: sidestep::Method::parse(
                 m.setting("sidestep")
@@ -7204,6 +7208,8 @@ static DOT_ON: AtomicBool = AtomicBool::new(true);
 static DOT_PICK: AtomicU32 = AtomicU32::new(0);
 static DOT_SCALE: AtomicU32 = AtomicU32::new(0x3F80_0000);
 static DOT_FAR: AtomicU32 = AtomicU32::new(0x437A_0000);
+/// How solid the dot is painted (`aim_dot_alpha` as 51 to 255; 255: as before).
+static DOT_ALPHA: AtomicU32 = AtomicU32::new(255);
 /// Whether the dot's task runs.
 static DOT_TASK: AtomicBool = AtomicBool::new(false);
 /// Where the two images are on screen now (0: not shown; see [`dot_pack`]).
@@ -7221,6 +7227,17 @@ struct DotPicture {
     asked: Option<(viper::textures::RuntimeTexture, u32)>,
     ready: Option<(viper::textures::TextureDict, u32)>,
     failed: bool,
+    /// How solid it was painted ([`DOT_ALPHA`]; 0: not asked yet).
+    alpha: u8,
+}
+
+/// `aim_dot_alpha` (0.2 to 1.0) as the most solid a pixel of the dot is.
+fn dot_alpha(setting: f32) -> u8 {
+    if setting.is_finite() {
+        (setting.clamp(0.2, 1.0) * 255.0 + 0.5) as u8
+    } else {
+        255
+    }
 }
 
 /// Starts the dot's task (once per copy of the mod): it runs at every hook call from then on.
@@ -7234,7 +7251,9 @@ fn start_dot(g: &Game<'_>) {
 }
 
 /// The dot's picture: a disc of `rgb` with a dark rim, clear around it (RGBA, rows top down).
-fn dot_pixels(rgb: [u8; 3]) -> alloc::vec::Vec<u8> {
+/// `alpha`: how solid the disc is (255: nothing seen through it), and the rim by as much.
+fn dot_pixels(rgb: [u8; 3], alpha: u8) -> alloc::vec::Vec<u8> {
+    let rim = (220 * u32::from(alpha) / 255) as u8;
     let mut px = alloc::vec::Vec::with_capacity((DOT_PX * DOT_PX * 4) as usize);
     let mid = (DOT_PX as f32 - 1.0) * 0.5;
     for y in 0..DOT_PX {
@@ -7242,9 +7261,9 @@ fn dot_pixels(rgb: [u8; 3]) -> alloc::vec::Vec<u8> {
             let (dx, dy) = (x as f32 - mid, y as f32 - mid);
             let r = libm::sqrtf(dx * dx + dy * dy);
             px.extend_from_slice(&if r <= 10.5 {
-                [rgb[0], rgb[1], rgb[2], 255]
+                [rgb[0], rgb[1], rgb[2], alpha]
             } else if r <= 14.5 {
-                [0, 0, 0, 220]
+                [0, 0, 0, rim]
             } else {
                 [0, 0, 0, 0]
             });
@@ -7259,6 +7278,19 @@ fn dot_picture(
     p: &mut DotPicture,
     which: usize,
 ) -> Option<(viper::textures::TextureDict, u32)> {
+    // Painted for another `aim_dot_alpha` (changed in the settings): off the screen, let go of, and
+    // made anew below. Never while the game is still making it.
+    let alpha = DOT_ALPHA.load(Ordering::Relaxed).clamp(51, 255) as u8;
+    if p.alpha != alpha && (p.ready.is_some() || p.failed) {
+        if DOT_SHOWN[which].swap(0, Ordering::Relaxed) != 0 {
+            g.hide_image(DOT_IMAGE + which as u32);
+        }
+        if let Some((tex, _)) = p.asked.take() {
+            tex.release(g);
+        }
+        *p = DotPicture::default();
+        return None;
+    }
     if p.ready.is_some() || p.failed {
         return p.ready;
     }
@@ -7269,11 +7301,15 @@ fn dot_picture(
             &name,
             DOT_PX,
             DOT_PX,
-            &dot_pixels([[255, 30, 20], [40, 255, 60]][which]),
+            &dot_pixels([[255, 30, 20], [40, 255, 60]][which], alpha),
         ) {
-            Ok(tex) => p.asked = Some((tex, viper::textures::hash(&name))),
+            Ok(tex) => {
+                p.asked = Some((tex, viper::textures::hash(&name)));
+                p.alpha = alpha;
+            }
             Err(e) => {
                 p.failed = true;
+                p.alpha = alpha;
                 viper::log!("vr dot: picture {which}: the game did not take it: {e}");
             }
         }
@@ -7284,7 +7320,10 @@ fn dot_picture(
         viper::log!("vr dot: picture {which}: the game could not make it");
     } else if let Some(dict) = tex.dict(g) {
         p.ready = Some((dict, hash));
-        viper::log!("vr dot: picture {which} ready");
+        viper::log!(
+            "vr dot: picture {which} ready (aim_dot_alpha {:.2})",
+            f32::from(p.alpha) / 255.0
+        );
     }
     p.ready
 }
@@ -7899,6 +7938,10 @@ fn register(m: &mut Mod) {
     DOT_ON.store(config.aim_dot.is_some(), Ordering::Relaxed);
     DOT_SCALE.store(config.aim_dot_scale.to_bits(), Ordering::Relaxed);
     DOT_FAR.store(config.aim_dot_far.to_bits(), Ordering::Relaxed);
+    DOT_ALPHA.store(
+        u32::from(dot_alpha(config.aim_dot_alpha)),
+        Ordering::Relaxed,
+    );
     pose::set_shoulder_follow(config.shoulder_follow);
     pose::set_clothes_follow(config.clothes_follow);
     pose::set_frame_write(config.arm_frame);
@@ -10531,6 +10574,33 @@ mod tests {
         assert!(x < 960.0 && (y - 540.0).abs() < 0.01, "{x} {y}");
         assert_ne!(dot_pack(0.0, 0.0, 2.0), 0);
         assert_ne!(dot_pack(700.0, 300.0, 14.0), dot_pack(701.0, 300.0, 14.0));
+    }
+
+    #[test]
+    fn the_dot_is_as_solid_as_asked() {
+        // As before at 1.0: a solid disc, the rim at 220, clear corners.
+        let side = DOT_PX as usize;
+        let at = |px: &[u8], x: usize, y: usize| px[(y * side + x) * 4 + 3];
+        let solid = dot_pixels([255, 30, 20], dot_alpha(1.0));
+        assert_eq!(solid.len(), side * side * 4);
+        assert_eq!(
+            (at(&solid, 16, 16), at(&solid, 16, 3), at(&solid, 0, 0)),
+            (255, 220, 0)
+        );
+        assert_eq!(&solid[(16 * side + 16) * 4..][..3], &[255, 30, 20]);
+        // Half: the disc and the rim by as much, the colour as it was.
+        let half = dot_pixels([255, 30, 20], dot_alpha(0.5));
+        assert_eq!(
+            (at(&half, 16, 16), at(&half, 16, 3), at(&half, 0, 0)),
+            (128, 110, 0)
+        );
+        assert_eq!(&half[(16 * side + 16) * 4..][..3], &[255, 30, 20]);
+        // Never clearer than 0.2, and a number that is none is solid.
+        assert_eq!(
+            (dot_alpha(0.0), dot_alpha(0.2), dot_alpha(7.0)),
+            (51, 51, 255)
+        );
+        assert_eq!(dot_alpha(f32::NAN), 255);
     }
 
     fn close(a: f32, b: f32) -> bool {

@@ -435,6 +435,7 @@ Some of these pages:
   `vivr_host.toml`: in every turn). *Built only so far: not yet tried in a headset.*
   "Room up and down" is the same for the height: under 1.00 black shows at the top or bottom.
   `view_top` in `vivr_host.toml` (1.0; try 0.8) cuts only the top. *Built only so far: not yet tried in a headset.*
+  `dlss_center_follow = "eyes"` there puts the sharp box of `dlss_center` where your eyes look (share eye tracking in SteamVR first). *Built only so far: not yet tried in a headset.*
 - **Game > Vehicles** is where your eyes sit in a vehicle and what your hands do there. Lower "Seat
   height" if you look out at the top of the windscreen, then recenter.
 - **Game > Exit game** closes the game from the headset. It asks twice: press A, then A again. The

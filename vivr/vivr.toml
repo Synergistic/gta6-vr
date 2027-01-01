@@ -168,6 +168,9 @@ aim_body_head = true
 
 # Dot where the gun will hit (Ctrl+Num0 turns it on and off in game). "off" = no dot.
 aim_dot = "off"
+# How solid that dot is: 1.0 hides what is behind it, 0.2 is nearly clear. Its size: aim_dot_scale
+# (1.0; 0.6 is smaller).
+aim_dot_alpha = 1.0
 
 # Sharp picture: with VR on, no motion blur, depth of field, vignette, chromatic aberration,
 # grain or lens distortion. A mission's own filter is kept while it lasts.
