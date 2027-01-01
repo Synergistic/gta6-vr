@@ -423,8 +423,8 @@ static VEHICLES_ROWS: &[Item] = &[
     pick("Steady ride", "veh_ride", M,
         &[("Off", 0.0, "off"), ("Low", 1.0, "low"), ("Medium", 2.0, "medium"), ("High", 3.0, "high")], 2.0,
         "Keeps the shaking of a bumpy road out of your view. Hills and kerbs are still felt."),
-    page("Outside views", VEH_OUTSIDE, "How far behind third person is, getting in and out, the game's crash shot."),
-    page("Body and steering", VEH_BODY, "Hiding your torso, steering by hand, leaning on a bike, the parachute."),
+    page("Outside views", VEH_OUTSIDE, "How far behind third person is, getting in and out, the game's crash shot, the parachute."),
+    page("Body and steering", VEH_BODY, "Your torso out of the view, steering by hand, the horn, leaning on a bike."),
 ];
 
 /// The vehicle seen from outside: from behind (third.rs), and the game's shot of a crash (slowmo.rs).
@@ -441,6 +441,8 @@ static VEH_OUTSIDE_ROWS: &[Item] = &[
         "Getting out of a car stays first person, and your view is turned to face away from the car at once."),
     flag("Crash cinematic", "crash_cinematic", M, true,
         "After a hard crash, the game's slow-motion shot on a flat screen. Off: you stay in first person."),
+    flag("Turn with the chute", "chute_turns", M, true,
+        "Under a parachute the view turns with it. Off: only your head turns the view."),
 ];
 
 static VEH_BODY_ROWS: &[Item] = &[
@@ -456,8 +458,8 @@ static VEH_BODY_ROWS: &[Item] = &[
         "Driving a car, push an open hand onto the middle of the steering wheel: the horn sounds while it stays. With nitrous, that fires instead."),
     flag("Lean on the bike", "bike_lean", M, true,
         "On a motorbike or bicycle, lean forward or back to move the rider's weight."),
-    flag("Turn with the chute", "chute_turns", M, true,
-        "Under a parachute the view turns with it. Off: only your head turns the view."),
+    num("Torso back", "veh_trunk_back", M, (0.0, crate::TRUNK_BACK_MOST_M, 0.01, 2), "m", 0.0,
+        "Being tested: seated in a car, your character's chest leans back this far, clothes and all, out of your view. 0 is off."),
 ];
 
 static SETTINGS_ROWS: &[Item] = &[
@@ -1769,6 +1771,7 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "third_side" => c.third_side,
         "veh_lean_hide" => b(c.veh_lean_hide),
         "veh_entry_hide" => b(c.veh_entry_hide),
+        "veh_trunk_back" => c.veh_trunk_back,
         "veh_ride" => f32::from(c.veh_ride),
         "veh_entry_view" => b(c.veh_entry_third),
         "veh_exit_out" => b(c.veh_exit_out),
@@ -1894,6 +1897,7 @@ fn change_config(c: &mut crate::Config, key: &str, v: f32) -> bool {
         "third_side" => c.third_side = v,
         "veh_lean_hide" => c.veh_lean_hide = on,
         "veh_entry_hide" => c.veh_entry_hide = on,
+        "veh_trunk_back" => c.veh_trunk_back = v.clamp(0.0, crate::TRUNK_BACK_MOST_M),
         "veh_entry_view" => c.veh_entry_third = on,
         "veh_exit_out" => c.veh_exit_out = on,
         "veh_ride" => c.veh_ride = (v + 0.5).clamp(0.0, 3.0) as u8,

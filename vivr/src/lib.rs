@@ -638,6 +638,13 @@ const HANDS_BUTTONS: u32 = 1 << 17;
 
 /// B held this long (us) in a seat ducks; let go, the body is up again after this.
 const DUCK_HELD_US: u64 = 200_000;
+/// (`veh_trunk_back`) The most the trunk leans back (m, at the head), and how long the character
+/// must have sat in the seat (engine running, not getting in or out, not ducking) before it
+/// does: the pose it is held in is taken then, and must be the one it drives in.
+pub(crate) const TRUNK_BACK_MOST_M: f32 = 0.25;
+const TRUNK_SETTLE_US: u64 = 2_000_000;
+/// The seat was told of this long ago at most (us), it still counts.
+const TRUNK_TOLD_US: u64 = 300_000;
 const DUCK_UP_US: u64 = 1_200_000;
 
 struct HandsLink {
@@ -1998,6 +2005,10 @@ struct Config {
     /// (`veh_entry_hide`, car.rs `EntryHide`) Getting into a vehicle, and seated with the engine
     /// off: while the character's head is away from the view's eye its trunk is not drawn.
     veh_entry_hide: bool,
+    /// (`veh_trunk_back`, m; 0: off) Seated in a cabin in first person, with the controllers:
+    /// the character's trunk leans back this far at the head, clothes and all, out of the view
+    /// (body.rs bends the spine; the hips, the legs and the arms' hands stay).
+    veh_trunk_back: f32,
     /// (`veh_entry_view = "third"`, car.rs `EntryView`) Getting into a vehicle and out of it is
     /// seen from behind, with the view from behind's own distances; seated and on foot the view
     /// is the player's own choice.
@@ -2203,6 +2214,7 @@ impl Config {
         crash_show: true,
         veh_lean_hide: false,
         veh_entry_hide: true,
+        veh_trunk_back: 0.0,
         veh_ride: bumps::MEDIUM,
         veh_entry_third: false,
         veh_exit_out: false,
@@ -2404,6 +2416,7 @@ impl Config {
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             veh_entry_hide: bool_setting(m, "veh_entry_hide", true),
+            veh_trunk_back: f32_setting(m, "veh_trunk_back", 0.0, 0.0, TRUNK_BACK_MOST_M),
             veh_entry_third: m
                 .setting("veh_entry_view")
                 .and_then(third::parse)
@@ -3275,6 +3288,12 @@ struct Frame {
     /// is put right from.
     seat_sample: Option<Vec3>,
     seat_sample_us: u64,
+    /// (`veh_trunk_back`) Since when the character sits in the seat as it drives (0: it does
+    /// not), when that was last seen, whether the trunk leans back now, and the log lines left.
+    seat_settled_us: u64,
+    seat_told_us: u64,
+    trunk_back_on: bool,
+    trunk_back_lines: u8,
     entry_us: u64,
     /// Where it has the view on this call (the ped's axes), and the time of getting in whose
     /// movement came to its end.
@@ -3590,6 +3609,10 @@ impl Frame {
             entry_for: u32::MAX,
             seat_sample: None,
             seat_sample_us: 0,
+            seat_settled_us: 0,
+            seat_told_us: 0,
+            trunk_back_on: false,
+            trunk_back_lines: 12,
             entry_us: 0,
             entry_eye: None,
             entry_done_for: u32::MAX,
@@ -4610,9 +4633,48 @@ impl Frame {
             && self.target.is_some_and(|t| {
                 !t.on_foot && t.cabin && t.armed && viper_rt::engine::local_ped() == t.ped
             });
-        body::set_seated(seated_gun);
+        // (`veh_trunk_back`) Seated as it drives, first person, the arms the controllers': the
+        // trunk leans back out of the view. Not the hiding of pose.rs: the whole body keeps
+        // its shape and body.rs bends the spine, which it also writes into the frame the
+        // clothes are drawn from, so they go with it. The eye point keeps the head of the pose
+        // the hold began in (`body::game_head`), so the view does not go back with it.
+        let back = self.config.veh_trunk_back;
+        let seated_back = back > 0.0
+            && control::gesture(true)
+            && !self.third
+            && !self.car.following(now_us)
+            && now_us >= self.duck_until_us
+            && self.seat_settled_us != 0
+            && now_us.saturating_sub(self.seat_settled_us) >= TRUNK_SETTLE_US
+            && now_us.saturating_sub(self.seat_told_us) < TRUNK_TOLD_US
+            && self
+                .target
+                .is_some_and(|t| !t.on_foot && t.cabin && viper_rt::engine::local_ped() == t.ped);
+        if seated_back != self.trunk_back_on {
+            self.trunk_back_on = seated_back;
+            if self.trunk_back_lines > 0 {
+                self.trunk_back_lines -= 1;
+                viper::log!(
+                    "vr seat: the trunk {} (veh_trunk_back = {:.2}; {})",
+                    if seated_back {
+                        "leans back out of the view from now on"
+                    } else {
+                        "is the game's again"
+                    },
+                    back,
+                    body::note()
+                );
+            }
+        }
+        body::set_seated(seated_gun || seated_back);
+        body::set_seat_flat(seated_back);
+        let lean = if seated_back {
+            self.lean_ped + Vec3::new(0.0, -back, 0.0)
+        } else {
+            self.lean_ped
+        };
         body::set_lean(
-            (self.lean_ped.length() > 0.0 || seated_gun).then_some(self.lean_ped),
+            (self.lean_ped.length() > 0.0 || seated_gun || seated_back).then_some(lean),
             now_us,
         );
         // (0.9.109) And the ped's speed: standing still, the body is planned from its kept
@@ -5770,6 +5832,20 @@ impl Frame {
             }
             // (`veh_lean_hide`) The character leans into the picture (an idle move of the game's):
             // its trunk is not drawn meanwhile (the timer, pose.rs). The view stays where it is.
+            // (`veh_trunk_back`) The character sits as it drives: since when (the hook's next
+            // call leans its trunk back once that is long enough). A driver's engine must run:
+            // the character sits up from the wires or the key when it starts.
+            let sits = !t.on_foot
+                && !following
+                && !entering
+                && !self.ducking
+                && (car::engine_on() || !t.drives);
+            if !sits {
+                self.seat_settled_us = 0;
+            } else if self.seat_settled_us == 0 {
+                self.seat_settled_us = now_us.max(1);
+            }
+            self.seat_told_us = now_us;
             let seated =
                 cfg.veh_lean_hide && !t.on_foot && !following && !entering && !self.ducking;
             let leans = self.leans.step(

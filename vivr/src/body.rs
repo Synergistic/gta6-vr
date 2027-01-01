@@ -2280,6 +2280,15 @@ pub fn set_seated(on: bool) {
     SEATED.store(on, Ordering::Relaxed);
 }
 
+/// (`veh_trunk_back`) Held in the seat with the trunk leaned back: only the spine bends, the
+/// hips stay on the seat (nothing of the head's height is taken off the whole body).
+static SEAT_FLAT: AtomicBool = AtomicBool::new(false);
+
+/// From the hook, with [`set_seated`]: whether the hips stay where the game has them.
+pub fn set_seat_flat(on: bool) {
+    SEAT_FLAT.store(on, Ordering::Relaxed);
+}
+
 /// The right hand's bone, from pose.rs (`u32::MAX`: not known).
 static WHEEL_BONE: AtomicU32 = AtomicU32::new(u32::MAX);
 /// Where the game had the right hand (the turn and the place, the ped's axes) in the pose the
@@ -3680,7 +3689,7 @@ pub unsafe fn pose_body(skel: usize, buf: usize, n: u32, now_us: u64) {
         st.head + st.applied + st.bias
     };
     let goal = if goal.is_finite() { goal } else { base[head].t };
-    let (lo, hi) = if done {
+    let (lo, hi) = if done || (seated && SEAT_FLAT.load(Ordering::Relaxed)) {
         (0.0, 0.0)
     } else {
         let (lo, hi) = drop_room(st.pelvis.t.z, base[pelvis].t.z);
@@ -4877,6 +4886,61 @@ fn bone_note() -> String {
         s.push_str(" none yet");
     }
     s
+}
+
+#[cfg(test)]
+mod seat_tests {
+    use super::*;
+
+    /// (`veh_trunk_back`) Seated, the head goes back by what is asked over the spine alone: the
+    /// lowest spine joint and the hips stay where the seat has them, and nothing goes down.
+    #[test]
+    fn a_seated_trunk_leans_back_and_the_hips_stay() {
+        let leg = |side: f32| Leg {
+            hip: Vec3::new(0.10 * side, 0.0, 0.0),
+            knee: Vec3::new(0.12 * side, 0.42, 0.05),
+            foot: Vec3::new(0.12 * side, 0.70, -0.30),
+        };
+        let j = Joints {
+            spine: [
+                Vec3::new(0.0, 0.0, 0.10),
+                Vec3::new(0.0, 0.0, 0.22),
+                Vec3::new(0.0, 0.01, 0.34),
+                Vec3::new(0.0, 0.01, 0.46),
+                ZERO,
+                ZERO,
+            ],
+            n_spine: 4,
+            head: Vec3::new(0.0, 0.03, 0.66),
+            legs: [Some(leg(-1.0)), Some(leg(1.0))],
+        };
+        for back in [0.10, 0.15, 0.25] {
+            let goal = Vec3::new(j.head.x, j.head.y - back, j.head.z);
+            let p = plan_with(&j, goal, 0.0, 0.0, 0.0);
+            assert!((p.head.y - goal.y).abs() < 0.02, "{back}: {:?}", p.head);
+            assert!(p.head.x.abs() < 0.005, "{back}: {:?}", p.head);
+            // (An arc: a little lower, never higher.)
+            assert!(
+                p.head.z <= j.head.z + 1e-4 && p.head.z > j.head.z - 0.08,
+                "{back}: {:?}",
+                p.head
+            );
+            assert_eq!(p.drop, 0.0);
+            assert!(p.bend > 0.05 && p.bend < MAX_BEND, "{back}: {}", p.bend);
+            assert!((p.spine[0].to - j.spine[0]).length() < 1e-4);
+            // Each spine joint goes back, the higher the further.
+            for k in 1..j.n_spine {
+                assert!(p.spine[k].to.y < j.spine[k].y, "{back}: joint {k}");
+                assert!(j.spine[k].y - p.spine[k].to.y < back, "{back}: joint {k}");
+            }
+            for (s, leg) in j.legs.iter().flatten().enumerate() {
+                assert!(
+                    (p.legs[s][0].to - leg.hip).length() < 1e-4,
+                    "{back}: leg {s}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

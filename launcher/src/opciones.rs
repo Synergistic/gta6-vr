@@ -576,6 +576,9 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["veh_lean_hide"], M, SI, OFF,
                     ("Ocultar el torso si se inclina", "Hide the torso as it leans"),
                     ("Cuando el personaje se echa adelante solo y tapa la vista.", "When the character leans ahead by itself and blocks the view.")),
+                op(&["veh_trunk_back"], M, Tipo::Numero(0.0, 0.25, 0.01, 2, "m"), 0.0,
+                    ("Torso atrás en el asiento", "Torso back in the seat"),
+                    ("En prueba: sentado en un coche, el torso del personaje se echa atrás esta distancia, con la ropa, y sale de tu vista. 0 lo apaga.", "Being tested: seated in a car, the character's torso leans back this far, clothes and all, out of your view. 0 is off.")),
             ]},
             Grupo { nombre: ("Partida", "Session"), opciones: &[
                 op(&["back_on_respawn"], M, SI, ON,

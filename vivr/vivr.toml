@@ -295,6 +295,15 @@ veh_lean_hide = false
 # character's head are together again its body is not drawn, so you do not see its back and neck
 # from behind or inside (only the arms stay; needs body_shown = "torso" or "full").
 veh_entry_hide = true
+# Being tested. Seated in a car or a lorry, first person, with the motion controllers: the
+# character's trunk leans back by this much (metres at the head, 0.10 to 0.25; 0 = off), so its
+# chest, collar and neck are behind and below your eyes, out of the view. Nothing is hidden: the
+# body keeps its shape and the clothes go with it (the spine bends; hips, legs and your hands
+# stay where they are). It starts 2 s after the character sits as it drives (engine running),
+# and ends when it gets out, ducks or you go to third person. Also VR menu > Vehicles > Body and
+# steering > Torso back, where it can be changed while you drive. Its shadow and its picture in
+# mirrors lean back too.
+veh_trunk_back = 0.0
 # Getting into a vehicle, the view goes to the seat in one calm movement (no faster than 1.2 m a
 # second) and does not follow the character's head through the door, down to the wires and up
 # again. It goes to where the head sat the last time you rode that model (a typical seat the

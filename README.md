@@ -196,6 +196,7 @@ Some of them:
 | `veh_exit_out` (off) | `vivr.toml` | Getting out of a car stays first person, with the view turned at once to face away from the car; never from behind. |
 | `veh_ride` (`"medium"`) | `vivr.toml` | Driving, the vehicle's fast shaking on bumps is kept out of the view (`"off"`, `"low"`, `"medium"`, `"high"`); your own head is never smoothed. |
 | `veh_entry_hide` (on) | `vivr.toml` | Getting in, hides the torso until your view and the character's head are together again. |
+| `veh_trunk_back` (0) | `vivr.toml` | Being tested: seated in a car, with the motion controllers, the character's trunk leans back by this many metres (0.10 to 0.25), clothes and all, so its chest and collar are out of your view. Nothing is hidden. 0 is off. |
 | `net_pad` (off) | `vivr_host.toml` | Takes the gamepad paired to the headset. It needs `net_pad_key`, which is set by hand; `net_pad_port` and `net_pad_rumble` go with it. |
 | `fps_lock` (off) | `vivr_host.toml` | Holds the game to a whole part of the headset's refresh. |
 | `ready_pictures` (off, test) | `vivr_host.toml` | A new picture of the game goes to the headset once the card has finished it; until then the one before stays up and still follows your head. |
