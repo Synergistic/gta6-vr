@@ -118,7 +118,7 @@ pub(crate) fn cut_top(full: f32, top: f32) -> Option<(f32, f32)> {
     if !(top < 1.0 && full > 0.3 && full.is_finite()) {
         return None;
     }
-    let up = full * top.max(0.6);
+    let up = full * top.max(0.4);
     Some((up, (up + full) * 0.5))
 }
 
@@ -652,7 +652,7 @@ mod tests {
         let (full, side) = (50.4f32.to_radians().tan(), 1.671f32);
         assert_eq!(cut_top(full, 1.0), None);
         assert_eq!(cut_top(full, f32::NAN), None);
-        for top in [0.6f32, 0.7, 0.8, 0.9, 0.99] {
+        for top in [0.4f32, 0.5, 0.6, 0.7, 0.8, 0.9, 0.99] {
             let (up, tv) = cut_top(full, top).unwrap();
             assert!((up - full * top).abs() < 1e-6 && tv < full);
             // What the mod reads from the four angles: as high, as wide, and its shift.
@@ -663,7 +663,13 @@ mod tests {
             assert!(r >= side * 1.05 - 1e-4 && (l + r).abs() < 1e-5, "{top}");
             // Wide in a turn: still no wider than is asked, and the same up and down.
             let wide = asked_shape(70f32.to_radians().tan() / tv);
-            assert!(wide <= 2.5 && wide * tv > 65f32.to_radians().tan(), "{top}");
+            // (At the very least of the top, a shape of 2.5 is a little narrower than that.)
+            let least = if top < 0.5 { 64.0f32 } else { 65.0 };
+            assert!(wide <= 2.5 && wide * tv > least.to_radians().tan(), "{top}");
+            // (`square_margin` at its least.) No narrower than the mod draws (0.7), and never wider than
+            // asked but for that.
+            let narrow = square_aspect(side, tv, 0.5, WIDEST_CUT).unwrap();
+            assert!((narrow - (side * 0.5 / tv).max(0.75)).abs() < 1e-6, "{top}");
             // The mod draws from 60 to 120 degrees.
             assert!((60.0..120.0).contains(&(2.0 * tv.atan().to_degrees())));
         }

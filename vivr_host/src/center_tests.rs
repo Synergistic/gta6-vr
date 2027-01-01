@@ -79,6 +79,47 @@ fn what_is_straight_ahead_is_where_ahead_says() {
 }
 
 #[test]
+fn a_box_that_follows_starts_and_ends_where_the_other_was() {
+    let s = sizes([1280, 800], [2560, 1600], 0.5, 1.0).unwrap();
+    let mut cam = camera([0.0; 3], 0.0, 0.0);
+    cam.shift = [0.0, -0.21];
+    let cfg = |dlss_center_follow| config::Config {
+        dlss_center: 0.5,
+        dlss_center_follow,
+        ..config::Config::DEFAULT
+    };
+    let mut st = FRESH;
+    let side = &mut st.sides[0];
+    side.held = Some([0.52, 0.42]);
+    // Steps no longer than half the seam, until what is ahead is in the middle.
+    let most = longest(&s);
+    assert!(most.iter().all(|m| (12.0..20.0).contains(m)), "{most:?}");
+    let mut last = [0.52f32, 0.42f32];
+    for _ in 0..40 {
+        let at = follow(side, &cfg(CenterFollow::Ahead), &s, Some(&cam), true);
+        for i in 0..2 {
+            assert!((at[i] - last[i]).abs() * s.render[i] as f32 <= most[i] + 0.01);
+        }
+        last = at;
+    }
+    let want = ahead(cam.shift, true);
+    assert!(
+        (0..2).all(|i| (last[i] - want[i]).abs() * s.render[i] as f32 <= 6.0),
+        "{last:?}"
+    );
+    // Without the camera: where it is.
+    assert_eq!(
+        follow(side, &cfg(CenterFollow::Ahead), &s, None, true),
+        last
+    );
+    // No gaze is given here: the eyes' box is round what is ahead too.
+    assert_eq!(
+        follow(side, &cfg(CenterFollow::Eyes), &s, Some(&cam), true),
+        last
+    );
+}
+
+#[test]
 fn the_pixel_taken_has_its_offset() {
     for jitter in [[0.0, 0.0], [0.49, -0.5], [-0.31, 0.2]] {
         for pick in PICKS {
@@ -562,6 +603,10 @@ fn the_two_pictures_come_together_as_one() {
             [-0.3, 0.2],
             [0.1, 0.35],
             [-0.49, -0.1],
+            // (`dlss_center_follow`, below.)
+            [0.2, 0.3],
+            [-0.2, 0.45],
+            [0.0, -0.3],
         ]
         .into_iter()
         .enumerate()
@@ -578,6 +623,23 @@ fn the_two_pictures_come_together_as_one() {
             given.push((color, depth));
             map.set(c"Jitter.Offset.X", Value::F32(jitter[0]));
             map.set(c"Jitter.Offset.Y", Value::F32(jitter[1]));
+            // The box begins to follow what is ahead, where it is; then it takes a step, and jumps to where
+            // most of it is new. Neither begins anything anew.
+            let follows = n >= 5;
+            let cfg = config::Config {
+                dlss_center_follow: if follows {
+                    CenterFollow::Ahead
+                } else {
+                    CenterFollow::Off
+                },
+                ..cfg
+            };
+            match n {
+                6 => st.sides[1].follow.at = Some([0.46, 0.53]),
+                7 => st.sides[1].follow.at = Some([0.75, 0.3]),
+                _ => {}
+            }
+            let was = st.sides[1].last;
             let before = params.values.lock().unwrap().clone();
             run(&device, &queue, |list| {
                 let done = st.make(
@@ -598,6 +660,28 @@ fn the_two_pictures_come_together_as_one() {
             // As it was; what was not there is nothing.
             for (name, v) in params.values.lock().unwrap().iter() {
                 assert_eq!(before.get(name).map_or(0, |b| b.1), v.1, "{name}");
+            }
+
+            // The motion in the box has the box's own movement in it, in the engine's units.
+            let is = st.sides[1].last.unwrap();
+            let by = was.map_or([0; 2], |w| gaze::carried(w, is));
+            assert_eq!(by != [0; 2], n >= 6, "{n}: {by:?}");
+            assert_eq!(st.sides[1].soft, if n == 7 { SOFT - 1 } else { 0 });
+            let near = download(
+                &device,
+                &queue,
+                &st.gpu.as_ref().unwrap().near[MOTION],
+                READABLE,
+            );
+            for i in [0, near.len() / 8 * 4, near.len() - 4] {
+                let half = |k: usize| {
+                    eyedlss::tests::unhalf(u16::from_le_bytes([near[i + k], near[i + k + 1]]))
+                };
+                let want = [by[0] as f32 / -742.0, by[1] as f32];
+                assert!(
+                    (half(0) - want[0]).abs() < 1e-3 && half(2) == want[1],
+                    "{n}"
+                );
             }
 
             let out = download(&device, &queue, &output, UAV);
@@ -642,7 +726,7 @@ fn the_two_pictures_come_together_as_one() {
             let lib = lib.as_ref().unwrap();
             let made = |from, to| fake::Made { from, to, mode: 0 };
             assert_eq!(lib.made, [made(s.low, s.edges), made(s.given, s.made)]);
-            assert_eq!(lib.ran.len(), 10);
+            assert_eq!(lib.ran.len(), 16);
             for (i, r) in lib.ran.iter().enumerate() {
                 assert_eq!((r.handle, r.reset), (i % 2 + 1, i32::from(i < 2)));
                 assert_eq!(

@@ -1,0 +1,481 @@
+//! Where the eyes look, for the box of `dlss_center` (`dlss_center_follow`).
+//!
+//! The headset thread (`xr.rs`) leaves here the newest direction of the gaze and the last head poses given to
+//! the game; the upscaling hook (`center.rs`) takes the gaze as it is in the view being upscaled ([`look`]),
+//! puts it on the picture ([`place`]) and moves the box ([`Follow`]).
+//!
+//! The gaze is the player's own: it stays in this module's memory, newest sample only, and is for this alone.
+//! Nothing here may write it, or where the box went because of it, to the log, a dump or the shared memory.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
+
+use crate::math::rotate;
+
+/// For the log's stats, counts alone: headset frames that asked for the gaze, those that got one, how old it
+/// was at the time of the frame's display (microseconds, together), and pictures whose box moved by a step
+/// or a jump.
+pub(crate) static ASKED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static VALID: AtomicU64 = AtomicU64::new(0);
+pub(crate) static TIMED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static OLD_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STEPS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static JUMPS: AtomicU64 = AtomicU64::new(0);
+
+// --- From the headset thread to the upscaling -------------------------------------------------------------
+
+/// Head poses kept (about a second and a half of them).
+const HEADS: usize = 128;
+/// A gaze older than this is none.
+const FRESH: Duration = Duration::from_millis(100);
+/// Slower than this (degrees a second) the eye is not on its way from one thing to another: those movements
+/// reach several hundred, and eyes that follow something stay well below.
+const ON_ITS_WAY: f32 = 150.0;
+
+struct Seen {
+    /// Sequence number and orientation of each pose given to the game.
+    heads: [(u32, [f32; 4]); HEADS],
+    /// Direction (the headset's local space), when it was read, and the time of the sample (ns).
+    gaze: Option<([f32; 3], Instant, i64)>,
+    settled: bool,
+}
+
+const NOTHING: Seen = Seen {
+    heads: [(0, [0.0; 4]); HEADS],
+    gaze: None,
+    settled: false,
+};
+
+static SEEN: Mutex<Seen> = Mutex::new(NOTHING);
+
+/// Neither side waits for the other: a turn missed is one picture without a new gaze.
+fn with<T>(f: impl FnOnce(&mut Seen) -> T) -> Option<T> {
+    match SEEN.try_lock() {
+        Ok(mut s) => Some(f(&mut s)),
+        Err(TryLockError::Poisoned(e)) => Some(f(&mut e.into_inner())),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+impl Seen {
+    fn head(&mut self, seq: u32, q: [f32; 4]) {
+        self.heads[(seq >> 1) as usize % HEADS] = (seq, q);
+    }
+
+    /// `sample`: its own time (ns), which stays the same while the headset has no newer one.
+    fn gaze(&mut self, dir: Option<[f32; 3]>, sample: i64, now: Instant) {
+        let Some(dir) = dir else {
+            (self.gaze, self.settled) = (None, false);
+            return;
+        };
+        if let Some((_, read, _)) = self.gaze.as_mut().filter(|g| g.2 == sample) {
+            *read = now;
+            return;
+        }
+        self.settled = self.gaze.is_some_and(|(before, _, then)| {
+            let seconds = (sample.saturating_sub(then) as f32 * 1e-9).clamp(0.002, 0.1);
+            angle(before, dir) / seconds < ON_ITS_WAY
+        });
+        self.gaze = Some((dir, now, sample));
+    }
+
+    fn look(&self, seq: u32, now: Instant) -> Option<Look> {
+        let (at, q) = self.heads[(seq >> 1) as usize % HEADS];
+        let (dir, read, _) = self.gaze?;
+        if seq == 0 || at != seq || now.saturating_duration_since(read) > FRESH {
+            return None;
+        }
+        Some(Look {
+            dir: rotate([-q[0], -q[1], -q[2], q[3]], dir),
+            settled: self.settled,
+        })
+    }
+}
+
+fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dot: f32 = (0..3).map(|i| a[i] * b[i]).sum();
+    dot.clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+/// The orientation of the pose given to the game as `seq`.
+pub(crate) fn head(seq: u32, q: [f32; 4]) {
+    with(|s| s.head(seq, q));
+}
+
+/// The newest gaze, a unit vector in the space of the head's poses. `None`: the headset has none now.
+pub(crate) fn gaze(dir: Option<[f32; 3]>, sample: i64, now: Instant) {
+    with(|s| s.gaze(dir, sample, now));
+}
+
+/// Nothing of before counts any more (the setting went off, the space was recentred). On the headset thread,
+/// at most a few times a second: the other side holds the lock for no longer than a copy.
+pub(crate) fn forget() {
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = NOTHING;
+}
+
+/// The gaze in a view.
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    /// Right, up, back, from the head of the view.
+    pub dir: [f32; 3],
+    /// It rests on something, or follows it: not on its way.
+    pub settled: bool,
+}
+
+/// The newest gaze as seen from the head that the picture was drawn with (pose `seq`).
+pub(crate) fn look(seq: u32, now: Instant) -> Option<Look> {
+    with(|s| s.look(seq, now)).flatten()
+}
+
+// --- On the picture -------------------------------------------------------------------------------------------
+
+/// Where in the picture (0 to 1, down) the direction `dir` lies, in a view with half angles of these tangents
+/// drawn off the middle by `shift` (`cam.rs`). May lie outside of it; `None`: behind, or no direction.
+pub(crate) fn place(dir: [f32; 3], (th, tv): (f32, f32), shift: [f32; 2]) -> Option<[f32; 2]> {
+    let ahead = -dir[2];
+    if !(ahead > 0.05 && th > 0.0 && tv > 0.0) {
+        return None;
+    }
+    let at = [
+        0.5 + 0.5 * (dir[0] / ahead / th - shift[0]),
+        0.5 - 0.5 * (dir[1] / ahead / tv - shift[1]),
+    ];
+    at.iter().all(|v| v.is_finite()).then_some(at)
+}
+
+// --- The box's own movement -----------------------------------------------------------------------------------
+
+/// All in parts of half the box. The gaze may be this far from the box's middle before the box follows.
+const REST: f32 = 0.25;
+/// Then it goes on until the gaze is this close.
+const DONE: f32 = 0.06;
+/// The same two when the box only goes back to straight ahead.
+const REST_AHEAD: f32 = 0.02;
+const DONE_AHEAD: f32 = 0.001;
+/// Further than this the box jumps: the eye went to something else.
+const JUMP: f32 = 0.6;
+/// The part of what is left that a step makes.
+const STEP: f32 = 0.3;
+/// Pictures with the gaze far away and not at rest after which the box jumps all the same.
+const PATIENCE: u32 = 4;
+/// The box stays where it is for this long without a gaze (a blink takes 0.1 to 0.3 s).
+const HOLD: Duration = Duration::from_millis(400);
+
+/// The middle of a box that follows something, in parts of the view.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Follow {
+    pub at: Option<[f32; 2]>,
+    moving: bool,
+    far: u32,
+    seen: Option<Instant>,
+}
+
+impl Follow {
+    pub(crate) const NEW: Follow = Follow {
+        at: None,
+        moving: false,
+        far: 0,
+        seen: None,
+    };
+
+    /// The middle for this picture. `look`: where the gaze is, and whether it is at rest; `half`: half the box;
+    /// `most`: the longest step (all in parts of the view, each way).
+    pub(crate) fn step(
+        &mut self,
+        look: Option<([f32; 2], bool)>,
+        ahead: [f32; 2],
+        half: [f32; 2],
+        most: [f32; 2],
+        now: Instant,
+    ) -> [f32; 2] {
+        let inside =
+            |p: [f32; 2]| [0, 1].map(|i| p[i].clamp(half[i].min(0.5), 1.0 - half[i].min(0.5)));
+        let at = inside(self.at.unwrap_or(ahead));
+        self.at = Some(at);
+        let eyes = look.is_some();
+        let (aim, settled) = match look {
+            Some((p, settled)) => {
+                self.seen = Some(now);
+                (inside(p), settled)
+            }
+            None => {
+                self.far = 0;
+                if let Some(t) = self.seen {
+                    if now.saturating_duration_since(t) < HOLD {
+                        return at;
+                    }
+                    self.seen = None;
+                }
+                (inside(ahead), false)
+            }
+        };
+        let (rest, done) = if eyes {
+            (REST, DONE)
+        } else {
+            (REST_AHEAD, DONE_AHEAD)
+        };
+        let off = |at: [f32; 2]| {
+            (0..2)
+                .map(|i| ((aim[i] - at[i]) / half[i].max(1e-3)).abs())
+                .fold(0.0, f32::max)
+        };
+        let gap = off(at);
+        if eyes && gap > JUMP {
+            self.far += 1;
+            if settled || self.far >= PATIENCE {
+                (self.far, self.moving) = (0, false);
+                self.at = Some(aim);
+                return aim;
+            }
+            // (On its way: where it will stop is not known yet.)
+            return at;
+        }
+        self.far = 0;
+        let near = if self.moving { done } else { rest };
+        if gap <= near {
+            self.moving = false;
+            return at;
+        }
+        self.moving = true;
+        let to = [0, 1].map(|i| {
+            let (left, most) = (aim[i] - at[i], most[i].abs());
+            // (Not slower than a quarter of the longest step, so that it gets there.)
+            let long = (left.abs() * STEP).clamp(most * 0.25, most).min(left.abs());
+            at[i] + long.copysign(left)
+        });
+        self.at = Some(to);
+        to
+    }
+}
+
+/// What to add to the motion inside the box (where a pixel was before, less where it is, in the game's
+/// pixels) for a box that began at `before` and begins at `now`: inside it everything was further on by as
+/// much as the box has moved.
+pub(crate) fn carried(before: [u32; 2], now: [u32; 2]) -> [i32; 2] {
+    [0, 1].map(|i| now[i] as i32 - before[i] as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::{asked_shape, covers, cut_top, fov_tangents, from_yaw};
+
+    const HALF: [f32; 2] = [0.25, 0.25];
+    const MOST: [f32; 2] = [0.0125, 0.02];
+    const AHEAD: [f32; 2] = [0.5, 0.45];
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// The direction with these tangents to the right and up.
+    fn towards(x: f32, y: f32) -> [f32; 3] {
+        let n = (x * x + y * y + 1.0).sqrt();
+        [x / n, y / n, -1.0 / n]
+    }
+
+    #[test]
+    fn the_gaze_is_put_on_the_picture() {
+        // The whole view, one without its top (`view_top`), an eye's own (`lens_view`), and wide in a turn.
+        let (up, cut) = cut_top(1.24, 0.65).unwrap();
+        for (shape, tv, shift) in [
+            (1.24, 1.24, [0.0, 0.0]),
+            (1.24, cut, [0.0, (up - 1.24) / (up + 1.24)]),
+            (1.1, 1.1, [-0.21, 0.13]),
+            (asked_shape(2.2), cut, [0.0, -0.21]),
+        ] {
+            let fov = 2.0 * f32::atan(tv).to_degrees();
+            let half = fov_tangents(fov, shape, false, 1.0);
+            // Its four edges are where the picture says they are.
+            let [l, r, u, d] = covers(half, shift).map(f32::tan);
+            for (x, y, want) in [
+                (l, u, [0.0, 0.0]),
+                (r, d, [1.0, 1.0]),
+                ((l + r) * 0.5, u + (d - u) * 0.25, [0.5, 0.25]),
+            ] {
+                let got = place(towards(x, y), half, shift).unwrap();
+                for i in 0..2 {
+                    assert!((got[i] - want[i]).abs() < 1e-4, "{got:?} {want:?}");
+                }
+            }
+            // Straight ahead is where `dlss_center` has always had it.
+            let got = place([0.0, 0.0, -1.0], half, shift).unwrap();
+            assert!((got[0] - (0.5 - 0.5 * shift[0])).abs() < 1e-6);
+            assert!((got[1] - (0.5 + 0.5 * shift[1])).abs() < 1e-6);
+            // Wider, the same gaze is nearer the middle.
+            let wide = fov_tangents(fov, shape * 1.3, false, 1.0);
+            let (a, b) = (
+                place(towards(0.5, 0.0), half, [0.0; 2]).unwrap(),
+                place(towards(0.5, 0.0), wide, [0.0; 2]).unwrap(),
+            );
+            assert!(a[0] > b[0] && b[0] > 0.5 && a[1] == b[1]);
+        }
+        assert!(place([0.0, 0.0, 1.0], (1.0, 1.0), [0.0; 2]).is_none());
+        assert!(place([f32::NAN; 3], (1.0, 1.0), [0.0; 2]).is_none());
+        assert!(place([0.0, 0.0, -1.0], (0.0, 1.0), [0.0; 2]).is_none());
+    }
+
+    #[test]
+    fn the_gaze_is_seen_from_the_head_of_the_picture() {
+        let t = Instant::now();
+        let mut s = NOTHING;
+        // The head of picture 8 is turned 20 degrees to the left, and that of 10 looks ahead.
+        s.head(8, from_yaw(20f32.to_radians()));
+        s.head(10, from_yaw(0.0));
+        assert!(s.look(8, t).is_none());
+        s.gaze(Some([0.0, 0.0, -1.0]), 1, t);
+        let near = |a: [f32; 3], b: [f32; 3]| angle(a, b) < 0.05;
+        assert!(near(s.look(10, t).unwrap().dir, [0.0, 0.0, -1.0]));
+        // What is straight ahead in the room is to the right of a head turned left.
+        let x = 20f32.to_radians().tan();
+        assert!(near(s.look(8, t).unwrap().dir, towards(x, 0.0)));
+        // A pose not known (or written over since), and a gaze that is too old.
+        assert!(s.look(12, t).is_none() && s.look(0, t).is_none());
+        assert!(s.look(8 + 2 * HEADS as u32, t).is_none());
+        assert!(s.look(8, t + ms(99)).is_some() && s.look(8, t + ms(101)).is_none());
+        s.gaze(None, 2, t);
+        assert!(s.look(8, t).is_none());
+    }
+
+    #[test]
+    fn an_eye_on_its_way_is_told_from_one_at_rest() {
+        let t = Instant::now();
+        let mut s = NOTHING;
+        s.head(2, from_yaw(0.0));
+        let mut at = |n: i64, degrees: f32| {
+            let x = degrees.to_radians().tan();
+            s.gaze(Some(towards(x, 0.0)), n * 11_000_000, t);
+            s.look(2, t).unwrap().settled
+        };
+        // The first says nothing; a tremor and something followed (40 degrees a second) are rest.
+        assert!(!at(1, 0.0) && at(2, 0.1) && at(3, 0.54));
+        // 300 degrees a second and more.
+        assert!(!at(4, 4.0) && !at(5, 9.0));
+        // The same sample again says nothing new; the next one, at rest, does.
+        assert!(!at(5, 9.0) && at(6, 9.2));
+    }
+
+    #[test]
+    fn a_tremor_does_not_move_the_box() {
+        let t = Instant::now();
+        let mut f = Follow::NEW;
+        for n in 0..300u64 {
+            let shake = [(n as f32 * 1.7).sin(), (n as f32 * 2.9).cos()].map(|v| v * 0.04);
+            let gaze = [AHEAD[0] + shake[0], AHEAD[1] + shake[1]];
+            let at = f.step(Some((gaze, n % 7 != 0)), AHEAD, HALF, MOST, t + ms(n * 30));
+            assert_eq!(at, AHEAD);
+        }
+    }
+
+    #[test]
+    fn the_box_follows_what_the_eyes_follow_in_small_steps() {
+        let t = Instant::now();
+        let mut f = Follow::NEW;
+        let (mut last, mut moved) = (AHEAD, 0);
+        for n in 0..200u64 {
+            // Something that crosses a quarter of the view in three seconds, and stops.
+            let gaze = [0.5 + 0.0025 * n.min(100) as f32, 0.45];
+            let at = f.step(Some((gaze, true)), AHEAD, HALF, MOST, t + ms(n * 30));
+            let by = at[0] - last[0];
+            assert!(
+                (0.0..=MOST[0] + 1e-6).contains(&by) && at[1] == last[1],
+                "{by}"
+            );
+            assert!((gaze[0] - at[0]).abs() < HALF[0] * 0.3, "{n}");
+            moved += u32::from(by != 0.0);
+            last = at;
+        }
+        assert!(moved > 5);
+        // Near enough, and then still.
+        assert!((last[0] - 0.75).abs() <= HALF[0] * REST + 1e-6);
+        assert_eq!(
+            f.step(Some(([0.75, 0.45], true)), AHEAD, HALF, MOST, t + ms(6000)),
+            last
+        );
+    }
+
+    #[test]
+    fn the_box_jumps_once_where_the_eye_stops() {
+        let t = Instant::now();
+        let mut f = Follow::NEW;
+        f.step(Some((AHEAD, true)), AHEAD, HALF, MOST, t);
+        // (Two pictures on the way, which are not followed.)
+        for (n, x) in [(1, 0.6), (2, 0.68)] {
+            let at = f.step(
+                Some(([x + 0.06, 0.45], false)),
+                AHEAD,
+                HALF,
+                MOST,
+                t + ms(n * 30),
+            );
+            assert_eq!(at, AHEAD);
+        }
+        let at = f.step(Some(([0.72, 0.3], true)), AHEAD, HALF, MOST, t + ms(90));
+        assert_eq!(at, [0.72, 0.3]);
+        let at = f.step(Some(([0.73, 0.31], true)), AHEAD, HALF, MOST, t + ms(120));
+        assert_eq!(at, [0.72, 0.3]);
+        // One that never seems to rest is followed in the end.
+        let all: Vec<_> = (0..PATIENCE)
+            .map(|_| f.step(Some(([0.3, 0.4], false)), AHEAD, HALF, MOST, t + ms(150)))
+            .collect();
+        assert_eq!(all.last(), Some(&[0.3, 0.4]));
+        assert_eq!(all[..all.len() - 1], [[0.72, 0.3]; PATIENCE as usize - 1]);
+    }
+
+    #[test]
+    fn a_blink_holds_the_box_and_lost_eyes_let_it_go_back() {
+        let t = Instant::now();
+        let mut f = Follow::NEW;
+        f.step(Some(([0.7, 0.6], true)), AHEAD, HALF, MOST, t);
+        assert_eq!(f.at, Some([0.7, 0.6]));
+        for n in 1..10 {
+            assert_eq!(f.step(None, AHEAD, HALF, MOST, t + ms(n * 33)), [0.7, 0.6]);
+        }
+        // Back from the blink, to the same place.
+        assert_eq!(
+            f.step(Some(([0.7, 0.6], false)), AHEAD, HALF, MOST, t + ms(333)),
+            [0.7, 0.6]
+        );
+        let mut last = [0.7, 0.6];
+        for n in 0..100u64 {
+            let at = f.step(None, AHEAD, HALF, MOST, t + ms(800 + n * 33));
+            assert!((0..2).all(|i| (at[i] - last[i]).abs() <= MOST[i] + 1e-6));
+            last = at;
+        }
+        assert!(
+            (0..2).all(|i| (last[i] - AHEAD[i]).abs() < 1e-3),
+            "{last:?}"
+        );
+    }
+
+    #[test]
+    fn the_box_stays_in_the_picture() {
+        let t = Instant::now();
+        let mut f = Follow::NEW;
+        for (n, x) in [-3.0f32, 0.0, 0.1, 0.5, 0.97, 1.0, 40.0]
+            .into_iter()
+            .enumerate()
+        {
+            let now = t + ms(n as u64 * 30);
+            let at = f.step(Some(([x, 1.0 - x], true)), AHEAD, HALF, MOST, now);
+            assert!(at.iter().all(|v| (0.25..=0.75).contains(v)), "{at:?}");
+            // (And a gaze that stays off the view does not keep it moving.)
+            assert_eq!(
+                f.step(Some(([x, 1.0 - x], true)), AHEAD, HALF, MOST, now),
+                at
+            );
+        }
+    }
+
+    #[test]
+    fn what_stands_still_stands_still_in_a_box_that_moves() {
+        // A point of the whole picture, which went from 300 to 310: its motion is 10 back.
+        for (before, now) in [(200u32, 200u32), (200, 216), (216, 200), (40, 400)] {
+            let (was, is) = (300 - before as i32, 310 - now as i32);
+            let motion = -10 + carried([before, 0], [now, 0])[0];
+            assert_eq!(is + motion, was);
+        }
+        assert_eq!(carried([8, 20], [20, 8]), [12, -12]);
+    }
+}

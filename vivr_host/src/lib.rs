@@ -33,6 +33,7 @@ mod dump;
 mod exit;
 mod eyedlss;
 mod fist;
+mod gaze;
 mod headfilter;
 mod holster;
 mod hooks;

@@ -27,6 +27,17 @@ pub(crate) enum MoveDir {
     Head,
 }
 
+/// What the box of `dlss_center` is round (`dlss_center_follow`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CenterFollow {
+    /// Straight ahead to a small part of the view: it stays put until that is well off.
+    Off,
+    /// Straight ahead, exactly (`view_top` and `lens_view` put it off the picture's middle).
+    Ahead,
+    /// What the eyes look at, when the headset gives that; else straight ahead.
+    Eyes,
+}
+
 /// How the game is played (`control_mode`; the mod has the same setting, control.rs there).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ControlMode {
@@ -246,6 +257,8 @@ pub(crate) struct Config {
     pub dlss_center: f32,
     pub dlss_center_edges: f32,
     pub dlss_center_show: bool,
+    /// (0.5.121) Where the box lies (gaze.rs).
+    pub dlss_center_follow: CenterFollow,
     /// (0.5.112) Measures on the card what the upscaling takes (in the log's stats).
     pub dlss_timing: bool,
     /// (0.5.117) Measures on the card what this DLL's own work takes: the copies of each picture and
@@ -387,6 +400,7 @@ impl Config {
         dlss_center: 0.0,
         dlss_center_edges: 1.0,
         dlss_center_show: false,
+        dlss_center_follow: CenterFollow::Off,
         dlss_timing: false,
         host_timing: false,
         own_other_eye: false,
@@ -600,7 +614,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .is_some(),
             "fov_v_deg" => parse_f32(v, 0.0, 120.0).map(|x| c.fov_v_deg = x).is_some(),
             "square_view" | "vista_cuadrada" => parse_bool(v).map(|x| c.square_view = x).is_some(),
-            "square_margin" => parse_f32(v, 0.7, 1.5)
+            "square_margin" => parse_f32(v, 0.5, 1.5)
                 .map(|x| c.square_margin = x)
                 .is_some(),
             "square_turn_need" => parse_bool(v).map(|x| c.square_turn_need = x).is_some(),
@@ -608,7 +622,7 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .map(|x| c.square_turn_ms = x)
                 .is_some(),
             "fov_margin" => parse_f32(v, 0.8, 1.5).map(|x| c.fov_margin = x).is_some(),
-            "view_top" | "vista_arriba" => parse_f32(v, 0.6, 1.0).map(|x| c.view_top = x).is_some(),
+            "view_top" | "vista_arriba" => parse_f32(v, 0.4, 1.0).map(|x| c.view_top = x).is_some(),
             "image_scale" => parse_f32(v, 0.5, 2.0).map(|x| c.image_scale = x).is_some(),
             "fov_horizontal" => parse_bool(v).map(|x| c.fov_horizontal = x).is_some(),
             "screen_distance" => parse_f32(v, 0.5, 10.0)
@@ -797,6 +811,23 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
                 .map(|x| c.dlss_center_edges = x)
                 .is_some(),
             "dlss_center_show" => parse_bool(v).map(|x| c.dlss_center_show = x).is_some(),
+            "dlss_center_follow" => match v.to_ascii_lowercase().as_str() {
+                "ahead" | "frente" => {
+                    c.dlss_center_follow = CenterFollow::Ahead;
+                    true
+                }
+                "eyes" | "ojos" => {
+                    c.dlss_center_follow = CenterFollow::Eyes;
+                    true
+                }
+                _ => {
+                    let off = parse_bool(v) == Some(false);
+                    if off {
+                        c.dlss_center_follow = CenterFollow::Off;
+                    }
+                    off
+                }
+            },
             "dlss_timing" => parse_bool(v).map(|x| c.dlss_timing = x).is_some(),
             "host_timing" => parse_bool(v).map(|x| c.host_timing = x).is_some(),
             "stereo_fill" => parse_f32(v, 0.0, 1.0).map(|x| c.stereo_fill = x).is_some(),
@@ -1000,6 +1031,10 @@ pub(crate) fn load(first: bool) {
         c.dlss_center_show,
         c.dlss_timing
     );
+    crate::log!(
+        "settings (0.5.121): dlss_center_follow={:?}",
+        c.dlss_center_follow
+    );
     crate::log!("settings (0.5.62): own_other_eye={}", c.own_other_eye);
     crate::log!("settings (0.5.63): wheel_two_hands={}", c.wheel_two_hands);
     crate::log!("settings (0.5.70): start_fixes={}", c.start_fixes);
@@ -1115,6 +1150,20 @@ mod tests {
         );
         let c = parse("").0;
         assert!(c.dlss_center == 0.0 && !c.dlss_timing && !c.dlss_center_show);
+        // (0.5.121) What the box is round: as ever unless asked for.
+        assert_eq!(c.dlss_center_follow, CenterFollow::Off);
+        for (v, want) in [
+            ("ahead", CenterFollow::Ahead),
+            ("\"Eyes\"", CenterFollow::Eyes),
+            ("ojos", CenterFollow::Eyes),
+            ("off", CenterFollow::Off),
+        ] {
+            let (c, _, bad) = parse(&format!("dlss_center_follow = {v}\n"));
+            assert!(c.dlss_center_follow == want && bad.is_empty(), "{v}");
+        }
+        assert_eq!(parse("dlss_center_follow = nose\n").2.len(), 1);
+        let side = |v: &str| parse(&format!("square_margin = {v}\n")).0.square_margin;
+        assert_eq!([side("0.5"), side("0.1"), side("9")], [0.5, 0.5, 1.5]);
         assert!(!parse("start_fixes = false\n").0.start_fixes && parse("").0.start_fixes);
         let thin = |v: &str| parse(&format!("stereo_thin = {v}\n")).0.stereo_thin;
         assert_eq!(
@@ -1133,7 +1182,7 @@ mod tests {
         let top = |v: &str| parse(&format!("view_top = {v}\n")).0.view_top;
         assert_eq!(
             [top("0,8"), top("0.1"), top("2"), top("x"), c.view_top],
-            [0.8, 0.6, 1.0, 1.0, 1.0]
+            [0.8, 0.4, 1.0, 1.0, 1.0]
         );
         let (c, _, bad) = parse(
             "stereo_fill_wide = 9\nstereo_knee = 0,5\nstereo_steps_auto = true\nhost_timing = true\n",

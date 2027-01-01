@@ -151,6 +151,8 @@ api! {
     stop_haptic_feedback: StopHapticFeedback = "xrStopHapticFeedback",
 }
 
+#[path = "xr_eyes.rs"]
+mod eyes;
 #[path = "xr_input.rs"]
 mod input;
 
@@ -219,6 +221,10 @@ struct Runtime {
     name: String,
     /// The Touch controllers' actions (none: switched off, or the runtime refused them).
     input: Option<input::Input>,
+    /// (0.5.121) The gaze's action, or why there is none.
+    eyes: Result<eyes::Eyes, String>,
+    /// (Not in `Api`: nothing else needs it.)
+    system_properties: Option<pfn::GetSystemProperties>,
 }
 
 impl Runtime {
@@ -339,11 +345,28 @@ impl Runtime {
             );
         }
         let mut frame = frame_wanted && frame_listed;
-        let all_names = [
-            xr::KHR_D3D12_ENABLE_EXTENSION_NAME.as_ptr() as *const c_char,
-            input::FRAME_EXTENSION.as_ptr(),
-        ];
-        let names = &all_names[..if frame { 2 } else { 1 }];
+        // (0.5.121) Where the eyes look: asked for only when `dlss_center` could use it, and the runtime has it.
+        let mut eyes = if !eyes_asked(&config::get()) {
+            Err("dlss_center and dlss_center_follow were both off when the game started: start it again".to_string())
+        } else if extensions
+            .iter()
+            .take(count as usize)
+            .any(|e| c_name(&e.extension_name).as_bytes() == eyes::EXTENSION.to_bytes())
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "the runtime has no {}",
+                eyes::EXTENSION.to_string_lossy()
+            ))
+        };
+        let mut names = vec![xr::KHR_D3D12_ENABLE_EXTENSION_NAME.as_ptr() as *const c_char];
+        if frame {
+            names.push(input::FRAME_EXTENSION.as_ptr());
+        }
+        if eyes.is_ok() {
+            names.push(eyes::EXTENSION.as_ptr());
+        }
         let mut create_info = xr::InstanceCreateInfo {
             ty: xr::StructureType::INSTANCE_CREATE_INFO,
             next: std::ptr::null(),
@@ -362,6 +385,15 @@ impl Runtime {
         };
         let mut instance = xr::Instance::NULL;
         let mut made = create(&create_info, &mut instance);
+        if eyes.is_ok() && made.into_raw() < 0 {
+            let name = eyes::EXTENSION.to_string_lossy();
+            log!("headset: xrCreateInstance with {name}: {made:?}; trying again without it");
+            eyes = Err(format!("the runtime does not enable {name}"));
+            // (The last one.)
+            create_info.enabled_extension_count -= 1;
+            instance = xr::Instance::NULL;
+            made = create(&create_info, &mut instance);
+        }
         if frame && made.into_raw() < 0 {
             // A listed extension that cannot be enabled must not cost the headset.
             log!(
@@ -421,11 +453,20 @@ impl Runtime {
         } else {
             None
         };
+        let eyes = eyes.and_then(|()| eyes::Eyes::new(&api));
+        let system_properties = eyes.is_ok().then(|| {
+            let mut f: Option<pfn::VoidFunction> = None;
+            let r = gipa(instance, c"xrGetSystemProperties".as_ptr(), &mut f);
+            f.filter(|_| r == xr::Result::SUCCESS)
+                .map(|f| std::mem::transmute::<pfn::VoidFunction, pfn::GetSystemProperties>(f))
+        });
         Ok(Runtime {
             api,
             manifest: manifest_path.to_path_buf(),
             name,
             input,
+            eyes,
+            system_properties: system_properties.flatten(),
         })
     }
 
@@ -451,9 +492,50 @@ impl Drop for Runtime {
             if let Some(input) = self.input.take() {
                 input.destroy(&self.api);
             }
+            if let Ok(eyes) = &self.eyes {
+                eyes.destroy(&self.api);
+            }
             (self.api.destroy_instance)(self.api.instance);
         }
     }
+}
+
+/// The gaze is asked for, or could be while the game runs (the settings are read live; the runtime is asked
+/// once).
+fn eyes_asked(c: &Config) -> bool {
+    c.dlss_center > 0.0 || c.dlss_center_follow == config::CenterFollow::Eyes
+}
+
+/// What the log last said of the gaze.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GazeSaid {
+    /// It is not asked for.
+    Unasked,
+    /// Asked for: nothing said yet.
+    Nothing,
+    /// There is none in this session.
+    Never,
+    /// It has been asked for, and has not come.
+    Waiting,
+    On,
+    Lost,
+}
+
+/// A gaze that is away for this long is said to be (a blink is not).
+const GAZE_AWAY: Duration = Duration::from_secs(3);
+/// Lines about it in a session: eyes that come and go must not fill the log.
+const GAZE_LINES: u32 = 20;
+
+/// The gaze in one session.
+struct Gaze {
+    set: Option<xr::ActionSet>,
+    space: Option<xr::Space>,
+    /// The runtime's word for this headset.
+    offered: Option<bool>,
+    said: GazeSaid,
+    lines: u32,
+    /// The last time it was there (or was first asked for).
+    there: Instant,
 }
 
 // --- Hotkeys -------------------------------------------------------------------------------------------
@@ -832,6 +914,7 @@ struct Session<'a> {
     rumble_cuts: u32,
     /// The spaces that follow the two controllers (left, right), and whether the hands were
     /// published (to say once when they go).
+    gaze: Gaze,
     hand_spaces: Option<[xr::Space; 2]>,
     hands_published: bool,
     hands_seen: bool,
@@ -1050,6 +1133,14 @@ impl<'a> Session<'a> {
             rumble_limit: Default::default(),
             guns: Default::default(),
             rumble_cuts: 0,
+            gaze: Gaze {
+                set: None,
+                space: None,
+                offered: None,
+                said: GazeSaid::Unasked,
+                lines: 0,
+                there: now,
+            },
             hand_spaces: None,
             hands_published: false,
             hands_seen: false,
@@ -1086,9 +1177,13 @@ impl<'a> Session<'a> {
         )?;
         formats.truncate(count as usize);
         session.formats = formats;
+        let eyes = rt.eyes.as_ref().ok();
+        // (A session takes its action sets in one call, so the eyes' goes with the controllers'.)
+        let mut attached = false;
         if let Some(input) = &rt.input {
-            match input.attach(api, handle) {
-                Ok(()) => {
+            match input.attach(api, handle, eyes.map(|e| e.set)) {
+                Ok(with_eyes) => {
+                    attached = with_eyes;
                     session.controllers = true;
                     match input.spaces(api, handle) {
                         Ok(spaces) => session.hand_spaces = Some(spaces),
@@ -1098,6 +1193,15 @@ impl<'a> Session<'a> {
                 Err(e) => {
                     log!("headset: the Quest controllers cannot be read in this session: {e}")
                 }
+            }
+        } else if let Some(e) = eyes {
+            attached = input::attach(api, handle, &[e.set]).is_ok();
+        }
+        if let Some(e) = eyes.filter(|_| attached) {
+            session.gaze.offered = eyes::offered(rt.system_properties, api.instance, system);
+            match e.space(api, handle) {
+                Ok(space) => (session.gaze.set, session.gaze.space) = (Some(e.set), Some(space)),
+                Err(e) => log!("headset: the gaze cannot be placed in this session: {e}"),
             }
         }
 
@@ -1153,6 +1257,7 @@ impl<'a> Session<'a> {
                     .cast::<xr::EventDataReferenceSpaceChangePending>();
                 if changed.session.into_raw() == self.handle.into_raw() {
                     self.no_position_until = Some(Instant::now() + Duration::from_secs(1));
+                    crate::gaze::forget();
                     log!(
                         "headset: the reference space changed (recentred): {:?}; the head's position is not given to the mod for 1 s",
                         changed.reference_space_type
@@ -1226,6 +1331,7 @@ impl<'a> Session<'a> {
         capture::WANT_FRAMES.store(false, Ordering::Relaxed);
         depth::XR_WANTS.store(false, Ordering::Relaxed);
         crate::center::AROUND.store(false, Ordering::Relaxed);
+        crate::gaze::forget();
         if self.pose_published {
             self.pose_published = false;
             shm::unpublish_pose();
@@ -1549,6 +1655,9 @@ impl<'a> Session<'a> {
         self.last_head_seq = seq;
         if seq != 0 && head.is_some() {
             self.history[(seq as usize >> 1) % HISTORY] = (seq, pose);
+            if gaze_wanted(cfg) {
+                crate::gaze::head(seq, pose.q);
+            }
         }
         self.head = head;
     }
@@ -1725,7 +1834,12 @@ impl<'a> Session<'a> {
             return Ok(None);
         };
         let api = &self.rt.api;
-        let touch = input.read(api, self.handle)?;
+        let mut eyes = self.gaze.set.filter(|_| gaze_wanted(cfg));
+        let with_eyes = eyes.is_some();
+        let touch = input.read(api, self.handle, &mut eyes)?;
+        if with_eyes && eyes.is_none() {
+            self.gaze.set = None;
+        }
         if touch.is_some() && !self.controllers_seen {
             self.controllers_seen = true;
             log!("headset: the Quest controllers are in use: they now act as the game's pad 1");
@@ -1796,6 +1910,87 @@ impl<'a> Session<'a> {
             &mut self.buzz,
         );
         Ok(touch)
+    }
+
+    /// (0.5.121) Reads where the eyes look, for the box of `dlss_center`, and says in the log whether it comes
+    /// (never where to). After `read_controllers` in the same frame.
+    unsafe fn read_gaze(&mut self, cfg: &Config, time: xr::Time) {
+        use crate::gaze;
+        let now = Instant::now();
+        if !gaze_wanted(cfg) {
+            if self.gaze.said != GazeSaid::Unasked {
+                self.gaze.said = GazeSaid::Unasked;
+                gaze::forget();
+            }
+            return;
+        }
+        if self.gaze.said == GazeSaid::Unasked {
+            (self.gaze.said, self.gaze.there) = (GazeSaid::Nothing, now);
+        }
+        let (Some(set), Some(space)) = (self.gaze.set, self.gaze.space) else {
+            if self.gaze.said != GazeSaid::Never {
+                self.gaze.said = GazeSaid::Never;
+                gaze::forget();
+                log!(
+                    "headset: dlss_center_follow: no gaze in this session ({}): the box is round what is straight ahead",
+                    match &self.rt.eyes {
+                        Err(why) => why.as_str(),
+                        Ok(_) => "the runtime refused its action",
+                    }
+                );
+            }
+            return;
+        };
+        let api = &self.rt.api;
+        let focused = self.state == xr::SessionState::FOCUSED;
+        // (With the controllers the two are synced together.)
+        let synced = focused && (self.controllers || eyes::sync(api, self.handle, set));
+        let seen = if synced {
+            eyes::look(api, space, self.local, time)
+        } else {
+            None
+        };
+        gaze::ASKED.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, at)) = seen {
+            gaze::VALID.fetch_add(1, Ordering::Relaxed);
+            let old = time.as_nanos() - at;
+            if at > 0 && (0..1_000_000_000).contains(&old) {
+                gaze::TIMED.fetch_add(1, Ordering::Relaxed);
+                gaze::OLD_US.fetch_add(old as u64 / 1000, Ordering::Relaxed);
+            }
+        }
+        // (A sample without a time is a new one each frame.)
+        let sample = seen.map_or(0, |s| if s.1 > 0 { s.1 } else { time.as_nanos() });
+        gaze::gaze(seen.map(|s| s.0), sample, now);
+
+        if seen.is_some() || !focused {
+            self.gaze.there = now;
+        }
+        let away = now.saturating_duration_since(self.gaze.there) > GAZE_AWAY;
+        let say = match self.gaze.said {
+            GazeSaid::On if away => GazeSaid::Lost,
+            GazeSaid::Nothing if away => GazeSaid::Waiting,
+            GazeSaid::On => return,
+            _ if seen.is_some() => GazeSaid::On,
+            _ => return,
+        };
+        self.gaze.said = say;
+        self.gaze.lines += 1;
+        if self.gaze.lines > GAZE_LINES {
+            return;
+        }
+        match say {
+            GazeSaid::On => log!("headset: dlss_center_follow: the gaze comes: the box follows the eyes"),
+            GazeSaid::Lost => log!("headset: dlss_center_follow: the gaze is gone: the box is back round what is straight ahead until it returns"),
+            _ => log!(
+                "headset: dlss_center_follow: no gaze comes (the runtime says that this headset {}): the box is round what is straight ahead. In SteamVR, the settings of Steam Link have \"Share eye tracking data to other apps on this PC\"; then start SteamVR and the game again",
+                match self.gaze.offered {
+                    Some(true) => "gives it",
+                    Some(false) => "does not give it",
+                    None => "may give it",
+                }
+            ),
+        }
     }
 
     /// Publishes where the two controllers are at `time` (the head's time), for the mod's arms.
@@ -2923,6 +3118,7 @@ impl<'a> Session<'a> {
         let cfg = config::get();
         let touch = self.read_controllers(&cfg)?;
         self.publish_hands(touch, ahead);
+        self.read_gaze(&cfg, ahead);
 
         capture::WANT_FRAMES.store(render, Ordering::Relaxed);
         let around = match cfg.mode {
@@ -3612,11 +3808,33 @@ impl<'a> Session<'a> {
             if cfg.dlss_center > 0.0 {
                 let b = crate::center::BOX.load(Ordering::Relaxed);
                 let [l, t, r, d] = [48, 32, 16, 0].map(|k| b >> k & 0xFFFF);
-                log!(
-                    "stats: dlss_center: {:.1} pictures/s with the box, {} begun anew; last box {l},{t} to {r},{d} of the game's picture",
-                    crate::center::MADE.swap(0, Ordering::Relaxed) as f32 / secs,
-                    crate::center::ANEW.swap(0, Ordering::Relaxed)
-                );
+                let made = crate::center::MADE.swap(0, Ordering::Relaxed) as f32 / secs;
+                let anew = crate::center::ANEW.swap(0, Ordering::Relaxed);
+                if b == 0 {
+                    // (It follows the eyes: where it is is not for the log.)
+                    log!(
+                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew"
+                    );
+                } else {
+                    log!(
+                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew; last box {l},{t} to {r},{d} of the game's picture"
+                    );
+                }
+                use crate::gaze::{ASKED, JUMPS, OLD_US, STEPS, TIMED, VALID};
+                let [asked, valid, old, timed, steps, jumps] =
+                    [&ASKED, &VALID, &OLD_US, &TIMED, &STEPS, &JUMPS]
+                        .map(|n| n.swap(0, Ordering::Relaxed) as f32);
+                let (steps, jumps) = (steps / secs, jumps / secs);
+                if cfg.dlss_center_follow == config::CenterFollow::Ahead {
+                    log!("stats: dlss_center_follow ahead: the box took {steps:.1} steps/s and {jumps:.2} jumps/s, {anew} begun anew");
+                }
+                if cfg.dlss_center_follow == config::CenterFollow::Eyes {
+                    log!(
+                        "stats: dlss_center_follow eyes: gaze valid {:.0} % of the time, {:.0} ms old when its frame is shown ({timed} timed); the box took {steps:.1} steps/s and {jumps:.2} jumps/s, {anew} begun anew",
+                        100.0 * valid / asked.max(1.0),
+                        old / timed.max(1.0) / 1000.0
+                    );
+                }
             }
             if cfg.dlss_timing {
                 let n = crate::center::TIMED.swap(0, Ordering::Relaxed);
@@ -3773,6 +3991,7 @@ impl Drop for Session<'_> {
                 .take()
                 .into_iter()
                 .flatten()
+                .chain(self.gaze.space.take())
                 .chain([self.view, self.local])
             {
                 if space.into_raw() != 0 {
@@ -3786,6 +4005,11 @@ impl Drop for Session<'_> {
         let _ = &self.device; // kept alive until here: the runtime and the renderer used it
         log!("headset: session ended");
     }
+}
+
+/// The gaze is read: for the box, and only while the picture can have one.
+fn gaze_wanted(c: &Config) -> bool {
+    c.dlss_center > 0.0 && c.dlss_center_follow == config::CenterFollow::Eyes
 }
 
 // --- The thread ----------------------------------------------------------------------------------------
