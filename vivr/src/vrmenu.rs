@@ -923,6 +923,10 @@ static SAME_LIGHT_ROWS: &[Item] = &[
     pick("Weather", "test_weather", M,
         &[("Changes", 0.0, "off"), ("Clear", 1.0, "Clear"), ("Overcast", 2.0, "Overcast"), ("Rain", 3.0, "Rain")], 0.0,
         "Holds one weather, at every launch too. Changes: it goes on by itself. Turn off for missions."),
+    // (traffic.rs. A part of the file that is not one of these is shown as the nearest.)
+    pick("Traffic", "traffic", M,
+        &[("100 %", 1.0, "1.0"), ("75 %", 0.75, "0.75"), ("50 %", 0.5, "0.5"), ("25 %", 0.25, "0.25")], 1.0,
+        "Fewer moving and parked vehicles, to compare speed. Never more than the launch gave. Those there stay until out of sight. 100 % in missions."),
 ];
 
 fn page_items(n: u8) -> &'static [Item] {
@@ -1801,6 +1805,7 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "look_back" => b(crate::lookback::on()),
         "test_time" => crate::samelight::time_value(),
         "test_weather" => crate::samelight::weather_value(),
+        "traffic" => crate::traffic::value(),
         "virtual_stock" => crate::stock::level() as f32,
         "body_food" => b(crate::food::on()),
         "bike_lean" => b(crate::ride::lean_on()),
@@ -1947,6 +1952,8 @@ fn set_switch(key: &str, v: f32) -> bool {
         // (The script's next run sets the clock or the weather, or lets them go: samelight.rs.)
         "test_time" => crate::samelight::set_time_value(v),
         "test_weather" => crate::samelight::set_weather_value(v),
+        // (And the next one caps the traffic, or gives the game its own back: traffic.rs.)
+        "traffic" => crate::traffic::set(v),
         "virtual_stock" => crate::stock::set_level(v),
         "scope_zoom" => crate::scope::set_zoom(v),
         "guides" => crate::guide::set_on(on),
@@ -3081,6 +3088,19 @@ mod tests {
         for it in [time, weather] {
             assert!(it.desc.contains("Turn off for missions"));
         }
+        // The traffic on the same page: all of it by default (and then nothing is asked of the
+        // game), each choice written as traffic.rs reads it, and none above what the launch gave.
+        let traffic = row("traffic");
+        let Kind::Choice(parts) = traffic.kind else {
+            panic!()
+        };
+        assert_eq!((traffic.def, parts[0].1), (1.0, 1.0));
+        for c in parts {
+            assert_eq!(crate::traffic::parse(c.2), Some(c.1), "{}", c.2);
+            assert!(c.1 > 0.0 && c.1 <= 1.0);
+        }
+        assert_eq!(parts.len(), 4);
+        assert!(traffic.desc.contains("Never more than the launch gave"));
         // They are one page under Settings > Advanced.
         assert!(page_items(ADVANCED)
             .iter()

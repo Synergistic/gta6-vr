@@ -133,6 +133,7 @@ mod strafe;
 mod synced;
 mod third;
 mod throw;
+mod traffic;
 mod twohand;
 mod undress;
 mod viewport;
@@ -9073,6 +9074,15 @@ fn register(m: &mut Mod) {
             samelight::names()
         ),
     }
+    // (`traffic`, traffic.rs) Less traffic, to compare speed on one spot.
+    match m.setting("traffic").map(traffic::parse) {
+        Some(Some(part)) => traffic::set(part),
+        Some(None) => viper::log!(
+            "vr traffic: traffic = {} is no part of 1 (0.0 to 1.0, or a percentage): nothing is done",
+            m.setting("traffic").unwrap_or("")
+        ),
+        None => {}
+    }
     clearway::set_on(bool_setting(m, "third_walls", true));
     clearway::set_game(
         m.setting("third_place")
@@ -10590,6 +10600,8 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
     sharp::release(g);
     // (`test_time`, `test_weather`) The clock and the weather are the game's again.
     samelight::release(g);
+    // (`traffic`) And the game's own amount of vehicles.
+    traffic::release(g);
     // The game's own settings back (postfx.rs), retried while its settings manager is busy (at
     // unload, postfx::unload tries once: no task may outlive this copy of the mod).
     if !unloading {
@@ -10752,12 +10764,10 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
     }
     let in_scene = g.cutscene_active();
     // (`test_time`, `test_weather`) The same light at every launch, once the character is there.
-    samelight::step(
-        g,
-        g.player().is_ok_and(|p| p.is_alive()),
-        in_scene,
-        viper_rt::sys::now_us(),
-    );
+    let there = g.player().is_ok_and(|p| p.is_alive());
+    samelight::step(g, there, in_scene, viper_rt::sys::now_us());
+    // (`traffic`) Less traffic while playing (nothing is called while it is 1.0).
+    traffic::step(g, there, in_scene, viper_rt::sys::now_us());
     scene::traced(|line| viper::log!("{line}"));
     // 0.9.200 (`scenes_3d`): it is drawn around the head (scene.rs), not on the flat screen.
     // (`None`: a hook call holds the view right now: on the next run.)
