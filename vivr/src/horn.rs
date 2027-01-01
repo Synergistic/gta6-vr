@@ -7,10 +7,14 @@
 //! the wheel's face does not count, nor one that lies there without having pushed, nor one with
 //! its grip closed (it holds the rim, or the gun).
 //!
-//! Where the middle is: half way between the game's own two hands, which are on the rim while
-//! they are the game's (pose.rs `own_hands`, as car.rs takes the wheel's place from them),
-//! followed slowly: they go round the middle as the wheel turns. No such hands, no horn.
-//! (Guess: with the game's hands at "ten and two" that is some cm above the real middle.)
+//! Where the middle is: from the game's own two hands, which are on the rim while they are the
+//! game's (pose.rs `own_hands`, as car.rs takes the wheel's place from them): half way between
+//! them and, with the hands at "ten and two", down the wheel's face from there ([`between`]),
+//! followed slowly: they go round the middle as the wheel turns. Until such hands are seen in a
+//! vehicle it is where three cars had it ([`USUAL_HUB`]).
+//!
+//! A push that came near and was not taken is handed over with the reason ([`Refused`]): the log
+//! tells a few of them in each vehicle, which is how the places above are checked in play.
 //!
 //! This module only finds the push. The horn itself is the game's left stick click, and only the
 //! host gives the game its pad: it is asked through VRG1 (offset 56, bits 8 and 9: which hand),
@@ -36,6 +40,26 @@ const PUSH_TAU_S: f32 = 0.25;
 const COLUMN: [f32; 3] = [0.0, 0.866, -0.5];
 /// The game's own hands on a rim are this far apart (m).
 const RIM_M: [f32; 2] = [0.20, 0.56];
+/// The wrists of hands on a car's rim are this far from its middle (m). A guess: a car's rim is
+/// 0.18 to 0.19 m, and the wrist is nearer the middle than the fingers that hold it. Hands nearer
+/// each other than twice this are above the middle ("ten and two").
+const RIM_WRIST_M: f32 = 0.17;
+/// The middle of a car's wheel from the seat's eye point (vehicle axes, m), until the game's own
+/// hands give this vehicle's. Run 38 (build 1.0.2.1), three cars: the game's hands at
+/// (-0.15, 0.35, -0.17) and (0.16, 0.36, -0.16), at (-0.20, 0.33, -0.20) and (0.08, 0.39, -0.11),
+/// and one hand on the top of the rim at (0.00, 0.40, -0.09); a rim of 0.18 m down the face from
+/// those gives this within 2 cm each time. A lorry's is lower and further: there the horn waits
+/// for the game's hands.
+pub const USUAL_HUB: Vec3 = Vec3::new(0.0, 0.31, -0.245);
+/// A push this near the middle (m, across the face; and not more than the second short of it)
+/// that is not taken is told ([`Refused`]). Hands at rest on the lap are some 0.20 m across.
+const TRY_M: [f32; 2] = [0.18, 0.20];
+/// A push is over this long after the hand stopped pushing (s).
+const TRY_OVER_S: f32 = 0.3;
+/// An open hand that lies on the middle this long (s) without having pushed is told once.
+const LAIN_S: f32 = 0.6;
+/// Refused pushes handed over in one vehicle, at most.
+pub const REFUSALS: u8 = 4;
 /// The middle follows the point between them with this time constant (s).
 const HUB_TAU_S: f32 = 1.5;
 /// A grip closed this far holds something.
@@ -92,12 +116,62 @@ fn within(at: Vec3, hub: Vec3, most: [f32; 2]) -> bool {
     at.is_finite() && across <= most[0] && along >= -most[1] && along <= BEYOND_M
 }
 
-/// The point between the game's own hands (from the seat's eye point, vehicle axes), if both
-/// are on a rim (`on_rim`: car.rs says so of each).
+/// The wheel's middle from the game's own hands (from the seat's eye point, vehicle axes), if
+/// both are on a rim (`on_rim`: car.rs says so of each): the point between them, and for hands
+/// nearer each other than the rim is wide, down the wheel's face from there by what is missing
+/// ([`RIM_WRIST_M`]). "Down" turns with the hands as the wheel turns: it is the column crossed
+/// with the line from the left hand to the right.
 pub fn between(own: [Vec3; 2], on_rim: [bool; 2]) -> Option<Vec3> {
     let [l, r] = own;
     let apart = (l - r).length();
-    (on_rim[0] && on_rim[1] && (RIM_M[0]..=RIM_M[1]).contains(&apart)).then(|| (l + r) * 0.5)
+    if !(on_rim[0] && on_rim[1] && (RIM_M[0]..=RIM_M[1]).contains(&apart)) {
+        return None;
+    }
+    let mid = (l + r) * 0.5;
+    let half = apart * 0.5;
+    let drop = libm::sqrtf((RIM_WRIST_M * RIM_WRIST_M - half * half).max(0.0));
+    let u = (r - l) * (1.0 / apart);
+    let [cx, cy, cz] = COLUMN;
+    let down = Vec3::new(
+        cy * u.z - cz * u.y,
+        cz * u.x - cx * u.z,
+        cx * u.y - cy * u.x,
+    );
+    Some(mid + down * drop)
+}
+
+/// Why a push near the middle was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The horn may not sound now (the caller knows which of its conditions is not met).
+    NotNow,
+    /// The hand's grip is closed, or it steers.
+    Grip,
+    /// Too far from the middle across the wheel's face.
+    Side,
+    /// It stopped short of the wheel's face.
+    Short,
+    /// An open hand lay on the middle without having pushed along the column.
+    NoPush,
+}
+
+/// A push that was not taken, for the log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Refused {
+    pub hand: usize,
+    pub why: Why,
+    /// Where the hand was (as [`Seen::hands`]), and from the middle: across, along (m).
+    pub at: Vec3,
+    pub off: [f32; 2],
+    /// Its way of late: along the column, and in all (m).
+    pub way: [f32; 2],
+}
+
+/// A push near the middle that has not sounded the horn (yet).
+#[derive(Clone, Copy, Debug)]
+struct Try {
+    seen: Refused,
+    idle_s: f32,
 }
 
 /// One hand's way of late.
@@ -154,6 +228,12 @@ pub struct Horn {
     last_us: u64,
     /// It sounded in this vehicle (the log has its line).
     pub told: bool,
+    /// Pushes near the middle that have not sounded it, and for how long an open hand has lain
+    /// on the middle (s; negative: told).
+    tries: [Option<Try>; 2],
+    lain_s: [f32; 2],
+    refused: Option<Refused>,
+    refusals: u8,
 }
 
 impl Horn {
@@ -168,6 +248,10 @@ impl Horn {
             by: None,
             last_us: 0,
             told: false,
+            tries: [None; 2],
+            lain_s: [0.0; 2],
+            refused: None,
+            refusals: 0,
         }
     }
 
@@ -176,8 +260,24 @@ impl Horn {
         *self = Self::new();
     }
 
+    /// The middle as the game's own hands gave it in this vehicle, if they did.
     pub fn hub(&self) -> Option<Vec3> {
         self.hub
+    }
+
+    /// The middle the pushes are held against: this vehicle's, or a usual car's.
+    pub fn middle(&self) -> Vec3 {
+        self.hub.unwrap_or(USUAL_HUB)
+    }
+
+    /// A push that was not taken, once, and only [`REFUSALS`] of them in a vehicle.
+    pub fn take_refused(&mut self) -> Option<Refused> {
+        let r = self.refused.take()?;
+        if self.refusals >= REFUSALS {
+            return None;
+        }
+        self.refusals += 1;
+        Some(r)
     }
 
     /// One hook call. The hand that sounds the horn now, and whether it has just begun.
@@ -195,23 +295,81 @@ impl Horn {
         for (w, at) in self.ways.iter_mut().zip(s.hands) {
             w.step(at, dt);
         }
-        let Some(hub) = self.hub.filter(|_| s.may) else {
-            self.by = None;
-            return (None, false);
-        };
+        let hub = self.middle();
         // The hand that sounds it goes on while it stays, open.
-        if let Some(k) = self.by {
-            if !s.grips[k] && s.hands[k].is_some_and(|at| within(at, hub, KEEP_M)) {
-                return (Some(k), false);
-            }
-            self.by = None;
-        }
-        self.by = (0..2).find(|&k| {
-            !s.grips[k]
-                && self.ways[k].pushes()
-                && s.hands[k].is_some_and(|at| within(at, hub, NEAR_M))
+        let stays = self.by.filter(|&k| {
+            s.may && !s.grips[k] && s.hands[k].is_some_and(|at| within(at, hub, KEEP_M))
         });
-        (self.by, self.by.is_some())
+        let began = stays.is_none() && s.may;
+        self.by = stays.or_else(|| {
+            (0..2).filter(|_| s.may).find(|&k| {
+                !s.grips[k]
+                    && self.ways[k].pushes()
+                    && s.hands[k].is_some_and(|at| within(at, hub, NEAR_M))
+            })
+        });
+        for k in 0..2 {
+            self.refuse(k, &s, hub, dt);
+        }
+        (self.by, began && self.by.is_some())
+    }
+
+    /// Hand `k`'s push near the middle that does not sound the horn, for the log: kept while it
+    /// pushes (the last of it is the deepest), handed over when it is over.
+    fn refuse(&mut self, k: usize, s: &Seen, hub: Vec3, dt: f32) {
+        if self.by == Some(k) {
+            self.tries[k] = None;
+            self.lain_s[k] = -1.0;
+            return;
+        }
+        let at = s.hands[k].filter(|v| v.is_finite());
+        let off = at.map(|at| from_hub(at, hub));
+        let near = off.is_some_and(|[across, along]| {
+            across <= TRY_M[0] && (-TRY_M[1]..=BEYOND_M).contains(&along)
+        });
+        let way = [self.ways[k].along, self.ways[k].all];
+        let seen = |why: Why| {
+            at.zip(off).map(|(at, off)| Refused {
+                hand: k,
+                why,
+                at,
+                off,
+                way,
+            })
+        };
+        if near && self.ways[k].pushes() {
+            let [across, along] = off.unwrap_or([0.0; 2]);
+            let why = if !s.may {
+                Some(Why::NotNow)
+            } else if s.grips[k] {
+                Some(Why::Grip)
+            } else if across > NEAR_M[0] {
+                Some(Why::Side)
+            } else if along < -NEAR_M[1] {
+                Some(Why::Short)
+            } else {
+                // (Taken: the other hand sounds it already.)
+                None
+            };
+            self.tries[k] = why.and_then(seen).map(|seen| Try { seen, idle_s: 0.0 });
+        } else if let Some(t) = self.tries[k].as_mut() {
+            t.idle_s += dt;
+            if !near || t.idle_s >= TRY_OVER_S {
+                self.refused = Some(t.seen);
+                self.tries[k] = None;
+            }
+        }
+        // An open hand that lies on the middle and did not push.
+        let lies = s.may && !s.grips[k] && at.is_some_and(|at| within(at, hub, NEAR_M));
+        if !lies {
+            self.lain_s[k] = 0.0;
+        } else if self.lain_s[k] >= 0.0 {
+            self.lain_s[k] += dt;
+            if self.lain_s[k] >= LAIN_S && self.tries[k].is_none() {
+                self.lain_s[k] = -1.0;
+                self.refused = seen(Why::NoPush);
+            }
+        }
     }
 }
 
@@ -359,15 +517,22 @@ mod tests {
     #[test]
     fn no_horn_where_it_may_not_be_or_the_wheel_is_not_known() {
         let from = HUB - v(0.0, 0.866, -0.5) * 0.25;
-        // The wheel's middle is not known: the game's hands were never seen on a rim.
-        let mut h = Horn::new();
-        for i in 0..40u32 {
-            let at = from + (HUB - from) * (i.min(12) as f32 / 12.0);
-            let s = Seen {
-                between: None,
-                ..seen(Some(at), false)
-            };
-            assert_eq!(h.step(s, 1_000_000 + u64::from(i) * DT_US), (None, false));
+        // The game's hands were never seen on a rim: the middle is a usual car's, and a push
+        // 25 cm beside it sounds nothing.
+        for (to, sounds) in [(USUAL_HUB, true), (USUAL_HUB + v(0.25, 0.0, 0.0), false)] {
+            let mut h = Horn::new();
+            let from = to - v(0.0, 0.866, -0.5) * 0.25;
+            let mut ever = false;
+            for i in 0..40u32 {
+                let at = from + (to - from) * (i.min(12) as f32 / 12.0);
+                let s = Seen {
+                    between: None,
+                    ..seen(Some(at), false)
+                };
+                ever |= h.step(s, 1_000_000 + u64::from(i) * DT_US).0.is_some();
+            }
+            assert_eq!(ever, sounds, "{to:?}");
+            assert_eq!(h.hub(), None);
         }
         // A bike, a gun out, the view from behind, Gamepad mode: `may` is off, also in mid horn.
         let mut h = horn();
@@ -388,6 +553,20 @@ mod tests {
             between([rim[0], rim[0] + v(0.80, 0.0, 0.0)], [true; 2]),
             None
         );
+        // Hands at ten and two (0.30 m apart) are above the middle: it is 8 cm down the face
+        // from the point between them, also with the wheel a quarter turned.
+        let drop = libm::sqrtf(0.17 * 0.17 - 0.15 * 0.15);
+        let up = v(0.0, 0.5, 0.866);
+        let ten_two = [
+            HUB + v(-0.15, 0.0, 0.0) + up * drop,
+            HUB + v(0.15, 0.0, 0.0) + up * drop,
+        ];
+        assert!((between(ten_two, [true; 2]).unwrap() - HUB).length() < 1e-4);
+        let turned = [
+            HUB + up * 0.15 + v(drop, 0.0, 0.0),
+            HUB - up * 0.15 + v(drop, 0.0, 0.0),
+        ];
+        assert!((between(turned, [true; 2]).unwrap() - HUB).length() < 1e-4);
         // The host is asked only if it knows of the horn, and not once the calls have stopped.
         assert!(!known_to(0) && !known_to(1) && !known_to(2) && known_to(3) && known_to(4));
         ask(Some(1), false, 5_000_000);
@@ -397,5 +576,81 @@ mod tests {
         assert_eq!(asked(5_000_000 + FRESH_US), 0);
         ask(None, true, 6_000_000);
         assert_eq!(asked(6_000_001), 0);
+    }
+
+    /// The refusals a hand's way gives: each with its reason, at the end of the push.
+    fn refused(
+        h: &mut Horn,
+        from: Vec3,
+        to: Vec3,
+        steps: u32,
+        stay: u32,
+        s: Seen,
+    ) -> alloc::vec::Vec<Why> {
+        let mut all = alloc::vec::Vec::new();
+        for i in 0..=steps + stay {
+            let at = from + (to - from) * (i.min(steps) as f32 / steps as f32);
+            let now = h.last_us + DT_US;
+            let s = Seen {
+                hands: [None, Some(at)],
+                ..s
+            };
+            assert_eq!(h.step(s, now).0, None);
+            all.extend(h.take_refused().map(|r| {
+                assert_eq!(r.hand, 1);
+                assert!((r.at - to).length() < 0.03, "{r:?}");
+                r.why
+            }));
+        }
+        all
+    }
+
+    #[test]
+    fn a_push_that_is_not_taken_is_told_once_with_its_reason() {
+        let col = v(0.0, 0.866, -0.5);
+        let open = seen(None, false);
+        // Beside the middle, short of the face, with the grip closed, and where it may not be.
+        let side = HUB + v(0.14, 0.0, 0.0);
+        let short = HUB - col * 0.12;
+        for (to, s, why) in [
+            (side, open, Why::Side),
+            (short, open, Why::Short),
+            (HUB, seen(None, true), Why::Grip),
+            (HUB, Seen { may: false, ..open }, Why::NotNow),
+        ] {
+            let mut h = horn();
+            assert_eq!(
+                refused(&mut h, to - col * 0.2, to, 10, 30, s),
+                [why],
+                "{why:?}"
+            );
+        }
+        // A hand that came slowly onto the middle and lies there: once.
+        let mut h = horn();
+        assert_eq!(
+            refused(&mut h, HUB - col * 0.25, HUB, 200, 80, open),
+            [Why::NoPush]
+        );
+        // Nothing of a push that sounds the horn, of one far from the wheel, or of a hand that
+        // goes across it.
+        let mut h = horn();
+        assert!(go(&mut h, HUB - col * 0.25, HUB, 12, 20, false).1);
+        assert_eq!(go(&mut h, HUB, HUB - col * 0.25, 12, 20, false).1, false);
+        assert_eq!(h.take_refused(), None);
+        let far = HUB + v(0.30, 0.0, 0.0);
+        assert!(refused(&mut h, far - col * 0.2, far, 10, 30, open).is_empty());
+        let (a, b) = (HUB + v(-0.30, 0.0, 0.0), HUB + v(0.30, 0.0, 0.0));
+        assert!(refused(&mut h, a, b, 16, 30, open).is_empty());
+        // And only a few in one vehicle.
+        let mut h = horn();
+        let n: usize = (0..10)
+            .map(|_| {
+                let back = refused(&mut h, side, side - col * 0.2, 10, 10, open).len();
+                back + refused(&mut h, side - col * 0.2, side, 10, 30, open).len()
+            })
+            .sum();
+        assert_eq!(n, usize::from(REFUSALS));
+        h.forget();
+        assert_eq!(refused(&mut h, HUB, HUB, 1, 1, open), []);
     }
 }

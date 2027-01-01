@@ -695,6 +695,146 @@ pub fn fading(now_us: u64) -> bool {
     now_us < FADE_UNTIL.load(Ordering::Relaxed)
 }
 
+/// (`veh_entry_arms`, run 38: "we should hide the IK hands/arms temporarily since they're busy
+/// starting the car") Getting into a vehicle the arms are the character's own, whatever the view:
+/// from the first sign after a press of the enter button on foot (the game's task of getting in
+/// runs, pedask.rs `ENTERING`: from the walk to the door on; run 38: it is over as the character
+/// is in, a theft's too) until the character sits as it drives for [`ARMS_SETTLE_US`] (lib.rs
+/// says when: the engine runs, or it is a passenger). Given up at the door (the task ends) it is
+/// over at once. In the seat no task tells the wires of a hotwire from sitting there (46, 153
+/// and 156 run with the engine on too; that hotwire took 5.3 s): with the engine still off it
+/// ends after [`ARMS_SEAT_US`], and whatever happens after [`ARMS_MOST_US`] at the door or in
+/// the seat. If the task cannot be asked, it begins in the seat.
+pub const ARMS_SETTLE_US: u64 = 1_000_000;
+const ARMS_PRESS_US: u64 = 8_000_000;
+const ARMS_SEAT_US: u64 = 10_000_000;
+const ARMS_MOST_US: u64 = 25_000_000;
+/// Calls further apart than this (us) are not one getting in.
+const ARMS_GAP_US: u64 = 1_000_000;
+
+/// How it ended ([`EntryArms::take`]).
+pub const ARMS_SEATED: u8 = 1;
+pub const ARMS_GIVEN_UP: u8 = 2;
+pub const ARMS_ENGINE_OFF: u8 = 3;
+pub const ARMS_LONG: u8 = 4;
+pub const ARMS_OUT: u8 = 5;
+
+pub fn arms_end_word(end: u8) -> &'static str {
+    match end {
+        ARMS_SEATED => "until the character sat as it drives",
+        ARMS_GIVEN_UP => "until getting in was given up at the door",
+        ARMS_ENGINE_OFF => "until 10 s in the seat with the engine still off",
+        ARMS_LONG => "until it took too long (25 s)",
+        ARMS_OUT => "until the character was out again",
+        _ => "-",
+    }
+}
+
+/// What [`EntryArms::step`] is told at each call.
+#[derive(Clone, Copy, Debug)]
+pub struct ArmsSeen {
+    /// The enter button is down (asked on foot only).
+    pub pressed: bool,
+    /// In a vehicle (the game's word).
+    pub inside: bool,
+    /// The game's task of getting into a vehicle runs (false: not, or it cannot be asked).
+    pub task: bool,
+    /// The character has sat as it drives for [`ARMS_SETTLE_US`].
+    pub settled: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EntryArms {
+    /// 0: nothing, 1: pressed (waiting for a sign), 2: getting in (the arms are the game's).
+    state: u8,
+    was_pressed: bool,
+    press_us: u64,
+    since_us: u64,
+    in_us: u64,
+    last_us: u64,
+    done: Option<(u64, u8)>,
+}
+
+impl EntryArms {
+    pub const NEW: EntryArms = EntryArms {
+        state: 0,
+        was_pressed: false,
+        press_us: 0,
+        since_us: 0,
+        in_us: 0,
+        last_us: 0,
+        done: None,
+    };
+
+    /// The game's task is to be asked (only after a press).
+    pub fn asks(&self) -> bool {
+        self.state != 0
+    }
+
+    /// One that ended, once: how long the arms were the game's (us), and how it ended.
+    pub fn take(&mut self) -> Option<(u64, u8)> {
+        self.done.take()
+    }
+
+    fn end(&mut self, end: u8, now_us: u64) {
+        self.done = Some((now_us.saturating_sub(self.since_us), end));
+        self.state = 0;
+    }
+
+    /// One call at `now_us`: whether the arms are the game's now.
+    pub fn step(&mut self, s: ArmsSeen, now_us: u64) -> bool {
+        let gap = self.last_us != 0 && now_us.saturating_sub(self.last_us) > ARMS_GAP_US;
+        self.last_us = now_us.max(1);
+        if gap {
+            self.state = 0;
+        }
+        // (Out of a vehicle with the button still down is no press.)
+        let edge = s.pressed && !self.was_pressed && !s.inside;
+        self.was_pressed = s.pressed || s.inside;
+        let since = |t: u64| now_us.saturating_sub(t);
+        match self.state {
+            0 => {
+                if edge {
+                    self.state = 1;
+                    self.press_us = now_us;
+                }
+            }
+            1 => {
+                if s.task || s.inside {
+                    self.state = 2;
+                    self.since_us = now_us;
+                    self.in_us = if s.inside { now_us.max(1) } else { 0 };
+                } else if since(self.press_us) > ARMS_PRESS_US {
+                    self.state = 0;
+                }
+            }
+            _ => {
+                if !s.inside {
+                    if self.in_us != 0 {
+                        self.end(ARMS_OUT, now_us);
+                    } else if !s.task {
+                        self.end(ARMS_GIVEN_UP, now_us);
+                    } else if since(self.since_us) > ARMS_MOST_US {
+                        self.end(ARMS_LONG, now_us);
+                    }
+                } else {
+                    if self.in_us == 0 {
+                        self.in_us = now_us.max(1);
+                    }
+                    if s.settled {
+                        self.end(ARMS_SEATED, now_us);
+                    } else if !s.task && since(self.in_us) > ARMS_SEAT_US {
+                        self.end(ARMS_ENGINE_OFF, now_us);
+                    } else if since(self.in_us) > ARMS_MOST_US {
+                        self.end(ARMS_LONG, now_us);
+                    }
+                }
+            }
+        }
+        self.state == 2
+    }
+}
+
 /// (0.9.192, host 0.5.63 `wheel_two_hands`) VRG1 flag: the player drives a car and the left
 /// controller is where the steering wheel is: its grip closed there takes the wheel, not the gun.
 pub const GAME_AT_WHEEL: u32 = 1 << 30;
@@ -3356,5 +3496,104 @@ mod tests {
         let line = t.describe();
         assert!(line.contains("0.10 m following"), "{line}");
         assert_eq!(t.jump_other, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod arms_tests {
+    use super::*;
+
+    const DT: u64 = 25_000;
+
+    /// `n` calls of the same thing; the answer of the last.
+    fn run(a: &mut EntryArms, now: &mut u64, n: u32, s: ArmsSeen) -> bool {
+        let mut on = false;
+        for _ in 0..n {
+            *now += DT;
+            on = a.step(s, *now);
+        }
+        on
+    }
+
+    fn seen(pressed: bool, inside: bool, task: bool, settled: bool) -> ArmsSeen {
+        ArmsSeen {
+            pressed,
+            inside,
+            task,
+            settled,
+        }
+    }
+
+    #[test]
+    fn the_arms_are_the_games_from_the_first_sign_until_it_sits_as_it_drives() {
+        let (mut a, mut now) = (EntryArms::NEW, 1_000_000u64);
+        // On foot nothing is asked; the press alone changes nothing, but the task is asked.
+        assert!(!run(&mut a, &mut now, 40, seen(false, false, false, false)));
+        assert!(!a.asks());
+        assert!(!run(&mut a, &mut now, 4, seen(true, false, false, false)));
+        assert!(a.asks());
+        // The task runs: at the door, into the seat, at the wires with the engine off (10 s).
+        assert!(run(&mut a, &mut now, 80, seen(false, false, true, false)));
+        assert!(run(&mut a, &mut now, 400, seen(false, true, true, false)));
+        assert_eq!(a.take(), None);
+        // It sits as it drives: over, told once.
+        assert!(!run(&mut a, &mut now, 1, seen(false, true, false, true)));
+        let (us, end) = a.take().unwrap();
+        assert_eq!(end, ARMS_SEATED);
+        assert!((12_000_000..12_200_000).contains(&us), "{us}");
+        assert_eq!(a.take(), None);
+        assert!(!run(&mut a, &mut now, 400, seen(false, true, false, true)));
+        // Getting out with the button down, and held on foot, starts nothing.
+        assert!(!run(&mut a, &mut now, 10, seen(true, true, false, true)));
+        assert!(!run(&mut a, &mut now, 40, seen(true, false, false, false)));
+        assert!(!a.asks());
+    }
+
+    #[test]
+    fn a_getting_in_that_comes_to_nothing_gives_the_arms_back() {
+        let press = |a: &mut EntryArms, now: &mut u64| {
+            run(a, now, 2, seen(false, false, false, false));
+            run(a, now, 2, seen(true, false, false, false));
+        };
+        // A press far from any vehicle: asked for 8 s, then not.
+        let (mut a, mut now) = (EntryArms::NEW, 1_000_000u64);
+        press(&mut a, &mut now);
+        assert!(!run(
+            &mut a,
+            &mut now,
+            300,
+            seen(false, false, false, false)
+        ));
+        assert!(a.asks());
+        assert!(!run(&mut a, &mut now, 40, seen(false, false, false, false)));
+        assert!(!a.asks());
+        // Given up at the door: at once.
+        press(&mut a, &mut now);
+        assert!(run(&mut a, &mut now, 40, seen(false, false, true, false)));
+        assert!(!run(&mut a, &mut now, 1, seen(false, false, false, false)));
+        assert_eq!(a.take().map(|d| d.1), Some(ARMS_GIVEN_UP));
+        // In the seat with the engine off and no task: 10 s. With the task: 25 s.
+        for (task, calls, end) in [(false, 400, ARMS_ENGINE_OFF), (true, 1000, ARMS_LONG)] {
+            press(&mut a, &mut now);
+            assert!(run(&mut a, &mut now, 40, seen(false, false, true, false)));
+            assert!(run(&mut a, &mut now, calls, seen(false, true, task, false)));
+            assert!(!run(&mut a, &mut now, 4, seen(false, true, task, false)));
+            assert_eq!(a.take().map(|d| d.1), Some(end));
+        }
+        // Thrown out again before it sat.
+        press(&mut a, &mut now);
+        assert!(run(&mut a, &mut now, 40, seen(false, true, true, false)));
+        assert!(!run(&mut a, &mut now, 1, seen(false, false, true, false)));
+        assert_eq!(a.take().map(|d| d.1), Some(ARMS_OUT));
+        // The task cannot be asked: the arms are the game's from the seat on.
+        press(&mut a, &mut now);
+        assert!(!run(&mut a, &mut now, 90, seen(false, false, false, false)));
+        assert!(run(&mut a, &mut now, 40, seen(false, true, false, false)));
+        assert!(!run(&mut a, &mut now, 1, seen(false, true, false, true)));
+        // A long pause (a scene) ends it.
+        press(&mut a, &mut now);
+        assert!(run(&mut a, &mut now, 40, seen(false, false, true, false)));
+        now += 3_000_000;
+        assert!(!run(&mut a, &mut now, 1, seen(false, false, true, false)));
     }
 }

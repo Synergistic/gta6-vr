@@ -12,7 +12,9 @@
 //!
 //! The view from behind the character (`camera = "third"`, third.rs) holds the hands off the same
 //! way while it is on, in either mode: the hands are not in that picture. [`hands_off`] is the one
-//! question for both.
+//! question for both. So does getting into a vehicle (`veh_entry_arms`, car.rs `EntryArms`), from
+//! the first sign of it until the character sits as it drives: its arms open the door and start
+//! the engine meanwhile.
 //!
 //! The mode is over the gestures, not in them: each gesture's switch asks [`gesture`] with its own
 //! setting, and that is the one place the mode is looked at. The host has the same setting in its
@@ -63,6 +65,9 @@ static GAMEPAD: AtomicBool = AtomicBool::new(false);
 /// The view is from behind the character now (third.rs): the hands are not in the picture, so
 /// they do nothing either, as in Gamepad mode. Not a setting: lib.rs says it while it is so.
 static THIRD: AtomicBool = AtomicBool::new(false);
+/// (`veh_entry_arms`) The character is getting into a vehicle now: its arms are busy with the
+/// door, the driver, the wires. Not a setting either: lib.rs says it while it is so.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// The word of the settings files for a mode (any case; Spanish too, as the host reads it).
 pub fn parse(word: &str) -> Option<Mode> {
@@ -108,11 +113,16 @@ pub fn set_third(on: bool) {
     THIRD.store(on, Ordering::Relaxed);
 }
 
-/// The hands do nothing now: Gamepad mode, or the view from behind the character. The one place
-/// both are looked at: the arms are the game's own, no gesture counts, nothing a hand does is asked
-/// of the host.
+/// The character is getting into a vehicle (car.rs `EntryArms`), or no longer.
+pub fn set_busy(on: bool) {
+    BUSY.store(on, Ordering::Relaxed);
+}
+
+/// The hands do nothing now: Gamepad mode, the view from behind the character, or the character
+/// is getting into a vehicle. The one place they are looked at: the arms are the game's own, no
+/// gesture counts, nothing a hand does is asked of the host.
 pub fn hands_off() -> bool {
-    gamepad() || THIRD.load(Ordering::Relaxed)
+    gamepad() || THIRD.load(Ordering::Relaxed) || BUSY.load(Ordering::Relaxed)
 }
 
 /// Whether a gesture whose own setting says `own` counts in `mode`, with the view from behind the
@@ -121,9 +131,14 @@ pub const fn counts(own: bool, mode: Mode, third: bool) -> bool {
     own && matches!(mode, Mode::Motion) && !third
 }
 
-/// Whether a gesture whose own setting says `own` counts now. Two loads: fit for every call.
+/// Whether a gesture whose own setting says `own` counts now (getting into a vehicle holds them
+/// off as the view from behind does). Three loads: fit for every call.
 pub fn gesture(own: bool) -> bool {
-    counts(own, mode(), THIRD.load(Ordering::Relaxed))
+    counts(
+        own,
+        mode(),
+        THIRD.load(Ordering::Relaxed) || BUSY.load(Ordering::Relaxed),
+    )
 }
 
 /// Whether `key` is a gesture's setting.
@@ -132,9 +147,10 @@ pub fn is_gesture(key: &str) -> bool {
 }
 
 /// Whether `key` is held off now (Gamepad mode, or the view from behind the character): the VR
-/// menu shows it off and leaves its setting alone.
+/// menu shows it off and leaves its setting alone. (Not for the seconds of getting into a
+/// vehicle: the rows stay as they are.)
 pub fn locks(key: &str) -> bool {
-    hands_off() && is_gesture(key)
+    (gamepad() || THIRD.load(Ordering::Relaxed)) && is_gesture(key)
 }
 
 /// For the VR menu: why a gesture's row is held off now.

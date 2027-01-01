@@ -295,6 +295,18 @@ veh_lean_hide = false
 # character's head are together again its body is not drawn, so you do not see its back and neck
 # from behind or inside (only the arms stay; needs body_shown = "torso" or "full").
 veh_entry_hide = true
+# Getting into a vehicle the arms are the character's own, whatever the view: from the moment it
+# starts for the door (after the enter button) until it sits as it drives (the engine runs), so
+# the door, a driver pulled out and the wires of a hotwire are the game's animation and not your
+# controllers'. Doors, holsters and the other hand gestures do nothing meanwhile. The arms go
+# over and come back in half a second.
+veh_entry_arms = true
+# Being tested. Your hands in a vehicle with no weapon out. Off (as always): both arms are the
+# game's, on the wheel or the handlebar. On: each hand follows its controller; driving, a hand
+# that is by the wheel (ahead of you, from 8 to 60 cm below the eyes) stays the game's, on the
+# rim as it steers, and one you take off the wheel (up, back to you, or out to a side) is yours.
+# As a passenger both are yours. With a gun out nothing changes for the hand that holds it.
+arms_in_vehicle = false
 # Being tested. Seated in a car or a lorry, first person, with the motion controllers: the
 # character's trunk leans back by this much (metres at the head, 0.10 to 0.25; 0 = off), so its
 # chest, collar and neck are behind and below your eyes, out of the view. Nothing is hidden: the
@@ -329,7 +341,9 @@ veh_exit_out = false
 # a push, and one with its grip closed (it steers) do not sound it. Not on bikes or in aircraft.
 # The horn is the game's left stick click, so a vehicle with nitrous fires that instead. Needs a
 # host that presses it (one that writes version 3 in VRG1); with an older one the log says so and
-# nothing sounds. Off until it has been tried.
+# nothing sounds. The wheel's middle is taken from where the game's own hands hold the rim (a
+# usual car's until they are seen there); a push that came near and was not taken is told in the
+# log with the reason, four times in a vehicle at most. Off until it has been tried.
 wheel_horn = false
 # Driving on a bumpy road (cars, trucks, boats; first person): the vehicle's fast shaking is kept
 # out of your view, as "lock to horizon" does in driving simulators. The quick part of its

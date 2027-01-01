@@ -1818,9 +1818,10 @@ struct Config {
     head_root: bool,
     /// The player's hands go where the VR controllers are (`arms`; host 0.3 or later).
     arms: bool,
-    /// Keep arm IK active inside vehicles even when unarmed (`arms_in_vehicle`; off by default so
-    /// the game's steering-wheel and handlebar animations are not fought by the controllers, while
-    /// still keeping VR aiming active when a weapon is drawn).
+    /// The hands are free in a vehicle, also with no weapon out (`arms_in_vehicle`; off by
+    /// default: the game's own arms, on the wheel or the handlebar). On: a hand follows its
+    /// controller; driving, one that is by the wheel (car.rs `by_the_wheel`) stays the game's, on
+    /// the rim as it steers.
     arms_in_vehicle: bool,
     /// With the gun out in a vehicle, the body does not bend with the game's shot (body.rs).
     veh_hold_body: bool,
@@ -2005,6 +2006,9 @@ struct Config {
     /// (`veh_entry_hide`, car.rs `EntryHide`) Getting into a vehicle, and seated with the engine
     /// off: while the character's head is away from the view's eye its trunk is not drawn.
     veh_entry_hide: bool,
+    /// (`veh_entry_arms`, car.rs `EntryArms`) Getting into a vehicle the arms are the game's own
+    /// until the character sits as it drives.
+    veh_entry_arms: bool,
     /// (`veh_trunk_back`, m; 0: off) Seated in a cabin in first person, with the controllers:
     /// the character's trunk leans back this far at the head, clothes and all, out of the view
     /// (body.rs bends the spine; the hips, the legs and the arms' hands stay).
@@ -2214,6 +2218,7 @@ impl Config {
         crash_show: true,
         veh_lean_hide: false,
         veh_entry_hide: true,
+        veh_entry_arms: true,
         veh_trunk_back: 0.0,
         veh_ride: bumps::MEDIUM,
         veh_entry_third: false,
@@ -2416,6 +2421,7 @@ impl Config {
                 .unwrap_or(true),
             veh_lean_hide: bool_setting(m, "veh_lean_hide", false),
             veh_entry_hide: bool_setting(m, "veh_entry_hide", true),
+            veh_entry_arms: bool_setting(m, "veh_entry_arms", true),
             veh_trunk_back: f32_setting(m, "veh_trunk_back", 0.0, 0.0, TRUNK_BACK_MOST_M),
             veh_entry_third: m
                 .setting("veh_entry_view")
@@ -3148,6 +3154,13 @@ struct Frame {
     seat_paused: u64,
     /// 0.9.192: how many times the left hand's coming to the wheel was logged.
     wheel_notes: u32,
+    /// (`veh_entry_arms`) Getting into a vehicle, and its lines in the log.
+    entry_arms: car::EntryArms,
+    entry_arms_lines: u32,
+    /// (`arms_in_vehicle`) Each hand the headset gives is by the wheel the player drives at, and
+    /// what the log was last told of that.
+    wheel_holds: [bool; 2],
+    wheel_held_told: [bool; 2],
     /// (`wheel_horn`) The horn by a push onto the wheel's middle, in this vehicle.
     horn: horn::Horn,
     /// 0.9.193: how high the left hand is from the seat's eye point (m), and whether it held the
@@ -3532,6 +3545,10 @@ impl Frame {
             seat_eye: None,
             seat_paused: 0,
             wheel_notes: 0,
+            entry_arms: car::EntryArms::NEW,
+            entry_arms_lines: 0,
+            wheel_holds: [false; 2],
+            wheel_held_told: [false; 2],
             horn: horn::Horn::new(),
             left_up: None,
             left_was: [false; 2],
@@ -5115,12 +5132,17 @@ impl Frame {
         let right = right.map(|v| v + self.duck_off());
         self.wheel_horn(now_us, t, hands, [at, right]);
         self.left_grips(at);
-        let quiet = holster::car_quiet(now_us);
-        let at = at.filter(|v| t.drives && !vrmenu::is_open() && car::may_take(t.armed, quiet, *v));
         // The game's own hands are on the wheel: they say how far its place goes.
         let eyes = self.applied_off.unwrap_or(t.base);
         let own = pose::own_hands().map(|h| h - eyes);
         let place = car::Place::CAR.with(own);
+        // (`arms_in_vehicle`) Which hands are by the wheel: those stay the game's, on the rim.
+        let was = self.wheel_holds;
+        self.wheel_holds = [(0, at), (1, right)].map(|(k, v): (usize, Option<Vec3>)| {
+            t.drives && v.is_some_and(|v| car::by_the_wheel(was[k], place, v))
+        });
+        let quiet = holster::car_quiet(now_us);
+        let at = at.filter(|v| t.drives && !vrmenu::is_open() && car::may_take(t.armed, quiet, *v));
         // The first times it comes there are logged, with the game's own hands to compare.
         if car::left_hand(at, place, now_us) && self.wheel_notes < WHEEL_NOTES {
             self.wheel_notes += 1;
@@ -5165,15 +5187,48 @@ impl Frame {
         let host = self.game.sounds_horn();
         horn::ask(by, host, now_us);
         viewport::set_horn(horn::asked(now_us));
+        let hub = self.horn.middle();
+        let whose = if self.horn.hub().is_some() {
+            "from the game's own hands on the rim"
+        } else {
+            "a usual car's: the game's own hands were not seen on the rim in this vehicle"
+        };
+        let side = |k: usize| if k == 0 { "left" } else { "right" };
         // The first time in a vehicle is logged (a note for the timer: nothing is written here).
         if began && !core::mem::replace(&mut self.horn.told, true) {
-            let (k, hub) = (by.unwrap_or(0), self.horn.hub().unwrap_or(eyes));
+            let k = by.unwrap_or(0);
             let h = at[k].unwrap_or(hub);
             self.car_say(alloc::format!(
-                "the horn: the {} hand pushed the wheel's middle at ({:.2}, {:.2}, {:.2}) from the eyes, the middle taken at ({:.2}, {:.2}, {:.2}){}",
-                if k == 0 { "left" } else { "right" },
+                "the horn: the {} hand pushed the wheel's middle at ({:.2}, {:.2}, {:.2}) from the eyes, the middle taken at ({:.2}, {:.2}, {:.2}) ({whose}){}",
+                side(k),
                 h.x, h.y, h.z, hub.x, hub.y, hub.z,
                 if host { "" } else { "; this host does not sound it (VRG1 version 3 is needed)" }
+            ));
+        }
+        // And a few pushes that came near and were not taken, with the reason: only at a car's
+        // or a lorry's wheel (elsewhere a hand that goes forward means nothing).
+        if !(t.drives && self.ride == ride::Ride::Other) {
+            return;
+        }
+        if let Some(r) = self.horn.take_refused() {
+            let why = match r.why {
+                horn::Why::NotNow if t.armed => "a weapon is out",
+                horn::Why::NotNow if vrmenu::is_open() => "the VR menu is open",
+                horn::Why::NotNow => {
+                    "the hands do nothing now (Gamepad mode, the view from behind, or getting in)"
+                }
+                horn::Why::Grip if r.hand == 0 && self.hands.steers() => "that hand steers",
+                horn::Why::Grip => "its grip was closed (or not told)",
+                horn::Why::Side => "too far from the middle across the wheel (9 cm at most)",
+                horn::Why::Short => "it stopped short of the wheel's face (5 cm at most)",
+                horn::Why::NoPush => "it lay on the middle without a push along the column",
+            };
+            self.car_say(alloc::format!(
+                "the horn: a push of the {} hand was not taken: {why}; the hand at ({:.2}, {:.2}, {:.2}) from the eyes, {:.0} cm from the middle across the wheel and {:+.0} cm along the column, its way of late {:.0} cm along it of {:.0} cm; the middle taken at ({:.2}, {:.2}, {:.2}) ({whose})",
+                side(r.hand),
+                r.at.x, r.at.y, r.at.z,
+                r.off[0] * 100.0, r.off[1] * 100.0, r.way[0] * 100.0, r.way[1] * 100.0,
+                hub.x, hub.y, hub.z
             ));
         }
     }
@@ -5532,6 +5587,33 @@ impl Frame {
         // arm follows its controller; the right hand stays at the wheel.
         if !t.on_foot && !self.config.arms_in_vehicle {
             (goals[1], turns[1]) = (None, None);
+        }
+        // (`arms_in_vehicle`) Driving with the hands free: a hand by the wheel is the game's, on
+        // the rim as it steers; taken off the wheel it follows its controller. (The hand with
+        // the gun aims wherever it is.)
+        if !t.on_foot && self.config.arms_in_vehicle {
+            for k in 0..2 {
+                if self.wheel_holds[k] && !(k == 0 && t.armed) {
+                    (goals[k], turns[k]) = (None, None);
+                }
+            }
+            let held = self.wheel_holds;
+            if held != self.wheel_held_told && self.wheel_notes < WHEEL_NOTES {
+                self.wheel_notes += 1;
+                let word = |on: bool| {
+                    if on {
+                        "on the wheel (the game's)"
+                    } else {
+                        "free"
+                    }
+                };
+                self.car_say(alloc::format!(
+                    "arms_in_vehicle: the left hand is {}, the right {}",
+                    word(held[0]),
+                    word(held[1])
+                ));
+            }
+            self.wheel_held_told = held;
         }
         pose::set_gun_hand(usize::from(t.on_foot));
         pose::set_goals(now_us, goals, turns);
@@ -6139,7 +6221,13 @@ impl Frame {
             pose::forget_own_hands();
             self.horn.forget();
             self.ride = ride::of(self.ride_veh);
-            let line = alloc::format!("rides {:?}", self.ride);
+            let horn = match (horn::on(), self.game.sounds_horn()) {
+                _ if self.ride_veh == 0 => "",
+                (false, _) => " (wheel_horn off)",
+                (true, true) => " (wheel_horn on, the host sounds it)",
+                (true, false) => " (wheel_horn on, but this host does not sound it)",
+            };
+            let line = alloc::format!("rides {:?}{horn}", self.ride);
             self.car_say(line);
         }
         ride::set_flying(self.ride == ride::Ride::Flying, now_us);
@@ -6736,6 +6824,47 @@ impl Frame {
         on
     }
 
+    /// (`veh_entry_arms`, car.rs `EntryArms`) One hook call: whether the character is getting
+    /// into a vehicle, its arms busy with it (control.rs holds the hands off meanwhile, as from
+    /// behind: the arms go over to the game's and back by degrees, pose.rs). The enter button is
+    /// read on foot only, and the game's task asked ten times a second only after a press.
+    fn entry_arms_now(&mut self, now_us: u64) {
+        let Some(t) = self.target.filter(|t| {
+            self.config.veh_entry_arms
+                && viper_rt::engine::local_ped() == t.ped
+                && viper_rt::engine::plausible(t.ped)
+        }) else {
+            self.entry_arms = car::EntryArms::NEW;
+            control::set_busy(false);
+            return;
+        };
+        let inside = self.car.is_inside();
+        if self.entry_arms.asks() {
+            // SAFETY: inside the hook; the local player's ped, checked to read as an entity.
+            unsafe { pedask::ENTERING.look(t.ped, now_us) };
+        }
+        let seen = car::ArmsSeen {
+            pressed: !inside && control_now(viper::controls::ENTER) >= 0.5,
+            inside,
+            task: self.entry_arms.asks() && pedask::ENTERING.yes(now_us),
+            settled: self.seat_settled_us != 0
+                && now_us.saturating_sub(self.seat_settled_us) >= car::ARMS_SETTLE_US
+                && now_us.saturating_sub(self.seat_told_us) < TRUNK_TOLD_US,
+        };
+        control::set_busy(self.entry_arms.step(seen, now_us));
+        // (A note for the timer: nothing is written here.)
+        if let Some((us, end)) = self.entry_arms.take() {
+            if self.entry_arms_lines < 12 {
+                self.entry_arms_lines += 1;
+                self.car_say(alloc::format!(
+                    "veh_entry_arms: the arms were the game's own for {:.1} s, from the first sign of getting in {}",
+                    us as f32 / 1e6,
+                    car::arms_end_word(end)
+                ));
+            }
+        }
+    }
+
     /// (`veh_entry_view`) One hook call: the tasks that run in the seat with the engine off are
     /// followed from the getting in until the engine has been on for a moment, and then told in
     /// the log (pedask.rs `SeatWatch`): which of them is a hotwire's is read from those lines.
@@ -7178,6 +7307,7 @@ impl Frame {
         use third::{State, Why};
         let cfg = self.config;
         let entry = self.entry_view_now(now_us);
+        self.entry_arms_now(now_us);
         let state = if !cfg.third && !cfg.veh_third && !entry {
             State::Off
         } else {

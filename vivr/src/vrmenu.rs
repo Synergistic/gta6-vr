@@ -914,12 +914,16 @@ static ADVANCED_ROWS: &[Item] = &[
     flag("Weapon wheel in 3D", "wheel_3d", M, true,
         "The weapon wheel opens over the VR view. Off: on the flat screen."),
     page("Being tested", SAME_LIGHT,
-        "New picture settings to try, and the same light and weather at every launch to compare them."),
+        "New settings to try, and the same light and weather at every launch to compare them."),
 ];
 
 // (samelight.rs. The numbers: the minute of the day + 1, and the weather's kind. A time or a
 // weather of the file that is not one of these is shown as the nearest and stays until changed.)
 static SAME_LIGHT_ROWS: &[Item] = &[
+    flag("Free hands in a car", "arms_in_vehicle", M, false,
+        "Driving, a hand you take off the wheel follows its controller. By the wheel it holds it. Off: both stay on the wheel unless a gun is out."),
+    flag("Game arms getting in", "veh_entry_arms", M, true,
+        "Getting into a vehicle the arms are your character's own, for the door and the engine, until it sits and drives."),
     // (In the file 0 to 0.95: another number is shown as the nearer of the two.)
     pick("Steady edges", "stereo_steady", H, &[("Off", 0.0, "0"), ("On", 0.85, "0.85")], 0.0,
         "Less shimmer, like hot air, beside poles and people. Needs Calm edges on. Does nothing at depth strength 0."),
@@ -1771,6 +1775,8 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "third_side" => c.third_side,
         "veh_lean_hide" => b(c.veh_lean_hide),
         "veh_entry_hide" => b(c.veh_entry_hide),
+        "veh_entry_arms" => b(c.veh_entry_arms),
+        "arms_in_vehicle" => b(c.arms_in_vehicle),
         "veh_trunk_back" => c.veh_trunk_back,
         "veh_ride" => f32::from(c.veh_ride),
         "veh_entry_view" => b(c.veh_entry_third),
@@ -1897,6 +1903,8 @@ fn change_config(c: &mut crate::Config, key: &str, v: f32) -> bool {
         "third_side" => c.third_side = v,
         "veh_lean_hide" => c.veh_lean_hide = on,
         "veh_entry_hide" => c.veh_entry_hide = on,
+        "veh_entry_arms" => c.veh_entry_arms = on,
+        "arms_in_vehicle" => c.arms_in_vehicle = on,
         "veh_trunk_back" => c.veh_trunk_back = v.clamp(0.0, crate::TRUNK_BACK_MOST_M),
         "veh_entry_view" => c.veh_entry_third = on,
         "veh_exit_out" => c.veh_exit_out = on,
