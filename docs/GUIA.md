@@ -234,6 +234,7 @@ Los demás botones son los del propio juego, en cualquier vehículo de tierra o 
 - **Sentado:** menú VR > **Settings** > **Body** > **Play seated**, cuando ya estés sentado recto. El personaje sigue de pie.
 - Da pasos de verdad: el personaje camina contigo hasta quedar otra vez bajo tu cabeza.
 - **Cuánto cuerpo ves:** menú VR > **Settings** > **Body** > **Body shown**: nada, solo las manos, solo los brazos, torso y brazos, o todo el cuerpo. La ropa no se recorta con ello.
+- **¿Las manos no caen justo en los mandos?** Menú VR > **Settings** > **Body** > **Hands at real size** (apagado de fábrica) las mueve los 2 a 4 cm que hay entre el esqueleto del personaje y cómo lo dibuja el juego. *De momento solo está compilado: aún no se ha probado con unas gafas.*
 
 ### Teclado (con Bloq Num)
 
@@ -272,7 +273,7 @@ La primera página tiene lo que más se usa; cada página se abre en la fila con
 | Settings > HUD and screens | Escenas en 3D, distancia y ancho de la pantalla plana y tamaño del menú |
 | ... > HUD panel | Distancia, tamaño, altura, seguir la mirada y brillo |
 | ... > Radar | Radar en la muñeca; radar en el salpicadero y su sitio: a la derecha, altura, adelante y tamaño |
-| Settings > Body | **Calibrate** (altura y brazos), altura, largo de brazos, jugar sentado y cuánto cuerpo se ve (**Body shown**) |
+| Settings > Body | **Calibrate** (altura y brazos), altura, largo de brazos, jugar sentado, cuánto cuerpo se ve (**Body shown**) y las manos a su tamaño real (**Hands at real size**) |
 | Settings > Weapons | Dos manos, culata virtual y retroceso |
 | ... > Weapon in hand | El arma que llevas: dónde queda en tu mano y cómo está girada; **Back to normal** |
 | ... > Reloading | Recargar solo a mano, corredera, palanca, bomba, cartuchos de uno en uno y abrir los cañones |

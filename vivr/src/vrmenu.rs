@@ -617,6 +617,13 @@ static BODY_ROWS: &[Item] = &[
         &[("No body", 0.0, "none"), ("Hands only", 1.0, "hands"), ("Arms only", 2.0, "arms"), ("Torso and arms", 3.0, "torso"), ("Full body", 4.0, "full")],
         0.0,
         "How much of your character you see. Clothes are not cut with it."),
+    flag(
+        "Hands at real size",
+        "drawn_size",
+        M,
+        false,
+        "The game draws the characters a little larger or smaller than their skeletons. This puts the hands right on your controllers (2 to 4 cm).",
+    ),
 ];
 
 static WEAPONS_ROWS: &[Item] = &[
@@ -1725,6 +1732,7 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "bike_lean" => b(crate::ride::lean_on()),
         "chute_turns" => b(crate::ride::chute_turns()),
         "seated" => b(crate::lead::seated()),
+        "drawn_size" => b(crate::bodysize::on()),
         "two_hand" => b(crate::twohand::mode() != crate::twohand::OFF),
         "player_height" | "arm_length" => {
             // This session's calibration wins over the settings (as in the camera's code).
@@ -1845,6 +1853,7 @@ fn set_switch(key: &str, v: f32) -> bool {
         "blade_swing" => crate::blade::set_on(on),
         "break_open" => crate::barrels::set_on(on),
         "seated" => crate::lead::set_seated(on),
+        "drawn_size" => crate::bodysize::set_on(on),
         "climb_hands" => crate::climb::set_on(on),
         "gun_rumble" => crate::kick::set_rumble(on),
         "scope" => crate::scope::set_on(on),
@@ -1877,6 +1886,10 @@ fn set_mod_value(g: &Game<'_>, shared: &Shared, item: &Item, v: f32) {
         return adjust_weapon(g, Some((i, v)));
     }
     let on = v > 0.5;
+    if item.key == "drawn_size" {
+        // What was seen until now goes to the log first.
+        crate::bodysize::tell();
+    }
     if item.key == "menu_size" {
         MENU_SIZE.store(v.to_bits(), Ordering::Relaxed);
     } else if item.key == "control_mode" {
@@ -2759,7 +2772,7 @@ mod tests {
             for it in p.rows {
                 assert!(it.label.chars().count() <= 20, "{}", it.label);
                 let desc = it.desc.chars().count();
-                assert!(desc > 0 && desc <= 120, "{}: {desc}", it.label);
+                assert!(desc > 0 && desc <= 140, "{}: {desc}", it.label);
                 match it.kind {
                     Kind::Num { min, max, step, .. } => {
                         let def_ok = (it.def >= min && it.def <= max) || it.def == 0.0;

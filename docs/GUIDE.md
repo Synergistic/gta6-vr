@@ -373,6 +373,9 @@ On foot and menu > Vehicles each have that row: you can have one without the oth
 - Take real steps: the character walks with you until it is under your head again.
 - **How much of the body you see:** menu > Settings > Body > "Body shown": no body, hands only, arms only,
   torso and arms, or the full body. Clothes are not cut with it.
+- **Hands a little off your controllers?** Menu > Settings > Body > "Hands at real size" (off as it comes) moves them
+  the 2 to 4 cm between the character's skeleton and how the game draws it. *Built only so far: not yet tried
+  in a headset.*
 
 ### Keyboard (NumLock on)
 
@@ -417,7 +420,7 @@ The first page has what is used most; a page is opened from the row of its name.
 | Settings > HUD and screens | Scenes in 3D, distance and width of the flat screen, menu size |
 | ... > HUD panel | Distance, size, height, follow your gaze, brightness |
 | ... > Radar | Radar on wrist; radar on the dash, and where it sits: to the right, height, ahead, size |
-| Settings > Body | **Calibrate** (height and arms), height, arm length, play seated, body shown |
+| Settings > Body | **Calibrate** (height and arms), height, arm length, play seated, body shown, hands at real size |
 | Settings > Weapons | Two-handed weapons, virtual stock, weapon kick |
 | ... > Weapon in hand | The weapon you hold: where it sits in your hand and how it is turned; back to normal |
 | ... > Reloading | Reload only by hand, pull the slide, pull the bolt, pump the shotgun, rounds one by one, open the barrels |
