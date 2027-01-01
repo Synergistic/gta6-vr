@@ -18,7 +18,7 @@ Esta guía empezó siendo la del mod original, que está escrita para los mandos
 - **Ajustes del emulador (F10):** generación de fotogramas **apagada**. Los fotogramas generados no llevan la postura de la cabeza y hacen temblar la imagen. HDR **apagado** también; en VODKA y Vodka Continued el mod ya abre el juego sin HDR él solo (`hdr_off` en `vivr_host.toml`). No uses en VR la vista en primera persona del propio larp (F7).
 - **Gafas:** póntelas y conéctalas al PC con Steam Link **antes** de abrir el juego. SteamVR tiene que ser el runtime de OpenXR activo (se pone en los ajustes de SteamVR).
 - **Teclado:** Bloq Num **encendido**. Las teclas del mod están en el teclado numérico. Se puede jugar sin teclado: activar la VR, recentrar y los ajustes están en el menú VR, que se abre con los mandos. Además, cada tecla se puede cambiar en una sección `[keys]` de `vivr.toml` y `vivr_hud.toml`, por ejemplo `toggle = "Ctrl+Alt+V"` y `recenter = "Ctrl+Alt+R"`.
-- **Ropa:** si se dibuja el cuerpo (menú VR > **Body** > **Body shown**), de momento se ve mejor una camiseta de manga corta (una manga larga puede estirarse un momento).
+- **Ropa:** si se dibuja el cuerpo (menú VR > **Settings** > **Body** > **Body shown**), de momento se ve mejor una camiseta de manga corta (una manga larga puede estirarse un momento).
 
 ## El lanzador (VODKA)
 
@@ -54,11 +54,11 @@ En la lista de la izquierda hay una página para cada parte del mod: Imagen, HUD
 1. Abre el juego: con el lanzador, con `scripts\play_vr_vodka.cmd` (VODKA y Vodka Continued; antes define `VODKA_DIR` y `GTA6_DIR`) o `scripts\play_vr_larp.cmd` (larp; `LARP_DIR` y `GTA6_DIR`), o desde el emulador como siempre. En las gafas primero lo verás en una pantalla plana grande.
 2. Cuando ya puedas moverte (sin menús ni escenas), mantén **los dos sticks apretados medio segundo** para abrir el menú VR y elige **VR on**. Con el teclado: **Num 0**. Desde ese momento la vista es tu cabeza.
 3. Ponte como vayas a jugar, de pie o sentado, mira al frente y elige **Recenter** en el menú (con el teclado: **Num 5**).
-4. La primera vez, calibra tu cuerpo: menú VR > **Body** > **Calibrate**. Ponte recto con los brazos en cruz (una T), pulsa **A** y quédate quieto hasta que el mensaje diga que está calibrado. Así se miden tu altura y el largo de tus brazos, para que el cuerpo y las manos te cuadren. Si los brazos siguen cortos o largos, mide desde la punta del hombro hasta la muñeca y ponlo en **Body** > **Arm length** (se aplica al momento).
+4. La primera vez, calibra tu cuerpo: menú VR > **Settings** > **Body** > **Calibrate**. Ponte recto con los brazos en cruz (una T), pulsa **A** y quédate quieto hasta que el mensaje diga que está calibrado. Así se miden tu altura y el largo de tus brazos, para que el cuerpo y las manos te cuadren. Si los brazos siguen cortos o largos, mide desde la punta del hombro hasta la muñeca y ponlo en **Arm length**, en la misma página (se aplica al momento).
 
 <img src="guide/es/calibrate.svg" alt="Calibrar: de pie con los brazos en cruz, pulsa A y quédate quieto 4 segundos" width="900">
 
-En las escenas estás dentro, en 3D: las ves desde donde se graban, miras alrededor con la cabeza y cada plano nuevo empieza delante de ti. Si las prefieres en la pantalla plana, apaga **Picture** > **Scenes in 3D**. En las llamadas, en las tiendas y con otras cámaras del guion se vuelve solo a la pantalla plana, y después regresa la VR.
+En las escenas estás dentro, en 3D: las ves desde donde se graban, miras alrededor con la cabeza y cada plano nuevo empieza delante de ti. Si las prefieres en la pantalla plana, apaga **Settings** > **HUD and screens** > **Scenes in 3D**. En las llamadas, en las tiendas y con otras cámaras del guion se vuelve solo a la pantalla plana, y después regresa la VR.
 
 ## Los mandos
 
@@ -74,7 +74,7 @@ El mod pide a SteamVR la disposición propia de los mandos de Steam Frame (`XR_V
 |----------------------|-------------|
 | Stick izquierdo | Andar (hacia donde miras; de lado y hacia atrás andas sin girarte). Con `move_dir = "hand"` en `vivr_host.toml`: hacia donde apunta la mano izquierda |
 | Apretar el stick izquierdo | L3 |
-| Stick derecho | Girar (suave, o a saltos si lo pones en el menú). Hacia atrás: media vuelta (menú VR > **Controllers** > **Look back**) |
+| Stick derecho | Girar (suave, o a saltos si lo pones en el menú). Hacia atrás: media vuelta (menú VR > **On foot** > **Look back**) |
 | Apretar el stick derecho | R3, mientras lo tengas apretado |
 | Gatillo izquierdo | Apuntar (LT) |
 | Gatillo derecho | Disparar (RT) |
@@ -90,7 +90,7 @@ El mod pide a SteamVR la disposición propia de los mandos de Steam Frame (`XR_V
 
 Tus manos son las del personaje: los brazos y los dedos siguen a los mandos, y el arma dispara hacia donde apunta en tu mano. Con un agarre sacas y guardas las armas en las fundas, coges un cargador del cinturón y comida del pecho, coges cosas y las lanzas, mueves puertas, subes escaleras y sujetas el volante. Los apartados de abajo cuentan cómo.
 
-**La rueda de armas:** mantén el botón superior izquierdo y señala lo que quieras con el stick derecho; el botón superior derecho cambia entre armas y artículos. Suelta el botón superior izquierdo para quedártelo. La rueda se abre sobre la vista en 3D, en el panel del juego; si prefieres verla en pantalla plana, apaga menú VR > **Controllers** > **Weapon wheel in 3D**.
+**La rueda de armas:** mantén el botón superior izquierdo y señala lo que quieras con el stick derecho; el botón superior derecho cambia entre armas y artículos. Suelta el botón superior izquierdo para quedártelo. La rueda se abre sobre la vista en 3D, en el panel del juego; si prefieres verla en pantalla plana, apaga menú VR > **Settings** > **Advanced** > **Weapon wheel in 3D**.
 
 **Los marcadores:** con la cruceta mantenida hacia abajo, cada marcador del juego sale encima de su sitio. Mira uno para ver sus datos. Fijarlo como destino es el R3 del juego (aprieta el stick derecho), y Vista lo enseña en el mapa. Con `markers_in_world = false` en `vivr_host.toml` los marcadores vuelven al panel.
 
@@ -100,19 +100,19 @@ Tus manos son las del personaje: los brazos y los dedos siguen a los mandos, y e
 
 ### Jugar con un mando
 
-En menú VR > **Controllers** > **Controls** eliges cómo juegas:
+En menú VR > **Controls** eliges cómo juegas:
 
 - **Motion** (de fábrica): con las manos, como cuenta el resto de esta guía.
 - **Gamepad:** con los botones del propio juego, en los mandos de Steam Frame usados como un mando normal o en uno de verdad. Todos los gestos de las manos quedan apagados (fundas, recarga, lanzar, puertas, volante...) y se apunta con el stick derecho; un punto enseña dónde. La vista sigue a tu cabeza. Tus ajustes de gestos se conservan para cuando vuelvas a **Motion**.
 
-A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el stick va hacia donde miras. Una opción lo cambia (menú VR > **Controllers** > **Look while running**, apagada de fábrica):
+A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el stick va hacia donde miras. Una opción lo cambia (menú VR > **On foot** > **Look while running**, apagada de fábrica):
 
 - **Corriendo:** mientras mantienes el stick izquierdo puedes mirar alrededor y seguir corriendo en la misma dirección. El stick derecho curva el camino.
 - **Parado:** el cuerpo gira rápido hacia donde miras, y al volver a empujar el stick vas hacia allí.
 
 *El giro rápido y la mirada libre de momento solo están compilados: aún no se han probado con unas gafas.*
 
-**Body follows view** (menú VR > **Controllers**; de fábrica, encendida con **Gamepad**, donde se probó con unas gafas y gustó más, y apagada con **Motion**; **On** u **Off** la fijan para los dos) mantiene el cuerpo hacia donde miras al andar sin arma, igual que con un arma en la mano, y así vas hacia allí desde el primer momento; al esprintar manda el juego.
+**Body follows view** (menú VR > **On foot**; de fábrica, encendida con **Gamepad**, donde se probó con unas gafas y gustó más, y apagada con **Motion**; **On** u **Off** la fijan para los dos) mantiene el cuerpo hacia donde miras al andar sin arma, igual que con un arma en la mano, y así vas hacia allí desde el primer momento; al esprintar manda el juego.
 
 **Un mando emparejado con las gafas:** Steam Link no lo pasa al PC durante la VR. Un pequeño programa en las Steam Frame lo envía por la red de tu casa y trae de vuelta la vibración del juego. [Su página](../tools/headset_pad/README.md) (en inglés) cuenta cómo prepararlo. En el PC, en `vivr_host.toml`: `net_pad = true`, y en `net_pad_key` la clave que enseñan las gafas. Esa clave es secreta: quítala antes de dar el archivo a nadie. `net_pad_rumble` es la fuerza de la vibración (de 0 a 1). *Probado con un 8BitDo SN30 Pro+: funcionan todos los botones, sticks y gatillos, y también la prueba de vibración del programa. La vibración del propio juego está por confirmar.*
 
@@ -125,41 +125,41 @@ A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el 
 
 <img src="guide/es/two-hands.svg" alt="Sujetar un arma con las dos manos" width="900">
 
-- **Dos manos:** acerca la mano izquierda al arma (bajo el cañón en un fusil, junto a la mano derecha en una pistola). Se agarra sola y se suelta al apartarla (menú VR > **Weapons** > **Holding them** > **Two-handed weapons**).
+- **Dos manos:** acerca la mano izquierda al arma (bajo el cañón en un fusil, junto a la mano derecha en una pistola). Se agarra sola y se suelta al apartarla (menú VR > **Settings** > **Weapons** > **Two-handed weapons**).
 
 <img src="guide/two-hands-photo.jpg" alt="Una pistola sujeta con las dos manos en el juego" width="640">
 
 <img src="guide/es/reload.svg" alt="Recargar a mano" width="900">
 
-- **Recargar a mano:** baja la mano izquierda al cinturón y cierra el agarre para coger un cargador. Mantenlo cerrado y llévalo al arma. Si abres la mano por el camino, lo sueltas. Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (menú VR > **Weapons** > **Reloading** > **Guide lights**). A pie el juego ya no recarga por ti. Si lo prefieres como antes, apaga menú VR > **Weapons** > **Reloading** > **Reload only by hand**. En un vehículo recarga el juego, como siempre.
-- **Cada arma a su manera** (todo se puede apagar en menú VR > **Weapons** > **Reloading**):
+- **Recargar a mano:** baja la mano izquierda al cinturón y cierra el agarre para coger un cargador. Mantenlo cerrado y llévalo al arma. Si abres la mano por el camino, lo sueltas. Un anillo te enseña dónde ir: ámbar es «ve ahí» y verde es «ya estás» (menú VR > **Settings** > **Controllers** > **Guide lights**). A pie el juego ya no recarga por ti. Si lo prefieres como antes, apaga menú VR > **Settings** > **Weapons** > **Reloading** > **Reload only by hand**. En un vehículo recarga el juego, como siempre.
+- **Cada arma a su manera** (menú VR > **Settings** > **Weapons** > **Reloading**; el cargador que cae es `mag_drops` en `vivr.toml`):
   - El cargador vacío cae solo. Para soltar uno a medias, pulsa **X** y coge otro del cinturón.
   - **Pistola** cargada desde vacía: tira de la corredera hacia atrás con la mano izquierda.
   - **Fusil o subfusil** cargado desde vacío: tira de su palanca hacia atrás con la mano izquierda.
   - **Escopeta de bombeo:** después de cada tiro, lleva la bomba atrás y adelante con la mano izquierda.
   - **Escopetas y revólveres:** los cartuchos entran de uno en uno.
   - **Escopeta de dos cañones:** con la mano izquierda en los cañones, cierra el agarre y tira rápido hacia abajo para abrirla. Mete los cartuchos con ella abierta y sube los cañones desde abajo para cerrarla. Abierta no dispara. **X** también la abre y la cierra.
-- **Culata virtual:** un arma larga sujeta con las dos manos tiembla menos, como con la culata en el hombro. En menú VR > **Weapons** > **Holding them** > **Virtual stock** eliges cuánto (de fábrica, **Medium**) o la apagas.
-- **Balas rectas:** las balas van justo a donde apunta el arma, sin dispersión. En menú VR > **Weapons** > **Straight bullets**, **Not shotguns** deja abrirse los perdigones de las escopetas y **Off** deja todo como en el juego.
-- **Mira telescópica:** con un rifle de francotirador, llévalo al ojo y mira a lo largo de él. Verás por la mira, y la bala va a donde está la cruz. Baja el rifle para salir. El aumento va de 2 a 10 en menú VR > **Weapons** > **Scope zoom**, y se apaga en **Rifle scope**.
+- **Culata virtual:** un arma larga sujeta con las dos manos tiembla menos, como con la culata en el hombro. En menú VR > **Settings** > **Weapons** > **Virtual stock** eliges cuánto (de fábrica, **Medium**) o la apagas.
+- **Balas rectas:** las balas van justo a donde apunta el arma, sin dispersión. Se cambia con `no_spread` en `vivr.toml` o en el lanzador: 1 deja abrirse los perdigones de las escopetas y 0 deja todo como en el juego.
+- **Mira telescópica:** con un rifle de francotirador, llévalo al ojo y mira a lo largo de él. Verás por la mira, y la bala va a donde está la cruz. Baja el rifle para salir. El aumento va de 2 a 10 en menú VR > **Settings** > **Weapons** > **Aiming** > **Scope zoom**, y se apaga en **Rifle scope**.
 - **Puños:** a pie y sin armas, mantén un gatillo para cerrar esa mano y muévela rápido para dar un puñetazo (se apaga con `fists = false` en `vivr.toml`). El gatillo izquierdo solo sigue sirviendo para hablar, saquear y fijar un blanco.
-- **Cuchillos y bates:** mantén el gatillo derecho y da el golpe moviendo rápido el brazo. Se apaga en menú VR > **Weapons** > **Knives and bats**, y entonces ataca el gatillo.
-- **Si un arma queda mal en tu mano:** cógela, abre el menú y entra en **Weapons** > **Weapon in hand**. Puedes moverla (adelante, arriba, a la derecha), girarla (la boca hacia arriba o hacia un lado) e inclinarla, y ves cómo cambia. Cada arma guarda lo suyo, también al cerrar el juego. **Back to normal** la deja como estaba.
-- **Punto de mira:** Ctrl + Num 0 enseña u oculta un punto donde dará la bala (también en menú VR > **Weapons** > **Aim dot**).
+- **Cuchillos y bates:** mantén el gatillo derecho y da el golpe moviendo rápido el brazo. Se apaga en menú VR > **Settings** > **Hands** > **Knives and bats**, y entonces ataca el gatillo.
+- **Si un arma queda mal en tu mano:** cógela, abre el menú y entra en **Settings** > **Weapons** > **Weapon in hand**. Puedes moverla (adelante, arriba, a la derecha), girarla (la boca hacia arriba o hacia un lado) e inclinarla, y ves cómo cambia. Cada arma guarda lo suyo, también al cerrar el juego. **Back to normal** la deja como estaba.
+- **Punto de mira:** Ctrl + Num 0 enseña u oculta un punto donde dará la bala (también en menú VR > **Settings** > **Weapons** > **Aiming** > **Aim dot**).
 
 ### Lanzar y coger cosas
 
 <img src="guide/es/throw.svg" alt="Lanzar con el brazo" width="900">
 
-- **Granadas y botellas:** mantén el gatillo, mueve el brazo y suéltalo: salen hacia donde las lanzas. Si sueltas el gatillo con la mano quieta, el juego lanza como siempre (menú VR > **Game** > **Throw by hand**).
+- **Granadas y botellas:** mantén el gatillo, mueve el brazo y suéltalo: salen hacia donde las lanzas. Si sueltas el gatillo con la mano quieta, el juego lanza como siempre (menú VR > **Settings** > **Hands** > **Throw by hand**).
 
 <img src="guide/es/pick-up.svg" alt="Coger cosas" width="900">
 
-- **Cosas sueltas:** acerca una mano vacía a algo pequeño. Si el mando vibra, cierra el agarre para cogerlo; da impulso y suelta para lanzarlo (menú VR > **Game** > **Pick things up**).
+- **Cosas sueltas:** acerca una mano vacía a algo pequeño. Si el mando vibra, cierra el agarre para cogerlo; da impulso y suelta para lanzarlo (menú VR > **Settings** > **Hands** > **Pick things up**).
 
 ### Puertas
 
-- **Con la mano:** pon la mano vacía en la puerta, cierra el agarre cuando vibre el mando y tira o empuja: la puerta sigue a tu mano. También puedes empujarla con la mano abierta (menú VR > **Game** > **Doors by hand**).
+- **Con la mano:** pon la mano vacía en la puerta, cierra el agarre cuando vibre el mando y tira o empuja: la puerta sigue a tu mano. También puedes empujarla con la mano abierta (menú VR > **Settings** > **Hands** > **Doors by hand**).
 - Las cerradas con llave no se abren. Andar contra una puerta la sigue abriendo, como siempre.
 
 ### En coche y en moto
@@ -167,20 +167,20 @@ A pie, con **Gamepad** se anda, se corre y se gira igual que con **Motion**: el 
 <img src="guide/car-photo.jpg" alt="La vista desde el asiento del conductor" width="640">
 
 - La vista es la cabina del coche; inclínate para mirar por la ventanilla.
-- **Dónde te sientas:** si miras por la parte de arriba del parabrisas, baja menú VR > **Game** > **Vehicles** > **Seat height** y recentra. **Seat forward** lleva tus ojos adelante o atrás.
+- **Dónde te sientas:** si miras por la parte de arriba del parabrisas, baja menú VR > **Vehicles** > **Seat height** y recentra. **Seat forward** lleva tus ojos adelante o atrás.
 - **Al subir:** la vista va al asiento con un solo movimiento tranquilo y espera allí, sin seguir la cabeza del personaje (`veh_calm_entry = false` en `vivr.toml`: como antes). *De momento solo está compilado: aún no se ha probado con unas gafas.*
-- **Subir visto desde atrás:** menú VR > **Camera** > **Getting in view** > **Third person** muestra al personaje subir (y hacer el puente) desde detrás del vehículo, y te sienta cuando está listo; al bajar, igual. *De momento solo está compilado: aún no se ha probado con unas gafas.*
-- **Carreteras con baches:** las sacudidas rápidas del vehículo no llegan a tu vista; menú VR > **Camera** > **Steady ride** dice cuánto (Off, Low, Medium, High). *De momento solo está compilado: aún no se ha probado con unas gafas.*
-- **Al subir no ves la espalda ni el cuello del personaje:** su torso no se dibuja hasta que tu vista y su cabeza vuelven a coincidir (menú VR > **Game** > **Vehicles** > **Hide torso on entry**). *De momento solo está compilado: aún no se ha probado con unas gafas.*
-- **Si el personaje se echa adelante solo y te tapa la vista:** menú VR > **Game** > **Vehicles** > **Hide torso on lean** deja de dibujar su torso mientras tanto. *De momento solo está compilado: aún no se ha probado con unas gafas.*
-- **Tras un choque fuerte** la cámara lenta del juego se ve en la pantalla plana, y después vuelves a la primera persona. Para quedarte en primera persona, apaga menú VR > **Camera** > **Crash cinematic**. Tu propio tiempo bala se queda en VR.
+- **Subir visto desde atrás:** menú VR > **Vehicles** > **Outside views** > **Getting in view** > **Third person** muestra al personaje subir (y hacer el puente) desde detrás del vehículo, y te sienta cuando está listo; al bajar, igual. *De momento solo está compilado: aún no se ha probado con unas gafas.*
+- **Carreteras con baches:** las sacudidas rápidas del vehículo no llegan a tu vista; menú VR > **Vehicles** > **Steady ride** dice cuánto (Off, Low, Medium, High). *De momento solo está compilado: aún no se ha probado con unas gafas.*
+- **Al subir no ves la espalda ni el cuello del personaje:** su torso no se dibuja hasta que tu vista y su cabeza vuelven a coincidir (menú VR > **Vehicles** > **Body and steering** > **Hide torso on entry**). *De momento solo está compilado: aún no se ha probado con unas gafas.*
+- **Si el personaje se echa adelante solo y te tapa la vista:** menú VR > **Vehicles** > **Body and steering** > **Hide torso on lean** deja de dibujar su torso mientras tanto. *De momento solo está compilado: aún no se ha probado con unas gafas.*
+- **Tras un choque fuerte** la cámara lenta del juego se ve en la pantalla plana, y después vuelves a la primera persona. Para quedarte en primera persona, apaga menú VR > **Vehicles** > **Outside views** > **Crash cinematic**. Tu propio tiempo bala se queda en VR.
 - **El mando conduce tal cual:** el gatillo derecho acelera, el izquierdo frena y el stick izquierdo gira. Para subir y bajar se usa el botón de siempre del juego.
-- **Volante con las manos:** pon una mano donde está el volante y cierra su agarre. Gírala como si giraras el volante. Con una basta, y puedes ir cambiando de mano: mientras una lo sujete, el volante sigue girado. Gira el que más empuje de los dos, el stick izquierdo o el volante (menú VR > **Game** > **Vehicles** > **Steer by hand**). *Con los mandos de Steam Frame, de momento solo está compilado: aún no se ha probado con unas gafas.*
-- **El agarre izquierdo** coge el volante si esa mano está en el volante de un coche, y la pistola en cualquier otro sitio, por ejemplo junto a la ventanilla o levantada para apuntar. Si quieres el agarre izquierdo solo para la pistola, apaga menú VR > **Game** > **Vehicles** > **Both hands on wheel**. En moto y en barco solo gira la mano derecha.
+- **Volante con las manos:** pon una mano donde está el volante y cierra su agarre. Gírala como si giraras el volante. Con una basta, y puedes ir cambiando de mano: mientras una lo sujete, el volante sigue girado. Gira el que más empuje de los dos, el stick izquierdo o el volante (menú VR > **Vehicles** > **Body and steering** > **Steer by hand**). *Con los mandos de Steam Frame, de momento solo está compilado: aún no se ha probado con unas gafas.*
+- **El agarre izquierdo** coge el volante si esa mano está en el volante de un coche, y la pistola en cualquier otro sitio, por ejemplo junto a la ventanilla o levantada para apuntar. Si quieres el agarre izquierdo solo para la pistola, apaga menú VR > **Vehicles** > **Body and steering** > **Both hands on wheel**. En moto y en barco solo gira la mano derecha.
 - **La pistola** se queda en la mano izquierda al soltar el agarre: apunta con ella. En un vehículo el juego dispara con RB, el botón superior derecho. La pistola se guarda cuando esa mano coge el volante, si sueltas el agarre con la mano en el regazo o tras unos 15 a 20 segundos sin usarla (`veh_gun_stays = false` en `vivr.toml`: nada más soltar).
-- **Mirar atrás:** mantén el stick derecho hacia atrás y ves lo que tienes detrás; al soltarlo vuelves a mirar al frente (menú VR > **Controllers** > **Look back**).
-- **En moto:** echa el cuerpo hacia atrás para levantar la rueda de delante (menú VR > **Game** > **Vehicles** > **Lean on the bike**).
-- **La lluvia y la suciedad del cristal** pueden verse rotas con la profundidad 3D. Menú VR > **Game** > **Vehicles** > **Flat far scenery** enseña lo que está más lejos de esos metros como un solo fondo plano (0 = apagado; el menú propone 6). *De momento solo está compilado: aún no se ha probado con unas gafas.*
+- **Mirar atrás:** mantén el stick derecho hacia atrás y ves lo que tienes detrás; al soltarlo vuelves a mirar al frente (menú VR > **On foot** > **Look back**).
+- **En moto:** echa el cuerpo hacia atrás para levantar la rueda de delante (menú VR > **Vehicles** > **Body and steering** > **Lean on the bike**).
+- **La lluvia y la suciedad del cristal** pueden verse rotas con la profundidad 3D. Menú VR > **Settings** > **Advanced** > **Flat far scenery** enseña lo que está más lejos de esos metros como un solo fondo plano (0 = apagado; el menú propone 6). *De momento solo está compilado: aún no se ha probado con unas gafas.*
 
 Los demás botones son los del propio juego, en cualquier vehículo de tierra o agua:
 
@@ -198,7 +198,7 @@ Los demás botones son los del propio juego, en cualquier vehículo de tierra o 
 
 ### Tercera persona
 
-Menú VR > **Camera** te enseña el juego desde atrás, y sigues mirando alrededor con la cabeza. A pie (**Camera**) y en vehículos (**Vehicle camera**) son dos ajustes aparte: puedes tener uno sin el otro.
+La tercera persona te enseña el juego desde atrás, y sigues mirando alrededor con la cabeza. Menú VR > **On foot** > **Camera on foot** y menú VR > **Vehicles** > **Camera in vehicles** son dos ajustes aparte: puedes tener uno sin el otro.
 
 - **A pie** ves al personaje entero. El stick derecho lleva la vista a su alrededor.
 - **En un vehículo** la vista gira con él y se mantiene nivelada. Con el stick derecho hacia atrás lo ves desde delante.
@@ -210,30 +210,31 @@ Menú VR > **Camera** te enseña el juego desde atrás, y sigues mirando alreded
 
 - **Aviones y helicópteros:** el gatillo derecho da potencia y el izquierdo la quita. El stick izquierdo pilota, X y B giran. Aprieta el stick izquierdo para el tren de aterrizaje y mantén el derecho hacia atrás para mirar atrás.
 - **Disparar:** solo se puede desde aeronaves armadas, y empiezan sin arma elegida. Mantén el botón superior izquierdo, señala un arma con el stick derecho y suéltalo. Se dispara con el botón superior derecho.
-- **Paracaídas:** A lo abre mientras caes. Cada gatillo es el freno de su lado, y la vista gira contigo (menú VR > **Game** > **Vehicles** > **Turn with the chute**). Para disparar, mantén el gatillo izquierdo y pulsa el botón superior derecho: una bala cada vez.
+- **Paracaídas:** A lo abre mientras caes. Cada gatillo es el freno de su lado, y la vista gira contigo (menú VR > **Vehicles** > **Body and steering** > **Turn with the chute**). Para disparar, mantén el gatillo izquierdo y pulsa el botón superior derecho: una bala cada vez.
 
 ### Escaleras
 
 <img src="guide/es/ladder.svg" alt="Subir una escalera" width="900">
 
-- Camina de frente hacia la escalera para agarrarte. Después cierra un agarre y tira hacia abajo para subir, una mano tras otra, o usa el stick izquierdo (menú VR > **Game** > **Climb by hand**).
+- Camina de frente hacia la escalera para agarrarte. Después cierra un agarre y tira hacia abajo para subir, una mano tras otra, o usa el stick izquierdo (menú VR > **Settings** > **Hands** > **Climb by hand**).
 
 ### Teléfono, comida y agua
 
 - **Teléfono:** pulsa la cruceta hacia arriba para sacarlo. Después te mueves por él con la cruceta, **A** elige y **B** vuelve atrás.
 - **Comer, beber y bucear** son el RB del juego: el botón superior derecho, cuando el juego lo permite.
-- **Comida del pecho** (menú VR > **Game** > **Food from chest**): cierra el agarre izquierdo en el lado izquierdo del pecho y sube la mano a la boca sin parar: la comida sale en la mano, el mando vibra y al llegar a la boca recuperas vida. Si la sueltas antes, vuelve a la bolsa.
-- **Radar en la muñeca** (menú VR > **HUD** > **Radar on wrist**): mira el dorso de tu muñeca izquierda, como un reloj, y verás el radar y la munición.
-- **Radar en el salpicadero** (menú VR > **HUD** > **Radar on the dash**, apagado de fábrica): en un vehículo el radar sale del panel y se queda en el salpicadero como un GPS, fijo en la cabina. La primera fila de esa página lo enciende; las demás lo mueven (**To the right**, **Height**, **Ahead**) y le cambian el tamaño (**Size**). *De momento solo está compilado: aún no se ha probado con unas gafas.*
+- **Comida del pecho** (menú VR > **Settings** > **Hands** > **Food from chest**): cierra el agarre izquierdo en el lado izquierdo del pecho y sube la mano a la boca sin parar: la comida sale en la mano, el mando vibra y al llegar a la boca recuperas vida. Si la sueltas antes, vuelve a la bolsa.
+- **Radar en la muñeca** (menú VR > **Settings** > **HUD and screens** > **Radar** > **Radar on wrist**): mira el dorso de tu muñeca izquierda, como un reloj, y verás el radar y la munición.
+- **Radar en el salpicadero** (menú VR > **Settings** > **HUD and screens** > **Radar** > **Radar on the dash**, apagado de fábrica): en un vehículo el radar sale del panel y se queda en el salpicadero como un GPS, fijo en la cabina. Esa fila lo enciende; las de debajo lo mueven (**To the right**, **Height**, **Ahead**) y le cambian el tamaño (**Size**). *De momento solo está compilado: aún no se ha probado con unas gafas.*
 
 ### Tu cuerpo en la habitación
 
 <img src="guide/es/body.svg" alt="Tu cuerpo en la habitación" width="900">
 
 - Agáchate e inclínate de verdad: el personaje se agacha y se inclina contigo.
-- **Sentado:** menú VR > **Body** > **Play seated**, cuando ya estés sentado recto. El personaje sigue de pie.
+- **Sentado:** menú VR > **Settings** > **Body** > **Play seated**, cuando ya estés sentado recto. El personaje sigue de pie.
 - Da pasos de verdad: el personaje camina contigo hasta quedar otra vez bajo tu cabeza.
-- **Cuánto cuerpo ves:** menú VR > **Body** > **Body shown**: nada, solo las manos, solo los brazos, torso y brazos, o todo el cuerpo. La ropa no se recorta con ello.
+- **Cuánto cuerpo ves:** menú VR > **Settings** > **Body** > **Body shown**: nada, solo las manos, solo los brazos, torso y brazos, o todo el cuerpo. La ropa no se recorta con ello.
+- **¿Las manos no caen justo en los mandos?** Menú VR > **Settings** > **Body** > **Hands at real size** (apagado de fábrica) las mueve los 2 a 4 cm que hay entre el esqueleto del personaje y cómo lo dibuja el juego. *De momento solo está compilado: aún no se ha probado con unas gafas.*
 
 ### Teclado (con Bloq Num)
 
@@ -257,34 +258,40 @@ Las demás combinaciones de Ctrl o Mayús con el teclado numérico son pruebas d
 
 Se abre con **los dos sticks apretados medio segundo** o con **Ctrl + Alt + M**. Con un mando de Xbox es igual: sus dos sticks apretados, y después el stick izquierdo o la cruceta, A y B (un toque corto de los dos sticks sigue siendo el tiempo bala del juego, al soltarlos). Te mueves con el stick izquierdo o con la cruceta: arriba y abajo eligen una fila, izquierda y derecha cambian su valor. **A** elige y **B** vuelve atrás (en la primera página, B cierra el menú). En una fila que abre una página, derecha la abre e izquierda vuelve a la página anterior. Con el teclado: flechas, Intro y Retroceso. Con el menú abierto no andas. Los cambios se aplican al momento y se guardan solos. El menú está en inglés.
 
-La primera página tiene VR on, Recenter y una fila para cada página, en este orden:
+La primera página tiene lo que más se usa; cada página se abre en la fila con su nombre.
 
 | Página | Qué se ajusta |
 |---|---|
-| VR on | Activar o apagar la VR (como Num 0) |
-| Recenter | Hacia donde miras pasa a ser «el frente» (como Num 5) |
-| Sharp and smooth | Bloqueo de fotogramas (**Frame lock**), margen a los lados (**Room at the sides**), margen al girar (**Room when turning**) y margen arriba y abajo (**Room up and down**) |
-| Game | Coger cosas, lanzar con el brazo, puertas con la mano, escalar con las manos, comida del pecho y **Exit game** (salir del juego) |
-| Game > Vehicles | Altura del asiento (**Seat height**), asiento adelante (**Seat forward**), fondo lejano plano (**Flat far scenery**), volante con la mano, las dos manos en el volante, inclinarse en la moto, ocultar el torso si se inclina (**Hide torso on lean**) y giro con el paracaídas |
-| Weapons | Punto de mira, retroceso, balas rectas, mira telescópica y su aumento, cuchillos y bates |
-| Weapons > Weapon in hand | El arma que llevas: dónde queda en tu mano (adelante o atrás, arriba o abajo, derecha o izquierda) y cómo está girada (la boca arriba o abajo, hacia un lado, inclinada); **Back to normal** |
-| Weapons > Reloading | Recargar solo a mano, corredera, palanca, bomba, cartuchos de uno en uno, abrir los cañones, el cargador vacío cae, cargador en la mano, sonidos de recarga y anillos de ayuda |
-| Weapons > Holding them | Dos manos, culata virtual, arma larga a la espalda y dedos según el arma |
-| Body | **Calibrate** (altura y brazos), altura, largo de brazos, jugar sentado, cuánto cuerpo se ve (**Body shown**: nada, solo las manos, solo los brazos, torso y brazos, o todo), quitar la ropa (**Hide clothes**), el cuerpo te sigue, giro del cuerpo y su ángulo |
-| Camera | Primera o tercera persona a pie, con su distancia, altura y lado; lo mismo en vehículos (**Vehicle camera**, distancia y altura); la escena de los choques (**Crash cinematic**) |
-| HUD | El panel del HUD: distancia, tamaño, altura, seguir la mirada y brillo. Radar en la muñeca, ocultar la cruz de apuntar y tamaño del menú |
-| HUD > Radar on the dash | Radar en el salpicadero (sí / no), a la derecha, altura, adelante y tamaño |
-| Picture | Profundidad 3D y su fuerza, más relieve a lo lejos (**More depth far away**: más en la gente y las calles, más o menos igual en tus manos; de momento solo compilado), sin efectos de cámara (sin desenfoque de movimiento, profundidad de campo, viñeta ni aberración), escenas en 3D, distancia y ancho de la pantalla plana |
-| Picture > Advanced | Modo (automático, pantalla, VR), panel del HUD, tamaño de imagen, retardo, predicción, la cámara manda, agacharse e inclinarse y ocultar la cabeza |
-| Controllers | Controles (**Controls**: Motion o Gamepad), vibración, vibración según el arma, giro (suave, o a saltos de 15° a 90°), mirar atrás, mirar alrededor al correr (**Look while running**), pasos laterales, rueda de armas en 3D y zona muerta |
+| Primera página | **VR on** (como Num 0), **Recenter** (hacia donde miras pasa a ser «el frente», como Num 5), **Controls** (Motion o Gamepad), las páginas Picture, On foot, Vehicles y Settings, y **Exit game** (salir del juego) |
+| Picture | Profundidad 3D y su fuerza, más relieve a lo lejos (**More depth far away**), el centro nítido (**Sharp middle**) y dónde va la parte nítida (**Sharp part follows**) |
+| Picture > Size of the view | El ancho, el alto y la parte de arriba de la vista |
+| On foot | A pie: cámara (**Camera on foot**: primera o tercera persona), giro (suave, o a saltos de 15° a 90°), mirar atrás, el cuerpo sigue a la vista y mirar alrededor al correr |
+| On foot > Third person view | Distancia, altura y lado |
+| Vehicles | Cámara (**Camera in vehicles**: primera o tercera persona), altura del asiento, asiento adelante y viaje estable (**Steady ride**) |
+| Vehicles > Outside views | Distancia y altura de la tercera persona, vista al subir y bajar (**Getting in view**) y la escena de los choques (**Crash cinematic**) |
+| Vehicles > Body and steering | Ocultar el torso al subir y si se inclina, volante con la mano, las dos manos en el volante, inclinarse en la moto y giro con el paracaídas |
+| Settings | La lista de las páginas siguientes: lo que se ajusta una vez |
+| Settings > HUD and screens | Escenas en 3D, distancia y ancho de la pantalla plana y tamaño del menú |
+| ... > HUD panel | Distancia, tamaño, altura, seguir la mirada y brillo |
+| ... > Radar | Radar en la muñeca; radar en el salpicadero y su sitio: a la derecha, altura, adelante y tamaño |
+| Settings > Body | **Calibrate** (altura y brazos), altura, largo de brazos, jugar sentado, cuánto cuerpo se ve (**Body shown**) y las manos a su tamaño real (**Hands at real size**) |
+| Settings > Weapons | Dos manos, culata virtual y retroceso |
+| ... > Weapon in hand | El arma que llevas: dónde queda en tu mano y cómo está girada; **Back to normal** |
+| ... > Reloading | Recargar solo a mano, corredera, palanca, bomba, cartuchos de uno en uno y abrir los cañones |
+| ... > Aiming | Punto de mira, su opacidad y tamaño, ocultar la cruz de apuntar, mira telescópica y su aumento |
+| Settings > Hands | Coger cosas, lanzar con el brazo, cuchillos y bates, puertas con la mano, escalar con las manos y comida del pecho |
+| Settings > Controllers | Vibración, vibración según el arma, zona muerta y anillos de ayuda (**Guide lights**) |
+| Settings > Advanced | Cómo se enseña el juego (automático, pantalla, VR), el HUD en su panel, tamaño de imagen, ancho extra al girar, fondo lejano plano y rueda de armas en 3D |
 
-Algunas de estas páginas:
+Algunas de estas filas:
 
-- **Sharp and smooth** cambia anchura de la vista y fotogramas por segundo por una imagen más nítida y estable. **Frame lock** sujeta el juego a una parte entera del refresco de las gafas (la mitad, un tercio o un cuarto; un tercio de 90 Hz son 30): va más estable cuando el juego corre un poco más rápido que eso, y más lento cuando no. **Room at the sides** es cuánto más ancho de lo que ven tus ojos dibuja el juego hacia los lados: más bajo es más nítido, y por debajo de 1.00 los extremos quedan negros, como en unas gafas de buceo. **Room when turning** dibuja más ancho mientras giras la cabeza: más es menos negro en el borde en un giro rápido. Solo lo hace en los giros que lo necesitan, para que mirar despacio alrededor siga nítido; si **Room at the sides** está cerca de 1.00 puede asomar entonces algo de negro en el borde (`square_turn_need = false` en `vivr_host.toml`: en todos los giros). *De momento solo está compilado: aún no se ha probado con unas gafas.* **Room up and down** es lo mismo para la altura: por debajo de 1.00 sale negro arriba o abajo. `view_top` en `vivr_host.toml` (1.0; prueba 0.8) recorta solo por arriba. *De momento solo está compilado: aún no se ha probado con unas gafas.* `dlss_center_follow = "eyes"` ahí mismo lleva el recuadro nítido de `dlss_center` a donde miran tus ojos (antes, comparte el seguimiento ocular en SteamVR). *De momento solo está compilado: aún no se ha probado con unas gafas.*
-- **Game > Vehicles** es dónde quedan tus ojos en un vehículo y lo que hacen allí tus manos. Baja **Seat height** si miras por la parte de arriba del parabrisas, y después recentra.
-- **Game > Exit game** cierra el juego desde las gafas. Pregunta dos veces: pulsa A y otra vez A. El juego se cierra tal como está, así que guarda antes.
-- **Picture > Advanced** es solo para cuando algo se ve o funciona mal, y es mejor no tocarlo. **Picture size** es para cuando el mundo se mueve contigo o contra ti al girar la cabeza. **Delay** solo se usa cuando los fotogramas del juego llegan sin su postura de la cabeza: entonces, si la imagen tiembla, prueba de 0 a 3. Las escenas en 3D necesitan **Camera leads** y **Crouch and lean** encendidos.
-- **Body > Hide clothes** le quita la ropa al personaje mientras la VR está activa y se la vuelve a poner después. Todavía no funciona (mira [Status](../README.md#status)).
+- **Picture > Sharp middle** da todo el detalle a una parte de la imagen y menos a los bordes, con menos trabajo para la tarjeta gráfica. **Sharp part follows** dice dónde va esa parte: en el centro de la imagen, de frente o donde miras (para esto hace falta compartir el seguimiento de los ojos en SteamVR, en los ajustes de Steam Link).
+- **Picture > Size of the view > Width of the view** y **Height of the view** son cuánto dibuja el juego: 1.00 es lo que ven tus ojos. Más bajo es más nítido, y por debajo de 1.00 sale negro a los lados, o arriba y abajo. **Top of the view** recorta solo por arriba: prueba 0.80.
+- **Vehicles > Seat height:** bájalo si miras por la parte de arriba del parabrisas, y después recentra.
+- **Exit game** cierra el juego desde las gafas. Pregunta dos veces: pulsa A y, un momento después, otra vez A. El juego se cierra tal como está, así que guarda antes.
+- **Settings > Advanced** es solo para cuando algo se ve o funciona mal, y es mejor no tocarlo. **Picture size** es para cuando el mundo se mueve contigo o contra ti al girar la cabeza. **Extra width in turns** dibuja más ancho mientras giras rápido la cabeza, y solo en los giros que lo necesitan (`square_turn_need = false` en `vivr_host.toml`: en todos): más es menos negro en el borde.
+
+Los ajustes que nadie cambia mientras juega no tienen fila y siguen en los archivos: en `vivr_host.toml`, `fps_lock`, `delay_frames` y `predict_ms`; en `vivr.toml`, `sharp` (sin efectos de cámara), `no_spread`, `hide_clothes` (todavía no funciona, mira [Status](../README.md#status)), `body_lean`, `turn_body`, `turn_angle`, `strafe`, `head_hide`, `head_position`, `camera_lead`, `mag_drops`, `mag_show`, `reload_sounds`, `gun_fingers` y `gun_on_back`. Casi todos están también en el lanzador. Si habías cambiado en el menú uno de los de la segunda lista, está en `settings.toml`, que es el que manda: cámbialo ahí. La tercera persona y las escenas en 3D necesitan `head_position` y `camera_lead` encendidos, como vienen.
 
 El radar en el salpicadero y **Flat far scenery** de momento solo están compilados: aún no se han probado con unas gafas.
 
@@ -316,7 +323,7 @@ Todo lo que en esta guía se hace con un agarre como mano (fundas, cargadores, p
 | Mando | En el juego |
 |---|---|
 | Stick izquierdo | Andar (hacia donde miras; de lado y hacia atrás andas sin girarte) |
-| Stick derecho | Girar (suave, o a saltos si lo pones en el menú). Hacia atrás: media vuelta (menú VR > **Controllers** > **Look back**) |
+| Stick derecho | Girar (suave, o a saltos si lo pones en el menú). Hacia atrás: media vuelta (menú VR > **On foot** > **Look back**) |
 | Gatillo derecho | Disparar (RT) |
 | Gatillo izquierdo | Apuntar (LT) |
 | A, X, Y | A, X, Y del mando (X e Y están en el mando izquierdo) |
@@ -382,12 +389,12 @@ Los de este proyecto están en el README, en [Status](../README.md#status) y en 
 | No se ve nada en las gafas | Ponte las gafas y conéctalas con Steam Link antes de abrir el juego. Comprueba que SteamVR es el runtime de OpenXR activo (ajustes de SteamVR) y que `vivr_host.dll` está en la carpeta de mods del emulador. |
 | Los mandos no hacen nada | Ten las gafas puestas y cierra el menú de Steam: con él abierto el juego se ve pero no recibe los mandos. En VODKA, puede que el emulador lea los mandos con `SDL3.dll`: ábrelo con el lanzador o con `play_vr_vodka.cmd`, o define la variable de entorno `LARP_SDL=0` (VODKA 0.7.7 o posterior), o saca `SDL3.dll` de la carpeta de VODKA. |
 | La imagen tiembla o se ve doble | Apaga la generación de fotogramas en el emulador (F10). |
-| Todo parece demasiado grande o con zoom | Menú VR > **Picture** > **3D depth** (necesita DLSS como escalador del emulador). Si el mundo se mueve contigo o contra ti al girar la cabeza: **Picture** > **Advanced** > **Picture size**. |
-| La imagen se ve blanda, o los extremos quedan negros | Menú VR > **Sharp and smooth** > **Room at the sides**: bájalo para una imagen más nítida; por debajo de 1.00 los extremos quedan negros. |
-| En un vehículo miras por la parte de arriba del parabrisas | Menú VR > **Game** > **Vehicles** > **Seat height**: bájalo y después recentra. |
-| Las manos o el cuerpo no te cuadran | Menú VR > **Body** > **Calibrate**, y luego ajusta **Body** > **Arm length** con una cinta métrica. |
+| Todo parece demasiado grande o con zoom | Menú VR > **Picture** > **3D depth** (necesita DLSS como escalador del emulador). Si el mundo se mueve contigo o contra ti al girar la cabeza: **Settings** > **Advanced** > **Picture size**. |
+| La imagen se ve blanda, o los extremos quedan negros | Menú VR > **Picture** > **Size of the view** > **Width of the view**: bájalo para una imagen más nítida; por debajo de 1.00 los extremos quedan negros. |
+| En un vehículo miras por la parte de arriba del parabrisas | Menú VR > **Vehicles** > **Seat height**: bájalo y después recentra. |
+| Las manos o el cuerpo no te cuadran | Menú VR > **Settings** > **Body** > **Calibrate**, y luego ajusta allí **Arm length** con una cinta métrica. |
 | La vista mira hacia otro lado | Menú VR > **Recenter**, o Num 5. |
-| Te mareas | Menú VR > **Controllers** > **Turn**: giro a saltos. Ten los fotogramas por segundo del juego tan altos como puedas. |
+| Te mareas | Menú VR > **On foot** > **Turn**: giro a saltos. Menú VR > **Vehicles** > **Steady ride**: **High**. Ten los fotogramas por segundo del juego tan altos como puedas. |
 | El juego se ha cerrado | Guarda `vivr_host.log` y `vivr.log` (mira abajo). |
 
 Hay más, visto en el montaje de este proyecto, en el apartado [Troubleshooting](../README.md#troubleshooting) del README.

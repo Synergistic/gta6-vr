@@ -107,7 +107,7 @@ impl Why {
         match self {
             Why::NoPed => "the player's character is not the one the camera is on",
             Why::LarpVr => "larpvr_view is on: larp-vr moves the view itself",
-            Why::Settings => "it needs camera_lead and head_position on (VR menu > Picture > Advanced: Camera leads, Crouch and lean)",
+            Why::Settings => "it needs camera_lead and head_position on (one of them is false in settings.toml or vivr.toml)",
             Why::Placed => "it needs the camera attached to the character (head_move is coord)",
             Why::NoHook => "the picture's hook is not in",
             Why::Unchecked => "the picture's frames are not checked as the camera's (yet)",
@@ -116,8 +116,8 @@ impl Why {
 }
 
 /// For the VR menu, when the view from behind is chosen, on foot or in a vehicle (`third`: either
-/// of them), or a setting it needs is turned off while it is: what the player must turn on for
-/// it, by the rows' names. `None`: nothing.
+/// of them): what the player must turn on for
+/// it, by the settings' names (they have no row). `None`: nothing.
 pub const fn menu_notice(
     third: bool,
     camera_lead: bool,
@@ -126,9 +126,9 @@ pub const fn menu_notice(
     if !third || (camera_lead && head_position) {
         None
     } else if !head_position {
-        Some("VR: Third person needs Picture > Advanced > Crouch and lean on")
+        Some("VR: Third person needs head_position = true in settings.toml")
     } else {
-        Some("VR: Third person needs Picture > Advanced > Camera leads on")
+        Some("VR: Third person needs camera_lead = true in settings.toml")
     }
 }
 
@@ -343,16 +343,16 @@ mod tests {
         // First person, or all it needs is on: nothing to say.
         assert_eq!(menu_notice(false, false, false), None);
         assert_eq!(menu_notice(true, true, true), None);
-        // Else the row to turn on is named.
+        // Else the setting to turn on is named.
         assert!(menu_notice(true, true, false)
             .unwrap()
-            .contains("Crouch and lean"));
+            .contains("head_position"));
         assert!(menu_notice(true, false, true)
             .unwrap()
-            .contains("Camera leads"));
+            .contains("camera_lead"));
         assert!(menu_notice(true, false, false)
             .unwrap()
-            .contains("Crouch and lean"));
+            .contains("head_position"));
     }
 
     #[test]

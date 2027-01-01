@@ -158,9 +158,6 @@ static EMPTY: AtomicBool = AtomicBool::new(false);
 static DROPS: AtomicBool = AtomicBool::new(true);
 /// Since when there is no round in it (us; 0: there is).
 static EMPTY_US: AtomicU64 = AtomicU64::new(0);
-pub fn drops_on() -> bool {
-    DROPS.load(Ordering::Relaxed)
-}
 pub fn set_drops(on: bool) {
     DROPS.store(on, Ordering::Relaxed);
 }
