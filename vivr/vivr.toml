@@ -327,9 +327,10 @@ veh_entry_path = false
 # nothing changes for the hand that holds it.
 arms_in_vehicle = false
 # With arms_in_vehicle, while you drive: the game's idle gestures (a hand to the lap, to the gear
-# lever) are switched off, by the game's own switch for them, so a hand on the wheel stays
-# there. true leaves them to play. Steering, the gun, the radio and being hit are not idle
-# gestures and play as ever.
+# lever) are switched off, by the game's own switch for them. true leaves them to play.
+# Steering, starting the car, the gun, the radio and being hit are not idle gestures and play as
+# ever; a hand may still leave the wheel for a gesture that switch does not cover (the log says
+# so: "left its place at the wheel with NOTHING steering").
 veh_hand_idles = false
 # Being tested. Seated in a car or a lorry, first person, with the motion controllers: the
 # character's trunk leans back by this much (metres at the head, 0.10 to 0.25; 0 = off), so its

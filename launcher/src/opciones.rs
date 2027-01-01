@@ -181,7 +181,7 @@ pub static PAGINAS: &[Pagina] = &[
                     ("Bordes quietos", "Steady edges"),
                     ("En pruebas: con Bordes tranquilos, quita el temblor del aire junto a los postes. 0 lo apaga; prueba 0,85.", "Being tested: with Calm edges, takes away the hot-air shimmer beside poles. 0 is off; try 0.85.")).con(Con::Normal),
                 op(&["stereo_whole"], G, Tipo::Lista(&[
-                        (("No", "Off"), 0.0, "0|off"), (("Reflejado", "Mirrored"), 1.0, "1"), (("Repetido", "Repeated"), 2.0, "2"), (("Como el relleno", "As the filling"), 3.0, "3")]), 0.0,
+                        (("No", "Off"), 0.0, "0|off"), (("Reflejado", "Mirrored"), 1.0, "1"), (("Estirado", "Stretched"), 2.0, "2"), (("Como el relleno", "As the filling"), 3.0, "3")]), 0.0,
                     ("Fondo sin deformar", "Straight background"),
                     ("En pruebas: lo que hay detrás de algo cercano no se estira junto a su borde; los bordes tiemblan algo más. En lugar de Bordes tranquilos y Bordes quietos.", "Being tested: what is behind a near thing is no longer stretched beside its edge; edges shimmer a little more. In place of Calm edges and Steady edges.")).con(Con::Normal),
                 op(&["move_between"], G, Tipo::Lista(&[
@@ -589,7 +589,7 @@ pub static PAGINAS: &[Pagina] = &[
                     ("Al subir a un vehículo los brazos son los del personaje (la puerta, el puente) hasta que se sienta a conducir.", "Getting into a vehicle the arms are the character's own (the door, the hotwire) until it sits and drives.")),
                 op(&["veh_hand_idles"], M, SI, OFF,
                     ("Gestos del juego al volante", "The game's idle gestures at the wheel"),
-                    ("Con las manos libres en el coche: deja que el juego lleve una mano al regazo cuando quiera. Apagado, las manos se quedan en el volante.", "With the grip toggle in a car: lets the game take a hand to the lap when it likes. Off, the hands stay on the wheel.")),
+                    ("Con las manos libres en el coche: deja que el juego lleve una mano al regazo cuando quiera. Apagado, el mod desactiva esos gestos (puede quedar alguno).", "With the grip toggle in a car: lets the game take a hand to the lap when it likes. Off, those gestures are switched off (one may still play).")),
                 op(&["arms_in_vehicle"], M, SI, OFF,
                     ("El agarre suelta la mano (en pruebas)", "A grip frees the hand (being tested)"),
                     ("En un vehículo, una pulsación corta del agarre deja esa mano seguir a su mando; otra la devuelve al volante. Mantenerlo sigue sacando la pistola.", "In a vehicle a short press of a grip lets that hand follow its controller; another puts it back on the wheel. Holding it still takes the pistol.")),

@@ -3169,14 +3169,15 @@ struct Frame {
     /// the hand go to its controller or puts it back on the wheel. And what the log was last
     /// told of that.
     car_taps: [car::HandTap; 2],
-    /// (`veh_hand_idles`) Whether each of the game's own hands was on the wheel at the last
-    /// call, and the lines written of one leaving it.
     /// (car.rs `SeatSign`) The character's own sign of sitting: what it last said, and when.
     seat_sign: car::SeatSign,
     seat_sign_now: (bool, bool),
     seat_sign_us: u64,
-    own_on_rim: [bool; 2],
-    rim_notes: u32,
+    /// (`veh_hand_idles`, car.rs `RimWatch`) Each of the game's own hands at the wheel, the lines
+    /// written of one leaving its place, and the vehicle's heading at the last call (radians, us).
+    rim: [car::RimWatch; 2],
+    rim_lines: car::RimLines,
+    rim_heading: (f32, u64),
     car_free_told: [bool; 2],
     /// 0.9.193: how high the left hand is from the seat's eye point (m), and whether it held the
     /// wheel and had its grip closed at the last look (for the log).
@@ -3566,8 +3567,9 @@ impl Frame {
             seat_sign: car::SeatSign::NEW,
             seat_sign_now: (false, false),
             seat_sign_us: 0,
-            own_on_rim: [false; 2],
-            rim_notes: 0,
+            rim: [car::RimWatch::NEW; 2],
+            rim_lines: car::RimLines::NEW,
+            rim_heading: (0.0, 0),
             car_free_told: [false; 2],
             left_up: None,
             left_was: [false; 2],
@@ -5166,32 +5168,13 @@ impl Frame {
         // (`veh_hand_idles`) Driving with the hands the game's: its idle gestures (a hand to
         // the lap, to the gear lever, out of the window) are switched off by the game's own
         // attributes, as on foot (pose.rs `idle_tick`). What a hand then still does away from
-        // the wheel is written down a few times: that says whether the switch is enough.
+        // its place is written down with what steered meanwhile (car.rs `RimWatch`).
         let keeps =
             !t.on_foot && t.drives && self.config.arms_in_vehicle && !self.config.veh_hand_idles;
         if keeps {
             pose::block_car_idles(now_us);
         }
-        for k in 0..2 {
-            let on = car::own_on_wheel(own[k]);
-            let was = core::mem::replace(&mut self.own_on_rim[k], on);
-            let games = keeps && !t.armed && !self.car_taps[k].free();
-            if games && was && !on && own[k].is_finite() && self.rim_notes < 12 {
-                self.rim_notes += 1;
-                self.car_say(alloc::format!(
-                    "veh_hand_idles: the game took its {} hand off the wheel, to ({:.2}, {:.2}, {:.2}) from the eyes (its idle gestures are {})",
-                    ["left", "right"][k],
-                    own[k].x,
-                    own[k].y,
-                    own[k].z,
-                    if pose::idles_blocked() {
-                        "switched off"
-                    } else {
-                        "not switched off: the switch was not found"
-                    },
-                ));
-            }
-        }
+        self.rim_look(now_us, t, keeps, eyes);
         let place = car::Place::CAR.with(own);
         let quiet = holster::car_quiet(now_us);
         let at = at.filter(|v| t.drives && !vrmenu::is_open() && car::may_take(t.armed, quiet, *v));
@@ -5203,6 +5186,82 @@ impl Frame {
             self.car_say(alloc::format!(
                 "the left hand is at the wheel: ({:.2}, {:.2}, {:.2}) from the eyes; the game's own hands at ({:.2}, {:.2}, {:.2}) and ({:.2}, {:.2}, {:.2})",
                 at.x, at.y, at.z, l.x, l.y, l.z, r.x, r.y, r.z
+            ));
+        }
+    }
+
+    /// (`veh_hand_idles`) For the log: the game's own hands that leave their place at the wheel
+    /// (car.rs `RimWatch`), seated and on no way into the seat. Nothing is moved here.
+    fn rim_look(&mut self, now_us: u64, t: Target, keeps: bool, eyes: Vec3) {
+        if !keeps || t.armed || self.entry.is_some() || !self.car.settled(now_us) {
+            self.rim = [car::RimWatch::NEW; 2];
+            self.rim_heading.1 = 0;
+            if t.on_foot {
+                if let Some([quiet, steered]) = self.rim_lines.end_ride() {
+                    self.car_say(alloc::format!(
+                        "veh_hand_idles: in this ride the game's hands left their place at the wheel {quiet} times with nothing steering and {steered} times with the steering"
+                    ));
+                }
+            }
+            return;
+        }
+        // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
+        let (heading, speed) = unsafe {
+            (
+                viper_rt::engine::heading(t.ped),
+                viper_rt::engine::velocity(t.ped).map_or(f32::NAN, |v| v.length()),
+            )
+        };
+        let (was, at) = core::mem::replace(&mut self.rim_heading, (heading, now_us.max(1)));
+        let dt = now_us.saturating_sub(at) as f32 / 1e6;
+        let turn = if at != 0 && (0.005..0.2).contains(&dt) {
+            snap::wrap(heading - was) / dt
+        } else {
+            0.0
+        };
+        let steering = car::Steering {
+            stick: control_now(viper::controls::MOVE_LR),
+            turn,
+        };
+        let own = pose::own_hands();
+        for k in 0..2 {
+            if self.car_taps[k].free() || !pose::own_hand_now(k, now_us) {
+                self.rim[k] = car::RimWatch::NEW;
+                continue;
+            }
+            let Some(a) = self.rim[k].step(now_us, own[k], steering) else {
+                continue;
+            };
+            if !self.rim_lines.take(a.steered, now_us) {
+                continue;
+            }
+            let (from, far, other) = (a.usual - eyes, a.far - eyes, own[1 - k] - eyes);
+            self.car_say(alloc::format!(
+                "veh_hand_idles: the game's {} hand left its place at the wheel {} (stick {:.2}, the vehicle turning {:.0} deg/s at most, {speed:.1} m/s now): from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2}) from the eyes, {:.1} s, {}; the other hand at ({:.2}, {:.2}, {:.2}); idle gestures {}",
+                ["left", "right"][k],
+                if a.steered {
+                    "with the steering"
+                } else {
+                    "with NOTHING steering"
+                },
+                a.stick,
+                a.turn.to_degrees(),
+                from.x,
+                from.y,
+                from.z,
+                far.x,
+                far.y,
+                far.z,
+                a.us as f32 / 1e6,
+                if a.back { "and back" } else { "still away" },
+                other.x,
+                other.y,
+                other.z,
+                if pose::idles_blocked() {
+                    "switched off"
+                } else {
+                    "not switched off: the switch was not found"
+                },
             ));
         }
     }
@@ -5715,7 +5774,13 @@ impl Frame {
             let veh = self.ride_veh;
             let inside = self.car.is_inside() && viper_rt::engine::plausible(veh);
             let learnt = inside.then(|| self.seats.of(ride::model(veh))).flatten();
-            self.seat_sign_now = self.seat_sign.step(now_us, head.filter(|_| inside), learnt);
+            self.seat_sign_now = self.seat_sign.step(
+                now_us,
+                head.filter(|_| inside),
+                learnt,
+                self.ride == ride::Ride::Other,
+                car::engine_on(),
+            );
             self.seat_sign_us = now_us;
         }
         // The head is not followed (the way it was) for a getting in the view goes or went
@@ -6840,6 +6905,7 @@ impl Frame {
             // or off, once the task of getting in is over; not known, the time limits end it.
             settled: sign.0 && !task,
             low: sign.1 && !car::engine_on(),
+            engine: car::engine_on(),
         };
         let busy = self.entry_arms.step(seen, now_us);
         control::set_busy(busy && cfg.veh_entry_arms);
@@ -6848,12 +6914,20 @@ impl Frame {
         car::set_entry_unseen(busy && cfg.veh_entry_unseen && !self.third, now_us);
         // (A note for the timer: nothing is written here.)
         if let Some((us, end)) = self.entry_arms.take() {
-            if self.entry_arms_lines < 12 {
+            if self.entry_arms_lines < 24 {
                 self.entry_arms_lines += 1;
+                let (head, seat) = self.seat_sign.told();
+                let seat = seat.map_or(String::from("no seat's place known"), |p| {
+                    alloc::format!("the seat's place ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z)
+                });
                 self.car_say(alloc::format!(
-                    "getting in took {:.1} s, from its first sign {} (veh_entry_arms: the arms are the game's own meanwhile; veh_entry_unseen: the character is not drawn)",
+                    "getting in took {:.1} s, from its first sign {} (veh_entry_arms: the arms are the game's own meanwhile; veh_entry_unseen: the character is not drawn); the head at ({:.2}, {:.2}, {:.2}), {seat}, the engine {}",
                     us as f32 / 1e6,
-                    car::arms_end_word(end)
+                    car::arms_end_word(end),
+                    head.x,
+                    head.y,
+                    head.z,
+                    if car::engine_on() { "on" } else { "off" }
                 ));
             }
         }

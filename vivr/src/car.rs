@@ -751,12 +751,16 @@ pub fn fading(now_us: u64) -> bool {
 /// says when: the engine runs, or it is a passenger). Given up at the door (the task ends) it is
 /// over at once. In the seat no task tells the wires of a hotwire from sitting there (46, 153
 /// and 156 run with the engine on too; that hotwire took 5.3 s): with the engine still off it
-/// ends after [`ARMS_SEAT_US`], and whatever happens after [`ARMS_MOST_US`] at the door or in
+/// ends after [`ARMS_SEAT_US`] ([`ARMS_WIRES_US`] while the head is seen bent to them), and whatever happens after [`ARMS_MOST_US`] at the door or in
 /// the seat. If the task cannot be asked, it begins in the seat.
 const ARMS_PRESS_US: u64 = 8_000_000;
 const ARMS_SEAT_US: u64 = 10_000_000;
-/// A bend to the wires this long (us) after it sat is the same getting in.
-const ARMS_BEND_US: u64 = 6_000_000;
+/// Still bent to the wires by then, it goes on until this long (us) in the seat.
+const ARMS_WIRES_US: u64 = 15_000_000;
+/// A bend to the wires this long (us) after it sat is the same getting in, while the engine has
+/// not run since (the player says when the car is started), and this many times in a ride.
+const ARMS_BEND_US: u64 = 30_000_000;
+const ARMS_BENDS: u8 = 3;
 const ARMS_MOST_US: u64 = 25_000_000;
 /// Calls further apart than this (us) are not one getting in.
 const ARMS_GAP_US: u64 = 1_000_000;
@@ -772,7 +776,9 @@ pub fn arms_end_word(end: u8) -> &'static str {
     match end {
         ARMS_SEATED => "until the character sat as it drives",
         ARMS_GIVEN_UP => "until getting in was given up at the door",
-        ARMS_ENGINE_OFF => "until 10 s in the seat without sitting upright",
+        ARMS_ENGINE_OFF => {
+            "until 10 s (15 s bent to the wires) in the seat without sitting upright"
+        }
         ARMS_LONG => "until it took too long (25 s)",
         ARMS_OUT => "until the character was out again",
         _ => "-",
@@ -784,11 +790,17 @@ pub fn arms_end_word(end: u8) -> &'static str {
 /// engine was the wrong sign of sitting. This is the character's own: its head (the ped's axes,
 /// read though it is not drawn) upright at the seat's place for [`SIT_US`]. The seat's place is
 /// the one learnt for the model; for a model not ridden yet, where the head first stays still
-/// for [`SIT_US`] (so a character that bends to the wires without sitting first is taken to
-/// sit there: only the first ride in a model). Bent: the head down or ahead and down from that
-/// place for [`BEND_US`] (the wires), until it is up again.
+/// for [`SIT_US`]. Bent: the head down or ahead and down from that place for [`BEND_US`] (the
+/// wires), until it is up again.
+///
+/// (Run 42, a hotwire in a model not ridden yet: the character was drawn again 1.9 s after it was
+/// in, and not put away for the wires, though the view's own way (`Entry`) did see it bend. Such
+/// a head, still down at the wires, had been taken for the seat's place.) For a model not ridden
+/// yet a head that is bent seen from a typical seat ([`SEAT_USUAL`]) is at the wires, not in the
+/// seat: in a car, until the engine has run for [`RISE_US`] (then it is a low seat).
 pub const SIT_US: u64 = 400_000;
-const BEND_US: u64 = 300_000;
+const BEND_US: u64 = 150_000;
+const RISE_US: u64 = 2_500_000;
 /// Upright is no further than this (m) from the seat's place; still is within this (m).
 const SIT_NEAR_M: f32 = 0.25;
 const SIT_STILL_M: f32 = 0.03;
@@ -801,6 +813,8 @@ pub struct SeatSign {
     up_us: u64,
     low_us: u64,
     low: bool,
+    /// Since when (us) the engine is seen running (0: it is not).
+    engine_us: u64,
     last_us: u64,
 }
 
@@ -812,8 +826,14 @@ impl SeatSign {
         up_us: 0,
         low_us: 0,
         low: false,
+        engine_us: 0,
         last_us: 0,
     };
+
+    /// For the log: where the head last stayed (within [`SIT_STILL_M`]), and the seat's place.
+    pub fn told(&self) -> (Vec3, Option<Vec3>) {
+        (self.still_at, self.place)
+    }
 
     fn bent(h: Vec3, p: Vec3, k: f32) -> bool {
         let (down, ahead) = (p.z - h.z, h.y - p.y);
@@ -821,8 +841,16 @@ impl SeatSign {
     }
 
     /// One call in a vehicle: the head (`None`: not in one, or not read) and the model's learnt
-    /// seat. Gives (sits upright, bent to the wires).
-    pub fn step(&mut self, now_us: u64, head: Option<Vec3>, learnt: Option<Vec3>) -> (bool, bool) {
+    /// seat; `car`: it is one (not a bike, whose rider leans ahead anyway); `engine`: it runs.
+    /// Gives (sits upright, bent to the wires).
+    pub fn step(
+        &mut self,
+        now_us: u64,
+        head: Option<Vec3>,
+        learnt: Option<Vec3>,
+        car: bool,
+        engine: bool,
+    ) -> (bool, bool) {
         let gap = self.last_us != 0 && now_us.saturating_sub(self.last_us) > ARMS_GAP_US;
         let Some(h) = head.filter(|h| h.is_finite() && !gap) else {
             *self = SeatSign::NEW;
@@ -834,24 +862,33 @@ impl SeatSign {
             self.still_at = h;
             self.still_us = now_us.max(1);
         }
-        let place = match learnt.filter(|p| p.is_finite()).or(self.place) {
-            Some(p) => p,
-            None if now_us.saturating_sub(self.still_us) >= SIT_US => {
-                // (It has sat there that long already.)
-                self.up_us = self.still_us;
-                h
-            }
-            None => return (false, false),
-        };
-        self.place = Some(place);
-        if !Self::bent(h, place, 1.0) {
+        if !engine {
+            self.engine_us = 0;
+        } else if self.engine_us == 0 {
+            self.engine_us = now_us.max(1);
+        }
+        let learnt = learnt.filter(|p| p.is_finite());
+        let wires = car
+            && learnt.is_none()
+            && (self.engine_us == 0 || now_us.saturating_sub(self.engine_us) < RISE_US)
+            && Self::bent(h, SEAT_USUAL, 1.0);
+        if learnt.is_some() {
+            self.place = learnt;
+        } else if self.place.is_none() && !wires && now_us.saturating_sub(self.still_us) >= SIT_US {
+            // (It has sat there that long already.)
+            self.place = Some(h);
+            self.up_us = self.still_us;
+        }
+        let bent = |k: f32| self.place.is_some_and(|p| Self::bent(h, p, k));
+        let (low, half) = (wires || bent(1.0), wires || bent(0.5));
+        if !low {
             self.low_us = 0;
         } else if self.low_us == 0 {
             self.low_us = now_us.max(1);
         } else if now_us.saturating_sub(self.low_us) >= BEND_US {
             self.low = true;
         }
-        let up = !Self::bent(h, place, 0.5) && (h - place).length() <= SIT_NEAR_M;
+        let up = !half && self.place.is_some_and(|p| (h - p).length() <= SIT_NEAR_M);
         if !up {
             self.up_us = 0;
         } else if self.up_us == 0 {
@@ -878,6 +915,8 @@ pub struct ArmsSeen {
     pub settled: bool,
     /// The character is bent to the wires ([`SeatSign`]) with the engine off.
     pub low: bool,
+    /// The engine runs.
+    pub engine: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -889,9 +928,11 @@ pub struct EntryArms {
     since_us: u64,
     in_us: u64,
     last_us: u64,
-    /// When it last ended seated (us; 0: not in this ride): a bend to the wires within
-    /// [`ARMS_BEND_US`] of that is the same getting in, and it goes on until it sits up.
+    /// When it last ended seated (us; 0: not in this ride, or the engine has run since): a bend
+    /// to the wires within [`ARMS_BEND_US`] of that is the same getting in, and it goes on until
+    /// it sits up. And how many of those there were in this ride.
     sat_us: u64,
+    bends: u8,
     done: Option<(u64, u8)>,
 }
 
@@ -904,6 +945,7 @@ impl EntryArms {
         in_us: 0,
         last_us: 0,
         sat_us: 0,
+        bends: 0,
         done: None,
     };
 
@@ -931,19 +973,28 @@ impl EntryArms {
         }
         if gap || !s.inside {
             self.sat_us = 0;
+            self.bends = 0;
+        } else if s.engine {
+            self.sat_us = 0;
         }
         // (Out of a vehicle with the button still down is no press.)
         let edge = s.pressed && !self.was_pressed && !s.inside;
         self.was_pressed = s.pressed || s.inside;
         let since = |t: u64| now_us.saturating_sub(t);
+        let seat_us = if s.low { ARMS_WIRES_US } else { ARMS_SEAT_US };
         match self.state {
             0 => {
                 if edge {
                     self.state = 1;
                     self.press_us = now_us;
-                } else if s.low && self.sat_us != 0 && since(self.sat_us) < ARMS_BEND_US {
+                } else if s.low
+                    && self.sat_us != 0
+                    && since(self.sat_us) < ARMS_BEND_US
+                    && self.bends < ARMS_BENDS
+                {
                     // It sat for a moment and bends to the wires now: still getting in.
                     self.state = 2;
+                    self.bends += 1;
                     self.sat_us = 0;
                     self.since_us = now_us;
                     self.in_us = now_us.max(1);
@@ -974,7 +1025,7 @@ impl EntryArms {
                     if s.settled {
                         self.end(ARMS_SEATED, now_us);
                         self.sat_us = now_us.max(1);
-                    } else if !s.task && since(self.in_us) > ARMS_SEAT_US {
+                    } else if !s.task && since(self.in_us) > seat_us {
                         self.end(ARMS_ENGINE_OFF, now_us);
                     } else if since(self.in_us) > ARMS_MOST_US {
                         self.end(ARMS_LONG, now_us);
@@ -1136,6 +1187,183 @@ pub fn own_on_wheel(h: Vec3) -> bool {
         && h.x.abs() <= OWN_SIDE_M
         && (0.0..=WHEEL_AHEAD_M[1]).contains(&h.y)
         && (OWN_LOW_M..=WHEEL_UP_M[1]).contains(&h.z)
+}
+
+/// (`veh_hand_idles`, run 42: "hands definitely came off the wheel for game animations") For the
+/// log only: one of the game's own hands that goes away from where it usually is at the wheel,
+/// with what the steering did meanwhile. The wrist's place alone does not say which it is:
+/// [`own_on_wheel`] has the top of the rim at its upper edge (-0.08 m), where steering most likely
+/// takes the left hand (that would be most of run 42's lines), and a hand on the lap inside its box. A hand that goes
+/// away with no steering before or during it is a gesture; until that is seen in a log no hand is
+/// held here against the game's.
+///
+/// Away from this far (m) from its usual place, back within this; shorter than this (us) is
+/// nothing; told as it is after this long (us), and its usual place is then the new one.
+const RIM_AWAY_M: f32 = 0.10;
+const RIM_BACK_M: f32 = 0.06;
+const RIM_LEAST_US: u64 = 300_000;
+const RIM_MOST_US: u64 = 8_000_000;
+/// Its usual place goes to where it is over this (s), while nothing steers.
+const RIM_TAU_S: f32 = 2.0;
+/// Steering: the stick this far over, or the vehicle turning this fast (radians a second); and
+/// it counts for this long (us) after (the wheel comes back by itself).
+const RIM_STICK: f32 = 0.15;
+const RIM_TURN: f32 = 0.10;
+const RIM_AFTER_US: u64 = 1_500_000;
+
+/// What the steering does at one call.
+#[derive(Clone, Copy, Debug)]
+pub struct Steering {
+    /// The stick to the sides (-1 to 1), as the game's own movement input reads it.
+    pub stick: f32,
+    /// The vehicle turns this fast (radians a second, left positive).
+    pub turn: f32,
+}
+
+/// One time away from the usual place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RimAway {
+    pub usual: Vec3,
+    pub far: Vec3,
+    pub us: u64,
+    /// It came back (else: still away after [`RIM_MOST_US`]).
+    pub back: bool,
+    /// Something steered shortly before or meanwhile; the most of each, with its sign.
+    pub steered: bool,
+    pub stick: f32,
+    pub turn: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RimWatch {
+    usual: Option<Vec3>,
+    last_us: u64,
+    /// When something last steered (us; 0: not seen).
+    push_us: u64,
+    /// Away since (us; 0: it is not).
+    since: u64,
+    far: Vec3,
+    steered: bool,
+    stick: f32,
+    turn: f32,
+}
+
+impl RimWatch {
+    pub const NEW: RimWatch = RimWatch {
+        usual: None,
+        last_us: 0,
+        push_us: 0,
+        since: 0,
+        far: Vec3::new(0.0, 0.0, 0.0),
+        steered: false,
+        stick: 0.0,
+        turn: 0.0,
+    };
+
+    /// One call with the hand the game's own, at `hand` (the ped's axes). One time away, once,
+    /// when it is over.
+    pub fn step(&mut self, now_us: u64, hand: Vec3, s: Steering) -> Option<RimAway> {
+        let dt = now_us.saturating_sub(self.last_us);
+        if !hand.is_finite() || (self.last_us != 0 && dt > ARMS_GAP_US) {
+            *self = RimWatch::NEW;
+            return None;
+        }
+        self.last_us = now_us.max(1);
+        let ok = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let (stick, turn) = (ok(s.stick), ok(s.turn));
+        if stick.abs() >= RIM_STICK || turn.abs() >= RIM_TURN {
+            self.push_us = now_us.max(1);
+        }
+        let steers = self.push_us != 0 && now_us.saturating_sub(self.push_us) < RIM_AFTER_US;
+        let usual = *self.usual.get_or_insert(hand);
+        let off = (hand - usual).length();
+        if self.since == 0 {
+            if off <= RIM_AWAY_M {
+                if !steers {
+                    let k = 1.0 - libm::expf(-(dt as f32 / 1e6).min(0.1) / RIM_TAU_S);
+                    self.usual = Some(usual + (hand - usual) * k);
+                }
+                return None;
+            }
+            self.since = now_us.max(1);
+            self.far = hand;
+            (self.steered, self.stick, self.turn) = (false, 0.0, 0.0);
+        }
+        self.steered |= steers;
+        if stick.abs() > self.stick.abs() {
+            self.stick = stick;
+        }
+        if turn.abs() > self.turn.abs() {
+            self.turn = turn;
+        }
+        if off > (self.far - usual).length() {
+            self.far = hand;
+        }
+        let us = now_us.saturating_sub(self.since);
+        let back = off < RIM_BACK_M;
+        if !back && us < RIM_MOST_US {
+            return None;
+        }
+        self.since = 0;
+        if !back {
+            self.usual = Some(hand);
+        }
+        (us >= RIM_LEAST_US).then_some(RimAway {
+            usual,
+            far: self.far,
+            us,
+            back,
+            steered: self.steered,
+            stick: self.stick,
+            turn: self.turn,
+        })
+    }
+}
+
+/// How many of those lines are written: so many in one ride, further apart than this (us) and so
+/// many in a session, for the ones without steering (first) and with it, so that neither the
+/// first car nor the steering uses up the lines of the rest.
+const RIM_LINES: [u32; 2] = [12, 4];
+const RIM_APART_US: u64 = 5_000_000;
+const RIM_SESSION: [u32; 2] = [96, 32];
+
+#[derive(Clone, Copy, Debug)]
+pub struct RimLines {
+    ride: [u32; 2],
+    session: [u32; 2],
+    last_us: [u64; 2],
+    seen: [u32; 2],
+}
+
+impl RimLines {
+    pub const NEW: RimLines = RimLines {
+        ride: [0; 2],
+        session: [0; 2],
+        last_us: [0; 2],
+        seen: [0; 2],
+    };
+
+    /// One more: whether it is written.
+    pub fn take(&mut self, steered: bool, now_us: u64) -> bool {
+        let k = usize::from(steered);
+        self.seen[k] += 1;
+        let ok = self.ride[k] < RIM_LINES[k]
+            && self.session[k] < RIM_SESSION[k]
+            && (self.last_us[k] == 0 || now_us.saturating_sub(self.last_us[k]) >= RIM_APART_US);
+        if ok {
+            self.ride[k] += 1;
+            self.session[k] += 1;
+            self.last_us[k] = now_us.max(1);
+        }
+        ok
+    }
+
+    /// The ride is over: how many there were without and with steering (`None`: none), once.
+    pub fn end_ride(&mut self) -> Option<[u32; 2]> {
+        self.ride = [0; 2];
+        let seen = core::mem::take(&mut self.seen);
+        (seen != [0; 2]).then_some(seen)
+    }
 }
 
 /// Whether a hand at `at` (from the seat's eye point, vehicle axes) is at the wheel; `was`: it was.
@@ -3757,6 +3985,7 @@ mod arms_tests {
             task,
             settled,
             low: false,
+            engine: false,
         }
     }
 
@@ -3778,8 +4007,12 @@ mod arms_tests {
         assert!(run(&mut a, &mut now, 240, low));
         assert!(!run(&mut a, &mut now, 1, seen(false, true, false, true)));
         assert_eq!(a.take().map(|d| d.1), Some(ARMS_SEATED));
-        // A lean long after (driving) is nothing.
-        run(&mut a, &mut now, 300, seen(false, true, false, true));
+        // Once the engine has run a lean is nothing, also with it off again.
+        let drives = ArmsSeen {
+            engine: true,
+            ..seen(false, true, false, true)
+        };
+        run(&mut a, &mut now, 2, drives);
         assert!(!run(&mut a, &mut now, 40, low));
         // Thrown out while bent: over at once.
         let (mut a, mut now) = (EntryArms::NEW, 1_000_000u64);
@@ -3789,6 +4022,39 @@ mod arms_tests {
         assert!(run(&mut a, &mut now, 40, low));
         assert!(!run(&mut a, &mut now, 1, seen(false, false, false, false)));
         assert_eq!(a.take().map(|d| d.1), Some(ARMS_OUT));
+    }
+
+    #[test]
+    fn a_bend_to_the_wires_never_hides_it_for_good() {
+        let low = ArmsSeen {
+            low: true,
+            ..seen(false, true, false, false)
+        };
+        let sits = seen(false, true, false, true);
+        let begin = || {
+            let (mut a, mut now) = (EntryArms::NEW, 1_000_000u64);
+            run(&mut a, &mut now, 2, seen(true, false, false, false));
+            run(&mut a, &mut now, 20, seen(false, true, true, false));
+            assert!(!run(&mut a, &mut now, 1, sits));
+            (a, now)
+        };
+        // The own car left off for 20 s, then the wires, bent for ever: 15 s and no more.
+        let (mut a, mut now) = begin();
+        assert!(!run(&mut a, &mut now, 800, sits));
+        assert!(run(&mut a, &mut now, 590, low));
+        assert!(!run(&mut a, &mut now, 20, low));
+        assert_eq!(a.take().map(|d| d.1), Some(ARMS_ENGINE_OFF));
+        assert!(!run(&mut a, &mut now, 400, low));
+        // A head that goes up and down: three times in a ride.
+        let (mut a, mut now) = begin();
+        for i in 0..6 {
+            assert_eq!(run(&mut a, &mut now, 20, low), i < 3, "{i}");
+            assert!(!run(&mut a, &mut now, 20, sits));
+        }
+        // A minute after it sat it is no getting in.
+        let (mut a, mut now) = begin();
+        run(&mut a, &mut now, 2400, sits);
+        assert!(!run(&mut a, &mut now, 40, low));
     }
 
     #[test]
@@ -3997,7 +4263,7 @@ mod sign_tests {
         let mut out = (false, false);
         for _ in 0..(secs * 1e6 / DT as f32) as u32 {
             *now += DT;
-            out = g.step(*now, Some(h), learnt);
+            out = g.step(*now, Some(h), learnt, true, false);
         }
         out
     }
@@ -4025,10 +4291,13 @@ mod sign_tests {
         // Down and ahead to the wires for 7 s, nodding there.
         let wires = SEAT + Vec3::new(0.08, 0.28, -0.22);
         assert_eq!(
-            run(&mut g, &mut now, 0.2, wires, Some(SEAT)),
+            run(&mut g, &mut now, 0.1, wires, Some(SEAT)),
             (false, false)
         );
-        assert_eq!(run(&mut g, &mut now, 0.2, wires, Some(SEAT)), (false, true));
+        assert_eq!(
+            run(&mut g, &mut now, 0.15, wires, Some(SEAT)),
+            (false, true)
+        );
         let nod = wires + Vec3::new(0.0, 0.03, -0.05);
         assert_eq!(run(&mut g, &mut now, 7.0, nod, Some(SEAT)), (false, true));
         // Up again: bent until it has sat for 0.4 s.
@@ -4043,15 +4312,108 @@ mod sign_tests {
         for i in 0..20 {
             now += DT;
             let h = SEAT + Vec3::new(-0.4 + 0.02 * i as f32, 0.0, -0.1);
-            assert_eq!(g.step(now, Some(h), None), (false, false));
+            assert_eq!(g.step(now, Some(h), None, true, false), (false, false));
         }
         assert!(!run(&mut g, &mut now, 0.3, SEAT, None).0);
         assert!(run(&mut g, &mut now, 0.2, SEAT, None).0);
         let wires = SEAT + Vec3::new(0.08, 0.28, -0.22);
         assert_eq!(run(&mut g, &mut now, 1.0, wires, None), (false, true));
         // The head not read, or calls that stopped: nothing is known any more.
-        assert_eq!(g.step(now + DT, None, None), (false, false));
+        assert_eq!(g.step(now + DT, None, None, true, false), (false, false));
         assert!(!run(&mut g, &mut now, 0.2, SEAT, None).0);
+    }
+
+    #[test]
+    fn in_a_model_not_ridden_yet_the_wires_are_not_the_seat() {
+        // (Run 42: straight down to the wires, and still there.)
+        let wires = SEAT + Vec3::new(0.08, 0.28, -0.22);
+        let (mut g, mut now) = (SeatSign::NEW, 1_000_000u64);
+        assert_eq!(run(&mut g, &mut now, 6.0, wires, None), (false, true));
+        // The engine starts and the head is not up yet: not sitting.
+        for _ in 0..30 {
+            now += DT;
+            assert!(!g.step(now, Some(wires), None, true, true).0);
+        }
+        // Up: it sits after 0.4 s, and that is the seat's place.
+        assert!(!run(&mut g, &mut now, 0.3, SEAT, None).0);
+        assert_eq!(run(&mut g, &mut now, 0.2, SEAT, None), (true, false));
+        assert!((g.told().1.unwrap() - SEAT).length() < 1e-4);
+        // A low seat with the engine running all along is taken for one after 2.5 s; on a bike
+        // at once.
+        let low = Vec3::new(0.0, -0.1, 0.47);
+        for (car, calls) in [(true, 110), (false, 20)] {
+            let (mut g, mut now, mut sat) = (SeatSign::NEW, 1_000_000u64, false);
+            for _ in 0..calls {
+                now += DT;
+                sat = g.step(now, Some(low), None, car, true).0;
+            }
+            assert!(sat, "{car}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod rim_tests {
+    use super::*;
+
+    const DT: u64 = 36_000;
+    const HOLD: Vec3 = Vec3::new(-0.15, 0.28, 0.45);
+    const TOP: Vec3 = Vec3::new(-0.01, 0.40, 0.52);
+    const LAP: Vec3 = Vec3::new(-0.10, 0.25, 0.10);
+
+    fn run(w: &mut RimWatch, now: &mut u64, secs: f32, h: Vec3, stick: f32) -> Option<RimAway> {
+        let mut out = None;
+        for _ in 0..(secs * 1e6 / DT as f32) as u32 {
+            *now += DT;
+            out = out.or(w.step(*now, h, Steering { stick, turn: 0.0 }));
+        }
+        out
+    }
+
+    #[test]
+    fn a_hand_that_leaves_is_told_with_the_steering_or_without() {
+        let (mut w, mut now) = (RimWatch::NEW, 1_000_000u64);
+        assert_eq!(run(&mut w, &mut now, 3.0, HOLD, 0.0), None);
+        // Steering takes it over the top of the rim, and the wheel comes back after the stick.
+        assert_eq!(run(&mut w, &mut now, 1.0, TOP, -0.6), None);
+        assert_eq!(run(&mut w, &mut now, 0.5, TOP, 0.0), None);
+        let a = run(&mut w, &mut now, 0.2, HOLD, 0.0).unwrap();
+        assert!(a.steered && a.back && a.stick == -0.6, "{a:?}");
+        // To the lap with nothing steering, 2 s after: a gesture, told once as it is back.
+        assert_eq!(run(&mut w, &mut now, 2.0, HOLD, 0.0), None);
+        assert_eq!(run(&mut w, &mut now, 2.0, LAP, 0.0), None);
+        let a = run(&mut w, &mut now, 1.0, HOLD, 0.0).unwrap();
+        assert!(!a.steered && a.back && (a.far - LAP).length() < 1e-4);
+        assert!((1_900_000..2_200_000).contains(&a.us), "{a:?}");
+        // It stays there: told once after 8 s, and that is its place from then on.
+        let a = run(&mut w, &mut now, 9.0, LAP, 0.0).unwrap();
+        assert!(!a.back && !a.steered);
+        assert_eq!(run(&mut w, &mut now, 20.0, LAP, 0.0), None);
+        // A twitch is nothing; a hand not read, or a gap in the calls, begins anew.
+        assert_eq!(run(&mut w, &mut now, 0.2, HOLD, 0.0), None);
+        assert_eq!(run(&mut w, &mut now, 1.0, LAP, 0.0), None);
+        let s = Steering {
+            stick: f32::NAN,
+            turn: f32::NAN,
+        };
+        assert_eq!(w.step(now + DT, Vec3::new(f32::NAN, 0.0, 0.0), s), None);
+        assert_eq!(w.step(now + 2 * DT, HOLD, s), None);
+        assert_eq!(w.step(now + 5_000_000, TOP, s), None);
+        assert!(w.since == 0);
+    }
+
+    #[test]
+    fn the_lines_last_for_the_next_car_too() {
+        let (mut l, mut now, mut n) = (RimLines::NEW, 1_000_000u64, [0u32; 2]);
+        for _ in 0..200 {
+            now += 1_000_000;
+            n[0] += u32::from(l.take(false, now));
+            n[1] += u32::from(l.take(true, now));
+        }
+        assert_eq!(n, [12, 4]);
+        assert_eq!((l.end_ride(), l.end_ride()), (Some([200, 200]), None));
+        now += RIM_APART_US;
+        assert!(l.take(false, now) && l.take(true, now) && !l.take(false, now + 1));
     }
 }
 

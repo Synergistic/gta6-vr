@@ -3009,6 +3009,12 @@ pub fn own_hands() -> [Vec3; 2] {
     [0, 1].map(|k: usize| load3(&OWN_HAND[k]))
 }
 
+/// The hand `k` is wholly the game's own now, so [`own_hands`] has where it is and not where it
+/// was before this mod's arm took it.
+pub fn own_hand_now(k: usize, now: u64) -> bool {
+    fade_of(k.min(1), now) <= 0.0
+}
+
 /// Another vehicle: where the hands were in the last one says nothing of this one's wheel.
 pub fn forget_own_hands() {
     for h in &OWN_HAND {
