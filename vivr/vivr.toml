@@ -54,12 +54,13 @@ third_veh_height = 1.2
 #          taken (nearer at once, further away slowly), never its turn: your head turns the view
 #          and the horizon stays level. The distances above do not count then. When the game's
 #          camera does not read as one from behind (nearer than 1 m to the character's eyes at the
-#          start, or further than 10 m on foot and 15 m in a vehicle), the view is as with "own".
+#          start, further than 10 m on foot and 15 m in a vehicle, or not behind the way the view
+#          looks: more than 35 degrees off at the start, 60 later), the view is as with "own".
 # "own"  = at the distances above, as before.
 third_place = "game"
 # With the "own" place: the mod looks whether the way to the view is free (the map, vehicles
 # standing still, doors). Before a wall the view comes in at once and goes back out slowly; with
-# less than 1.5 m of room behind it goes to a side or above. With no room at all, a getting in or
+# less than 1.5 m of room behind it goes to a side. With no room at all, a getting in or
 # out (veh_entry_view) is seen with your own eyes, and camera / veh_camera stay as near as the
 # wall lets them. false = the view goes through walls, as before.
 third_walls = true

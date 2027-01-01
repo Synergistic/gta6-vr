@@ -164,6 +164,28 @@ fn hour_minute(v: u32) -> (u32, u32) {
     (minutes / 60, minutes % 60)
 }
 
+/// VR off, or the mod unloads: what this mod set is given back to the game (a clock it stopped
+/// runs again, a weather it holds is let go), and nothing else is touched. The settings stay:
+/// with VR on again the script's next runs set them anew.
+pub fn release(g: &Game<'_>) {
+    let time = SET_TIME.swap(0, Ordering::Relaxed);
+    let weather = SET_WEATHER.swap(0, Ordering::Relaxed);
+    let held = weather != 0 && REFUSED.swap(0, Ordering::Relaxed) != weather;
+    if time != 0 {
+        g.freeze_clock(false);
+    }
+    if held {
+        g.clear_weather();
+    }
+    if time != 0 || held {
+        viper::log!(
+            "vr light: VR is off: the clock runs and the weather changes by themselves again (clock {}, weather {})",
+            if time != 0 { "let go" } else { "was not ours" },
+            if held { "let go" } else { "was not ours" }
+        );
+    }
+}
+
 /// One run of the script (not a per-frame hook path: the log lines here are one for each change).
 /// `there`: the player's character is in the game and alive; `in_scene`: a cutscene of the
 /// game's plays.

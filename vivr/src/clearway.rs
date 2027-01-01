@@ -14,13 +14,18 @@
 //!   over the character, or over the vehicle) and where it is to go from there ([`Want`]). The
 //!   script looks along that way with a ray, at each of its runs ([`look`]), and says how far it
 //!   is free ([`Room`]). The hook takes the view in at once and lets it out again slowly
-//!   ([`Held`]). With less than [`LEAST_M`] of room behind, the ways to both sides and the one
-//!   from above are looked at ([`way`]); with none of them, the view of a getting in or out stays
+//!   ([`Held`]). With less than [`LEAST_M`] of room behind, the ways to both sides are looked at
+//!   ([`way`]: no further round than the view still shows the character from, and not from above,
+//!   where the view, which looks level, would not); with none of them, the view of a getting in or out stays
 //!   the player's own (lib.rs, `entry_view_now`), and the view chosen in the settings is as near
 //!   as the wall lets it.
 //!
 //! A view from behind that is about to come (the enter button pressed by a vehicle) is checked
 //! beforehand: its first picture is drawn where the check said, and is not drawn without one.
+//!
+//! The view looks along its own heading wherever its place is, so the game's place is taken only
+//! while it is behind by that heading ([`sane`]); going from one place to the other in mid-view
+//! the view glides ([`Swap`]).
 //!
 //! Only the view's place: never its turn. No game calls here: lib.rs gives the numbers and the
 //! rays (tested below).
@@ -37,16 +42,19 @@ pub const LEAST_M: f32 = 1.5;
 /// A way shorter than [`LEAST_M`] itself (a view set close) needs this part of its length.
 const LEAST_PART: f32 = 0.6;
 /// A look or a wish older than this (us) does not count.
-pub const FRESH_US: u64 = 300_000;
+const FRESH_US: u64 = 300_000;
+/// The script's last look counts this long (us): the script can stop for half a second and more
+/// (the game's own hitches), and a look that is a little old is still the place's.
+pub const ROOM_FRESH_US: u64 = 1_500_000;
 /// How quickly the view goes back out (s to cover about two thirds of the way).
 const OUT_TAU_S: f32 = 0.5;
-/// The ways looked at: behind as set, to each side of that, further to each side, from above.
-pub const WAYS: u8 = 6;
+/// The ways looked at: behind as set, to each side of that, further to each side.
+pub const WAYS: u8 = 5;
 /// No way has room.
 pub const NONE: u8 = WAYS;
 /// The turns of the ways to the sides, about the world's up (radians).
 const SIDE: f32 = 0.61;
-const FAR_SIDE: f32 = 1.22;
+const FAR_SIDE: f32 = 0.87;
 /// The game's camera counts as one from behind this far from the character's eyes (m): at the
 /// start of a view, and while the view goes on (against a wall the game brings it nearer).
 const GAME_START_M: f32 = 1.0;
@@ -55,24 +63,29 @@ const GAME_MOST_FOOT_M: f32 = 10.0;
 const GAME_MOST_SEATED_M: f32 = 15.0;
 /// The game's camera somewhere else by more than this in one call (m) is a cut: taken as it is.
 const GAME_CUT_M: f32 = 3.0;
+/// The game's camera is behind the view's own heading within this (radians) for the view to take
+/// its place at the start, and within this to go on with it; and this far from over the head,
+/// flat (m), for "behind" to mean anything.
+const BEHIND_START: f32 = 0.61;
+const BEHIND_ON: f32 = 1.05;
+const BEHIND_LEAST_M: f32 = 0.1;
+/// From one place to the other in this long (s); not across more than this (m).
+const SWAP_S: f32 = 0.6;
+const SWAP_CUT_M: f32 = 25.0;
 
 fn turned(v: Vec3, a: f32) -> Vec3 {
     let (s, c) = (libm::sinf(a), libm::cosf(a));
     Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z)
 }
 
-/// Way `k` for a view that belongs `goal` from its pivot (world axes, m): as set, turned to a side
-/// round the pivot, or near over it (a third as far behind, and higher by half the length).
+/// Way `k` for a view that belongs `goal` from its pivot (world axes, m): as set, or turned to a
+/// side round the pivot (35 and 50 degrees: the view still looks its own way from there).
 pub fn way(goal: Vec3, k: u8) -> Vec3 {
     match k {
         1 => turned(goal, SIDE),
         2 => turned(goal, -SIDE),
         3 => turned(goal, FAR_SIDE),
         4 => turned(goal, -FAR_SIDE),
-        5 => {
-            let flat = libm::hypotf(goal.x, goal.y);
-            Vec3::new(goal.x * 0.35, goal.y * 0.35, goal.z + flat * 0.5)
-        }
         _ => goal,
     }
 }
@@ -233,8 +246,11 @@ impl Held {
 }
 
 /// Whether the game's camera, `v` from the character's eyes (world axes, m), reads as a camera
-/// from behind: at the `start` of a view it must be a metre away at least.
-pub fn sane(v: Vec3, seated: bool, start: bool) -> bool {
+/// from behind for a view that looks along `heading` (radians; the view's own, without the head):
+/// at the `start` of a view it must be a metre away at least and behind by that heading within
+/// [`BEHIND_START`]; while the view goes on, within [`BEHIND_ON`]. (Only its place is taken: from
+/// a camera at the character's side the view, which looks its own way, would not see it.)
+pub fn sane(v: Vec3, seated: bool, start: bool, heading: f32) -> bool {
     let len = v.length();
     let least = if start { GAME_START_M } else { GAME_LEAST_M };
     let most = if seated {
@@ -242,7 +258,79 @@ pub fn sane(v: Vec3, seated: bool, start: bool) -> bool {
     } else {
         GAME_MOST_FOOT_M
     };
-    v.is_finite() && len.is_finite() && len >= least && len <= most
+    if !(v.is_finite() && len.is_finite() && heading.is_finite() && len >= least && len <= most) {
+        return false;
+    }
+    // Ahead by the heading is (-sin, cos) (third.rs); the character is at -v from the camera.
+    let flat = libm::hypotf(v.x, v.y);
+    let cos = (v.x * libm::sinf(heading) - v.y * libm::cosf(heading)) / flat;
+    let within = if start { BEHIND_START } else { BEHIND_ON };
+    flat >= BEHIND_LEAST_M && cos >= libm::cosf(within)
+}
+
+/// What a getting in or out does about the settings' place (lib.rs `entry_place_ok`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The look found room (or, with the view on, one is a little late: the view is held).
+    Free,
+    /// No look for this place yet, or none for too long: the player's own eyes meanwhile.
+    Wait,
+    /// A look answered that no way has room: the player's own eyes for all of it.
+    NoRoom,
+}
+
+/// `room`: the last look, if fresh; `seated`: the view looked for; `going`: the view from behind
+/// is on; `waited_us`: how long it has had no look (`None`: it has one). Only a look's own answer
+/// is "no room": a look that is late or missing never is.
+pub fn verdict(room: Option<Room>, seated: bool, going: bool, waited_us: Option<u64>) -> Verdict {
+    match room.filter(|r| r.seated == seated) {
+        Some(r) if r.way < NONE => Verdict::Free,
+        Some(_) => Verdict::NoRoom,
+        None if going && waited_us.is_none_or(|w| w < ROOM_FRESH_US) => Verdict::Free,
+        None => Verdict::Wait,
+    }
+}
+
+/// The view goes from the game's camera's place to the settings' own or back in mid-view (the
+/// game's left the back of the view, or came back to it): over [`SWAP_S`], slowly at both ends,
+/// never in one call. Only the place.
+#[derive(Clone, Copy, Debug)]
+pub struct Swap {
+    game: Option<bool>,
+    from: Vec3,
+    t: f32,
+}
+
+impl Swap {
+    pub const NEW: Swap = Swap {
+        game: None,
+        from: Vec3::new(0.0, 0.0, 0.0),
+        t: SWAP_S,
+    };
+
+    /// One hook call, `dt` seconds after the last: the view belongs at `view` (from the
+    /// character's place), given by the game's camera (`game`) or by the settings; it was at
+    /// `last` at the call before. Where it is.
+    pub fn step(&mut self, game: bool, view: Vec3, last: Option<Vec3>, dt: f32) -> Vec3 {
+        if !view.is_finite() {
+            return view;
+        }
+        if self.game.is_some_and(|g| g != game) {
+            if let Some(l) = last.filter(|l| l.is_finite() && (view - *l).length() < SWAP_CUT_M) {
+                self.from = l;
+                self.t = 0.0;
+            }
+        }
+        self.game = Some(game);
+        if self.t >= SWAP_S {
+            return view;
+        }
+        if dt.is_finite() && dt > 0.0 {
+            self.t = (self.t + dt).min(SWAP_S);
+        }
+        let x = (self.t / SWAP_S).clamp(0.0, 1.0);
+        self.from + (view - self.from) * (x * x * (3.0 - 2.0 * x))
+    }
 }
 
 /// The game's camera's place from the character's eyes, as the view takes it: where the game has
@@ -353,13 +441,13 @@ pub fn want(now_us: u64) -> Option<Want> {
     })
 }
 
-/// The script's look (`None`: nothing is known).
+/// The script's look (`None`: the game gave no answer; the look before it stays while fresh).
 pub fn set_room(room: Option<Room>, now_us: u64) {
-    ROOM_US.store(0, Ordering::Release);
     let Some(r) = room.filter(|r| r.free.is_finite()) else {
         UNKNOWN.fetch_add(1, Ordering::Relaxed);
         return;
     };
+    ROOM_US.store(0, Ordering::Release);
     ROOM[0].store(u32::from(r.way), Ordering::Relaxed);
     ROOM[1].store(r.free.to_bits(), Ordering::Relaxed);
     ROOM[2].store(u32::from(r.seated), Ordering::Relaxed);
@@ -369,7 +457,7 @@ pub fn set_room(room: Option<Room>, now_us: u64) {
 /// The last look, if fresh.
 pub fn room(now_us: u64) -> Option<Room> {
     let at = ROOM_US.load(Ordering::Acquire);
-    if at == 0 || now_us.saturating_sub(at) > FRESH_US {
+    if at == 0 || now_us.saturating_sub(at) > ROOM_FRESH_US {
         return None;
     }
     let v = [0, 1, 2].map(|k: usize| ROOM[k].load(Ordering::Relaxed));
@@ -459,26 +547,29 @@ mod tests {
         assert!(r.way == 3 || r.way == 4, "{r:?}");
         let mut h = Held::NEW;
         let at = FOOT.from + h.step(FOOT.goal, r, 0.025);
-        assert!(at.y > -1.0 + 0.2 && (at - FOOT.from).length() >= LEAST_M);
+        assert!(at.y > -1.0 + 0.1 && (at - FOOT.from).length() >= LEAST_M);
         assert_eq!(h.ways, 1);
-        // In a corner, walls on both sides too: from above.
+        // No way is further round than the view still shows the character from.
+        for k in 0..WAYS {
+            let w = way(FOOT.goal, k);
+            assert!(sane(w, false, false, 0.0), "{k}");
+            assert!((w.length() - FOOT.goal.length()).abs() < 1e-4 && w.z == FOOT.goal.z);
+        }
+        // In a corner, walls on both sides too: no way, and what behind has is told.
         let corner = [
             wall[0],
             (v(-1.0, 0.0, 0.0), v(1.0, 0.0, 0.0)),
             (v(1.0, 0.0, 0.0), v(-1.0, 0.0, 0.0)),
         ];
         let r = look(FOOT, None, |a, b| ray(&corner, a, b)).unwrap();
-        assert_eq!(r.way, 5);
-        let at = FOOT.from + way(FOOT.goal, 5);
-        assert!(at.y > -1.0 + 0.1 && at.z > FOOT.from.z + 1.0, "{at:?}");
-        // Under a roof as well: no way, and what behind has is told.
+        assert_eq!(r.way, NONE);
         let mut n = 0;
         let r = look(FOOT, None, |_, _| {
             n += 1;
             Ok(Some(0.8))
         })
         .unwrap();
-        assert_eq!((r.way, n), (NONE, 6));
+        assert_eq!((r.way, n), (NONE, 5));
         assert!((r.free - 0.5).abs() < 1e-4);
     }
 
@@ -559,18 +650,118 @@ mod tests {
 
     #[test]
     fn the_games_camera_counts_only_as_one_from_behind() {
+        // (The view looks along +y: heading 0.)
         // Behind the character, and behind a vehicle.
-        assert!(sane(v(0.4, -2.8, 0.5), false, true));
-        assert!(sane(v(0.0, -7.0, 2.0), true, true));
+        assert!(sane(v(0.4, -2.8, 0.5), false, true, 0.0));
+        assert!(sane(v(0.0, -7.0, 2.0), true, true, 0.0));
         // In the character's head (the game's first-person view), far away (a cutscene's), or
         // numbers that do not read: not one.
-        assert!(!sane(v(0.0, 0.1, 0.05), false, true));
-        assert!(!sane(v(0.0, -40.0, 3.0), false, true));
-        assert!(!sane(v(0.0, -12.0, 0.0), false, true) && sane(v(0.0, -12.0, 0.0), true, true));
-        assert!(!sane(v(f32::NAN, -2.0, 0.0), false, true));
+        assert!(!sane(v(0.0, 0.1, 0.05), false, true, 0.0));
+        assert!(!sane(v(0.0, -40.0, 3.0), false, true, 0.0));
+        assert!(!sane(v(0.0, -12.0, 0.0), false, true, 0.0));
+        assert!(sane(v(0.0, -12.0, 0.0), true, true, 0.0));
+        assert!(!sane(v(f32::NAN, -2.0, 0.0), false, true, 0.0));
+        assert!(!sane(v(0.0, -2.0, 0.0), false, true, f32::NAN));
         // Pushed in by a wall while the view goes on: still the game's, down to 0.3 m.
-        assert!(!sane(v(0.0, -0.6, 0.1), false, true) && sane(v(0.0, -0.6, 0.1), false, false));
-        assert!(!sane(v(0.0, -0.2, 0.0), false, false));
+        assert!(!sane(v(0.0, -0.6, 0.1), false, true, 0.0));
+        assert!(sane(v(0.0, -0.6, 0.1), false, false, 0.0));
+        assert!(!sane(v(0.0, -0.2, 0.0), false, false, 0.0));
+    }
+
+    #[test]
+    fn the_games_place_is_taken_only_from_behind_the_views_own_heading() {
+        let at = |deg: f32, far: f32| {
+            let a = deg.to_radians();
+            v(far * libm::sinf(a), -far * libm::cosf(a), 0.4)
+        };
+        // Behind: taken. After walking up to the car from its side, the game's camera is at the
+        // side of where the view looks: refused, at the start and in mid-view.
+        assert!(sane(at(0.0, 3.0), false, true, 0.0));
+        assert!(sane(at(-30.0, 3.0), false, true, 0.0));
+        for side in [90.0, -90.0, 180.0, 70.0] {
+            assert!(!sane(at(side, 3.0), false, true, 0.0), "{side}");
+            assert!(!sane(at(side, 3.0), false, false, 0.0), "{side}");
+        }
+        // 50 degrees round: not to start with, but kept in mid-view (the place swings a little
+        // as the character climbs in or out).
+        assert!(!sane(at(50.0, 3.0), false, true, 0.0));
+        assert!(sane(at(50.0, 3.0), false, false, 0.0));
+        assert!(sane(at(-50.0, 6.0), true, false, 0.0));
+        // The heading counts, not the world's axes: a view that looks along -x.
+        let west = core::f32::consts::FRAC_PI_2;
+        assert!(sane(v(3.0, 0.0, 0.4), false, true, west));
+        assert!(!sane(v(0.0, -3.0, 0.4), false, true, west));
+        // Looking back from a vehicle (the heading turned round): the game's camera, behind the
+        // vehicle, is in front of that view: not taken.
+        assert!(!sane(at(0.0, 6.0), true, false, core::f32::consts::PI));
+        // Straight over the head there is no behind.
+        assert!(!sane(v(0.0, -0.05, 2.0), false, false, 0.0));
+    }
+
+    #[test]
+    fn a_late_look_is_never_an_answer_of_no_room() {
+        let free = Room {
+            way: 0,
+            free: 2.5,
+            seated: false,
+        };
+        let none = Room { way: NONE, ..free };
+        // Before the view: only a look's own answer counts.
+        assert_eq!(verdict(Some(free), false, false, None), Verdict::Free);
+        assert_eq!(verdict(Some(none), false, false, None), Verdict::NoRoom);
+        assert_eq!(verdict(None, false, false, None), Verdict::Wait);
+        // A look for the other view (on foot, and the character is in the seat now) is none.
+        assert_eq!(verdict(Some(free), true, false, None), Verdict::Wait);
+        assert_eq!(verdict(Some(none), true, true, Some(0)), Verdict::Free);
+        // With the view on and the script stopped: held for a while, then the player's own
+        // eyes until a look comes, and never "no room".
+        assert_eq!(verdict(None, false, true, None), Verdict::Free);
+        assert_eq!(verdict(None, false, true, Some(700_000)), Verdict::Free);
+        assert_eq!(
+            verdict(None, false, true, Some(ROOM_FRESH_US)),
+            Verdict::Wait
+        );
+        // The look itself stays for that long, and a ray with no answer does not take it away.
+        set_room(Some(free), 10_000_000);
+        assert_eq!(room(10_700_000), Some(free));
+        set_room(None, 10_800_000);
+        assert_eq!(room(10_900_000), Some(free));
+        assert_eq!(room(10_000_001 + ROOM_FRESH_US), None);
+    }
+
+    #[test]
+    fn from_one_place_to_the_other_the_view_glides() {
+        let game = v(0.5, -3.0, 0.8);
+        let own = v(0.3, -2.5, 1.0);
+        let mut s = Swap::NEW;
+        // The first place, and the same one going on: as it is.
+        assert_eq!(s.step(true, game, None, 0.025), game);
+        assert_eq!(s.step(true, game, Some(game), 0.025), game);
+        // The other one: from where the view was, a little at each call, all the way.
+        let mut last = game;
+        let mut calls = 0;
+        loop {
+            let now = s.step(false, own, Some(last), 0.025);
+            assert!(
+                (now - last).length() < (own - game).length() * 0.1,
+                "{calls}"
+            );
+            last = now;
+            calls += 1;
+            if (now - own).length() < 1e-5 {
+                break;
+            }
+            assert!(calls < 100);
+        }
+        assert!((calls as f32 * 0.025 - SWAP_S).abs() < 0.06, "{calls}");
+        // And back: from where it is, not at once.
+        let back = s.step(true, game, Some(own), 0.025);
+        assert!((back - own).length() < 0.02);
+        // Across the map (taken somewhere else): no glide.
+        let mut s = Swap::NEW;
+        s.step(true, game, None, 0.025);
+        let far = v(900.0, 0.0, 0.0);
+        assert_eq!(s.step(false, far, Some(game), 0.025), far);
     }
 
     #[test]
@@ -617,17 +808,5 @@ mod tests {
         assert_eq!(want(2_000 + FRESH_US), None);
         set_want(None, 3_000);
         assert_eq!(want(3_001), None);
-        let r = Room {
-            way: 2,
-            free: 1.75,
-            seated: true,
-        };
-        set_room(Some(r), 1_000);
-        assert_eq!(room(2_000), Some(r));
-        assert_eq!(room(2_000 + FRESH_US), None);
-        // A look with no answer takes the last one away.
-        set_room(Some(r), 5_000);
-        set_room(None, 5_001);
-        assert_eq!(room(5_002), None);
     }
 }

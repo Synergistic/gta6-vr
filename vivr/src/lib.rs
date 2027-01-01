@@ -1285,7 +1285,7 @@ impl EntryCam {
             s += "; third_place = own";
         }
         if self.no_room {
-            s += "; no room behind, to the sides or above: the player's own eyes";
+            s += "; no room behind or to the sides: the player's own eyes";
         }
         s
     }
@@ -3205,6 +3205,11 @@ struct Frame {
     third_view: Option<Vec3>,
     third_lost_us: u64,
     third_src: u8,
+    /// From the game's place to the settings' own or back in mid-view, the view glides; and the
+    /// heading the view looked along at the last call (radians), for the calls that come before
+    /// this call's is known.
+    third_swap: clearway::Swap,
+    place_heading: f32,
     /// A view from behind may come soon (the enter button by a vehicle, or seated and slow): the
     /// script is asked to look before it does. And this getting in or out found no room.
     room_soon: bool,
@@ -3539,6 +3544,8 @@ impl Frame {
             third_view: None,
             third_lost_us: 0,
             third_src: 0,
+            third_swap: clearway::Swap::NEW,
+            place_heading: 0.0,
             room_soon: false,
             entry_no_room: false,
             entry_cam: EntryCam::NEW,
@@ -6458,6 +6465,7 @@ impl Frame {
             self.third_view = None;
             self.third_lost_us = 0;
             self.third_src = 0;
+            self.third_swap = clearway::Swap::NEW;
             self.third_seated = self.target.is_some_and(|t| !t.on_foot);
             self.third_failing_us = 0;
             if !on {
@@ -6553,7 +6561,15 @@ impl Frame {
         // out is seen with the player's own eyes to its end.
         let wish = seated || at_door;
         if !wish {
+            // One that found no room from its start is over: its line, and nothing of it is
+            // left for the next one.
+            if self.entry_no_room && !self.entry_view_on {
+                self.entry_told(now_us);
+            }
             self.entry_no_room = false;
+            if !self.entry_view_on {
+                self.entry_cam = EntryCam::NEW;
+            }
         }
         let on = wish && !self.entry_no_room && self.entry_place_ok(t, now_us);
         self.room_soon = set
@@ -6706,7 +6722,8 @@ impl Frame {
         let going = self.entry_view_on;
         let game = self.game_cam_from(t);
         let start = !(going && self.third_src == 1);
-        if game.is_some_and(|v| clearway::sane(v, seated, start)) {
+        // (The heading the view looks along is made later in the call: the last call's.)
+        if game.is_some_and(|v| clearway::sane(v, seated, start, self.place_heading)) {
             return true;
         }
         if let Some(v) = game {
@@ -6716,26 +6733,21 @@ impl Frame {
             // (As it was before these settings: the settings' place, whatever is there.)
             return true;
         }
-        let known = match clearway::room(now_us).filter(|r| r.seated == seated) {
-            Some(r) => Some(r.way < clearway::NONE),
-            // A call or two without a look (getting into the seat: another place to look at).
-            None if going
-                && (self.third_lost_us == 0
-                    || now_us.saturating_sub(self.third_lost_us) < clearway::FRESH_US) =>
-            {
-                return true
+        // (A look that is late, the script stopped for a moment, is not an answer: the view is
+        // held, then the player's own eyes until one comes. Only "no way has room" ends it.)
+        let waited = (self.third_lost_us != 0).then(|| now_us.saturating_sub(self.third_lost_us));
+        match clearway::verdict(clearway::room(now_us), seated, going, waited) {
+            clearway::Verdict::Free => true,
+            clearway::Verdict::Wait => false,
+            clearway::Verdict::NoRoom => {
+                self.entry_no_room = true;
+                self.entry_cam.no_room = true;
+                self.car_say(String::from(
+                    "vr car: veh_entry_view: no free place for a view from behind here (the game's camera does not read as one behind the view, and the mod's look found no room behind or to the sides): this one is seen with the player's own eyes",
+                ));
+                false
             }
-            None if going => Some(false),
-            None => None,
-        };
-        if known == Some(false) {
-            self.entry_no_room = true;
-            self.entry_cam.no_room = true;
-            self.car_say(String::from(
-                "vr car: veh_entry_view: no free place for a view from behind here (the game's camera does not read as one, and the mod's look found no room behind, to the sides or above, or got no answer): this one is seen with the player's own eyes",
-            ));
         }
-        known == Some(true)
     }
 
     /// (`veh_entry_view = "third"`) One hook call of the part at the door (car.rs `EntryDoor`):
@@ -7167,8 +7179,12 @@ impl Frame {
         // Where the view is, from the character's own place.
         // (`third_place`) The game's own camera's place, while it reads as a camera from behind:
         // the game keeps it out of walls. Only its place; nearer at once, further away slowly.
+        // And only while it is behind by the heading the view looks along (turned round when
+        // looking back from a vehicle): the view does not turn to where the game's looks.
+        self.place_heading = heading;
         let game = self.game_cam_from(t);
-        let taken = game.filter(|v| clearway::sane(*v, seated, self.third_src != 1));
+        let taken = game.filter(|v| clearway::sane(*v, seated, self.third_src != 1, heading));
+        let had = self.third_view;
         let (view, lift) = if let Some(v) = taken {
             self.third_src = 1;
             self.third_lost_us = 0;
@@ -7223,7 +7239,9 @@ impl Frame {
                     }
                     let waited = now_us.saturating_sub(self.third_lost_us);
                     match self.third_view {
-                        Some(v) if self.entry_view_on || waited < clearway::FRESH_US => Some(v),
+                        Some(v) if self.entry_view_on || waited < clearway::ROOM_FRESH_US => {
+                            Some(v)
+                        }
                         _ => {
                             self.third_src = 3;
                             Some(self.third_glide.step(seated, pivot + goal, dt))
@@ -7232,6 +7250,14 @@ impl Frame {
                 }
             };
             (view, lift)
+        };
+        // From the game's place to the settings' own or back in mid-view: a glide, never a jump.
+        // (While the view is held for want of a look, it is where it was: no change of place.)
+        let view = match view {
+            Some(v) if view != had || had.is_none() => {
+                Some(self.third_swap.step(self.third_src == 1, v, had, dt))
+            }
+            v => v,
         };
         self.third_view = view;
         if let (Some(v), true) = (view, self.entry_view_on) {
@@ -7374,15 +7400,23 @@ impl Frame {
         }
         // (`third_walls`) A view from behind may come soon: the script looks at its place now,
         // unless the game's camera gives one.
+        // (The heading a view from behind would look along: turned round when looking back from
+        // a vehicle, as `third_tick` has it.)
+        let behind_yaw = if self.back && !t.on_foot {
+            wrap_angle(body_yaw + core::f32::consts::PI)
+        } else {
+            body_yaw
+        };
+        self.place_heading = behind_yaw;
         if self.room_soon
             && viper_rt::engine::plausible(t.ped)
             && !self
                 .game_cam_from(t)
-                .is_some_and(|v| clearway::sane(v, !t.on_foot, true))
+                .is_some_and(|v| clearway::sane(v, !t.on_foot, true, behind_yaw))
         {
             // SAFETY: `t.ped` is the live local player ped (checked above), plausible.
             let at = unsafe { viper_rt::engine::position(t.ped) };
-            let (pivot, goal) = self.third_own(t, body_yaw, at);
+            let (pivot, goal) = self.third_own(t, behind_yaw, at);
             clearway::set_want(
                 Some(clearway::Want {
                     from: at + pivot,
@@ -10554,6 +10588,8 @@ fn deactivate(g: &Game<'_>, shared: &Shared, unloading: bool) {
     }
     show_player(g, shared);
     sharp::release(g);
+    // (`test_time`, `test_weather`) The clock and the weather are the game's again.
+    samelight::release(g);
     // The game's own settings back (postfx.rs), retried while its settings manager is busy (at
     // unload, postfx::unload tries once: no task may outlive this copy of the mod).
     if !unloading {

@@ -581,6 +581,184 @@ fn calls(code: &[u8], at: usize, to: usize) -> bool {
     })
 }
 
+// --- What the groups of plants are left out with (research) -----------------------------------------
+//
+// With a shift whole hedges come and go with the angle of the head. They are drawn in groups: a compute
+// shader projects each group's sphere with the matrices of its context (`MATRICES`) and leaves it out
+// where the depth of the picture is nearer there. The pictures say it looks where there is no shift.
+// This only counts, as each of these is handed out, what the matrices hold at that moment: the shift
+// (then the depth it looks in is what is wrong) or none (then the matrices are).
+
+/// Hands the groups of one pass to the card: (the groups, their buffers, the pass). Found by what its
+/// shaders are named after ("InstanceCulling"); its one caller is image +0x47E1B0.
+const GROUPS: u32 = 0x025D_8590;
+const GROUPS_CODE: [u8; 19] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xC8,
+    0x00, 0x00, 0x00,
+];
+static CULL: Relay = Relay::new(
+    GROUPS,
+    &GROUPS_CODE,
+    Moved::AsIs,
+    u64::from_le_bytes(*b"VRLENS6\0"),
+);
+/// The pass of the main picture (the draw list that image +0x200DFB0 makes, of the phase that asks for
+/// the depth pyramid).
+const MAIN_PASS: u32 = 0x53;
+/// Whether this thread writes to the context for computing or to its own: the function asks this
+/// first thing and takes the context from the thread's own values (gs:[0x58], the first of them, at
+/// `COMPUTE_CTX` or `OWN_CTX`); the two places where it does, and the start of what it asks.
+const COMPUTING: usize = 0x0522_DD70;
+const COMPUTING_CODE: [u8; 3] = [0x48, 0x63, 0x05];
+const COMPUTE_CTX: usize = 0x1108;
+const OWN_CTX: usize = 0x12A8;
+/// (The viewport this thread has set, there too: image +0x5003F30 writes it.)
+const SET_VIEWPORT: usize = 0x12B8;
+const CTX_READS: [(usize, usize); 2] = [(0x025D_85F4, COMPUTE_CTX), (0x025D_8612, OWN_CTX)];
+/// mov rax, gs:[0x58]; mov rax, [rax]; lea rax, [rax + (four bytes)].
+const CTX_READ: [u8; 15] = [
+    0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x8D, 0x80,
+];
+/// In the block: what the projection of the frame before adds (the block has that view at +0xE0 and its
+/// projection at +0x120). In the viewport: what its projection adds.
+const ADDED_BEFORE: usize = 0x140;
+const VIEWPORT_ADDED: usize = 0xA0;
+
+/// Counted for the main pass: in the matrices, for the frame before, and in the viewport set; each
+/// with the shift, without, and anything else.
+static SEEN: [[AtomicU32; 3]; 3] = [const { [const { AtomicU32::new(0) }; 3] }; 3];
+/// Handed out in all, those of the main pass, and those nothing could be told of.
+static HANDED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// What was last found up and down (f32 bits), as `SEEN`.
+static LAST_ADDED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+/// 0: the shift of an eye (and the jitter), 1: the jitter alone, 2: something else.
+fn kind_of(added: [f32; 2], left: u32) -> usize {
+    if jitter_alone(added, left).is_some() {
+        0
+    } else if added.iter().all(|v| v.abs() < 0.01) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The first of this thread's own values (the game's image is the first that has any); 0 elsewhere.
+#[inline(always)]
+fn thread_values() -> usize {
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    {
+        let all: usize;
+        // SAFETY: reads the current thread's TEB field.
+        unsafe {
+            core::arch::asm!("mov {}, gs:[0x58]", out(reg) all, options(nostack, readonly, preserves_flags))
+        };
+        if plausible(all) {
+            // SAFETY: as the game's own code reads it, a few instructions later.
+            return unsafe { rd::<usize>(all) };
+        }
+        0
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "windows")))]
+    {
+        0
+    }
+}
+
+/// Counts what the matrices of the context to be used hold (`None`: cannot be told). Reads only.
+unsafe fn look(left: u32) -> Option<()> {
+    let base = viper_rt::hooks::game_base();
+    let own = thread_values();
+    if base == 0 || !plausible(own) {
+        return None;
+    }
+    let computing: unsafe extern "system" fn() -> u8 = core::mem::transmute(base + COMPUTING);
+    let place = if computing() != 0 {
+        COMPUTE_CTX
+    } else {
+        OWN_CTX
+    };
+    let ctx = rd::<usize>(own + place);
+    if !plausible(ctx) || !readable(ctx + CTX_NUMBER, 4) {
+        return None;
+    }
+    let number = rd::<i32>(ctx + CTX_NUMBER);
+    if !(0..((MATRICES_SLOT - MATRICES) / MATRICES_SIZE) as i32).contains(&number) {
+        return None;
+    }
+    let block = base + MATRICES + number as usize * MATRICES_SIZE;
+    let vp = rd::<usize>(own + SET_VIEWPORT);
+    let in_vp = (plausible(vp) && readable(vp + VIEWPORT_ADDED, 8)).then_some(vp + VIEWPORT_ADDED);
+    for (k, at) in [Some(block + ADDED), Some(block + ADDED_BEFORE), in_vp]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(at) = at {
+            let added = rd::<[f32; 2]>(at);
+            SEEN[k][kind_of(added, left)].fetch_add(1, Ordering::Relaxed);
+            LAST_ADDED[k].store(added[1].to_bits(), Ordering::Relaxed);
+        }
+    }
+    Some(())
+}
+
+unsafe extern "system" fn cull_detour(groups: usize, buffers: usize, pass: usize) -> usize {
+    let original = CULL.original();
+    if original == 0 {
+        return 0;
+    }
+    let left = DRAWN.load(Ordering::Acquire);
+    // (Only while the viewport has a shift.)
+    if left != 0 && AT.load(Ordering::Acquire) != 0 {
+        HANDED[0].fetch_add(1, Ordering::Relaxed);
+        if pass as u32 == MAIN_PASS {
+            HANDED[1].fetch_add(1, Ordering::Relaxed);
+            if look(left).is_none() {
+                HANDED[2].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let f: unsafe extern "system" fn(usize, usize, usize) -> usize = core::mem::transmute(original);
+    f(groups, buffers, pass)
+}
+
+/// Puts the counting in, if all that it reads by is as known.
+unsafe fn install_cull(base: usize) -> Result<&'static str, String> {
+    let mut code = Vec::new();
+    for (at, place) in CTX_READS {
+        let n = CTX_READ.len();
+        crate::camfind::read_bytes(base + at, n + 4, &mut code);
+        if code.len() != n + 4 || code[..n] != CTX_READ || code[n..] != (place as u32).to_le_bytes()
+        {
+            return Err(format!("+0x{at:x} is not what was read"));
+        }
+    }
+    crate::camfind::read_bytes(base + COMPUTING, COMPUTING_CODE.len(), &mut code);
+    if code != COMPUTING_CODE {
+        return Err(format!("+0x{COMPUTING:x} is not what was read"));
+    }
+    CULL.install(cull_detour as *const () as usize)
+}
+
+/// For the log: what the plants' groups are left out with.
+fn cull_note() -> String {
+    let n = |c: &AtomicU32| c.load(Ordering::Relaxed);
+    let mut s = format!(
+        "plant groups {} (main picture {}, not told {}), their projection with the shift/without/other:",
+        n(&HANDED[0]),
+        n(&HANDED[1]),
+        n(&HANDED[2])
+    );
+    for (k, what) in ["matrices", "frame before", "viewport"].iter().enumerate() {
+        let [a, b, c] = [0, 1, 2].map(|i| n(&SEEN[k][i]));
+        s.push_str(&format!(
+            " {what} {a}/{b}/{c} (last up {:+.4})",
+            f32::from_bits(n(&LAST_ADDED[k]))
+        ));
+    }
+    s
+}
+
 /// A shift is wanted: the places that forget it are to be seen to ([`install`], once).
 pub fn wanted() -> bool {
     WANTED.load(Ordering::Relaxed) != 0
@@ -620,11 +798,16 @@ pub unsafe fn install() -> String {
         Err("its values are not there".into())
     };
     let mut s = format!(
-        "box {}, corners {}, planes {}, skin and hair {}, tangents",
+        "box {}, corners {}, planes {}, skin and hair {}, plant groups counted {}, tangents",
         say(BOX.install(box_detour as *const () as usize)),
         say(radius),
         say(install_planes(base)),
         say(tiles),
+        say(if known {
+            install_cull(base)
+        } else {
+            Err("the matrices are not where they were".into())
+        }),
     );
     for t in &TANGENTS {
         s.push_str(&format!(" {}", say(install_tangents(base, t))));
@@ -636,10 +819,11 @@ pub unsafe fn install() -> String {
 pub fn note() -> String {
     let [x, y] = unpacked(WANTED.load(Ordering::Relaxed));
     format!(
-        "shift ({x:+.4}, {y:+.4}) for the left eye, frames {} (refused {}), skin and hair {}",
+        "shift ({x:+.4}, {y:+.4}) for the left eye, frames {} (refused {}), skin and hair {}; {}",
         FRAMES.load(Ordering::Relaxed),
         REFUSED.load(Ordering::Relaxed),
-        TILES_DONE.load(Ordering::Relaxed)
+        TILES_DONE.load(Ordering::Relaxed),
+        cull_note()
     )
 }
 
@@ -650,6 +834,7 @@ pub fn unload() {
     BOX.release();
     RADIUS.release();
     TILES.release();
+    CULL.release();
 }
 
 #[cfg(test)]
@@ -744,6 +929,24 @@ mod tests {
         assert!(jitter_alone([0.0004, 0.0007], left).is_none());
         assert!(jitter_alone([f32::NAN; 2], left).is_none());
         assert!(jitter_alone([0.0; 2], 0).is_none());
+    }
+
+    #[test]
+    fn what_the_plants_are_left_out_with_is_told_apart() {
+        let left = packed([0.0, -0.212]);
+        for eye in [0, 1, 2] {
+            let s = for_eye(left, eye);
+            assert_eq!(kind_of([s[0] + 0.0004, s[1] - 0.0007], left), 0);
+        }
+        assert_eq!(kind_of([0.0004, -0.0007], left), 1);
+        // Put in twice, or no number at all.
+        assert_eq!(kind_of([0.0, -0.424], left), 2);
+        assert_eq!(kind_of([f32::NAN; 2], left), 2);
+        // The matrices of the frame before are in the block too.
+        assert!(ADDED_BEFORE + 8 <= MATRICES_SIZE);
+        // Whole instructions, enough of them for the jump, in one line of 16 with the entry.
+        assert!(GROUPS_CODE.len() >= 14 && GROUPS & 0xF == 0);
+        assert!(cull_note().contains("matrices 0/0/0"));
     }
 
     #[test]
