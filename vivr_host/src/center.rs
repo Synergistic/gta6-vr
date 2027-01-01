@@ -970,7 +970,7 @@ impl State {
         let Some(gpu) = self.gpu.as_mut() else {
             return Ok(false);
         };
-        let has = gpu.pick(&glist, map, pick)?;
+        let has = gpu.pick(&glist, map, pick, [x.from, y.from])?;
         let run = |what: &str, handle: usize| {
             let r = orig(list, handle as *const c_void, map.params, callback);
             if succeeded(r) {
@@ -1009,9 +1009,16 @@ impl State {
             let mut e = Edits::new(map);
             common(&mut e, &box_clip, anew || moved);
             e.set(c"Output", Value::Resource(gpu.middle.as_raw() as usize));
-            for i in &INPUTS {
-                e.set(i.base[0], Value::U32(x.from));
-                e.set(i.base[1], Value::U32(y.from));
+            // (0.5.120) Cut out into textures of its own, not told as a part of the game's (the names in
+            // `Input::base`): Ray Reconstruction then goes wrong past the pixels of the whole texture that
+            // the part would have at its corner. A seam was there, and the box shook as the head moved.
+            for (k, i) in INPUTS.iter().enumerate() {
+                let near = if has[k] {
+                    gpu.near[k].as_raw() as usize
+                } else {
+                    0
+                };
+                e.set(i.name, Value::Resource(near));
             }
             dims(&mut e, sizes.given);
             run("middle", middle_dlss)?;
@@ -1134,12 +1141,12 @@ unsafe fn make_one(
 // --- On the card ----------------------------------------------------------------------------------------------
 
 const PICK: &str = r#"
-cbuffer C : register(b0) { uint2 size; uint2 pick; };
+cbuffer C : register(b0) { uint2 size; uint2 pick; uint step; };
 Texture2D<float4> from : register(t0);
 RWTexture2D<float4> to : register(u0);
 [numthreads(8, 8, 1)]
 void cs(uint3 id : SV_DispatchThreadID) {
-    if (all(id.xy < size)) to[id.xy] = from.Load(int3(id.xy * 2 + pick, 0));
+    if (all(id.xy < size)) to[id.xy] = from.Load(int3(id.xy * step + pick, 0));
 }
 "#;
 
@@ -1211,8 +1218,8 @@ const FADE: f32 = 0.08;
 
 /// Pictures whose descriptors are kept apart (lists recorded and not yet run).
 const SLOTS: usize = 8;
-/// Per picture: a pair for each input, then the edges, the middle and the made picture.
-const DESCS: usize = INPUTS.len() * 2 + 3;
+/// Per picture: two pairs for each input (the edges' and the box's), then the edges, the middle and the made picture.
+const DESCS: usize = INPUTS.len() * 4 + 3;
 const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
 #[repr(C)]
@@ -1305,9 +1312,11 @@ impl Pass {
     }
 }
 
-/// The textures of one set of sizes: they rest readable (`low`) or written (the other two).
+/// The textures of one set of sizes: they rest readable (`low`, `near`) or written (the other two).
 struct Textures {
     low: Vec<ID3D12Resource>,
+    /// What DLSS is given, in the box alone.
+    near: Vec<ID3D12Resource>,
     edges: ID3D12Resource,
     middle: ID3D12Resource,
     sizes: Sizes,
@@ -1409,6 +1418,10 @@ impl Gpu {
                 .iter()
                 .map(|i| make(sizes.low, i.format, READABLE))
                 .collect::<Result<Vec<_>, _>>()?,
+            near: INPUTS
+                .iter()
+                .map(|i| make(sizes.given, i.format, READABLE))
+                .collect::<Result<Vec<_>, _>>()?,
             edges: make(sizes.edges, DXGI_FORMAT_R16G16B16A16_FLOAT, UAV)?,
             middle: make(sizes.made, DXGI_FORMAT_R16G16B16A16_FLOAT, UAV)?,
             sizes: *sizes,
@@ -1466,19 +1479,18 @@ impl Gpu {
         list.SetPipelineState(&pass.pso);
     }
 
-    /// One of every four pixels of each thing DLSS is given, into textures of ours. Which there were.
+    /// One of every four pixels of each thing DLSS is given, and all those of the box (from `at`), into
+    /// textures of ours. Which there were.
     unsafe fn pick(
         &mut self,
         list: &ID3D12GraphicsCommandList,
         map: &Map,
         pick: [u32; 2],
+        at: [u32; 2],
     ) -> Result<[bool; INPUTS.len()], String> {
         self.next = self.next.wrapping_add(1);
-        let size = self.sizes.low;
         let mut has = [false; INPUTS.len()];
         self.bind(list, &self.pick);
-        let consts = [size[0], size[1], pick[0], pick[1]];
-        list.SetComputeRoot32BitConstants(1, 4, consts.as_ptr().cast(), 0);
         for (k, i) in INPUTS.iter().enumerate() {
             let Some(from) = map.texture(i.name) else {
                 if k < ALWAYS {
@@ -1487,19 +1499,31 @@ impl Gpu {
                 continue;
             };
             has[k] = true;
-            let to = &self.low[k];
-            self.read(k * 2, &from, typed(from.GetDesc().Format));
-            self.write(k * 2 + 1, to, i.format);
-            // (What DLSS is given is readable here, as it is about to read it.)
-            list.ResourceBarrier(&[transition(to, READABLE, UAV)]);
-            list.SetComputeRootDescriptorTable(0, self.table(k * 2));
-            list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            let format = typed(from.GetDesc().Format);
+            for (n, (to, size, pick, step)) in [
+                (&self.low[k], self.sizes.low, pick, 2),
+                (&self.near[k], self.sizes.given, at, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let d = k * 4 + n * 2;
+                self.read(d, &from, format);
+                self.write(d + 1, to, i.format);
+                // (What DLSS is given is readable here, as it is about to read it.)
+                list.ResourceBarrier(&[transition(to, READABLE, UAV)]);
+                let consts = [size[0], size[1], pick[0], pick[1], step];
+                list.SetComputeRoot32BitConstants(1, 5, consts.as_ptr().cast(), 0);
+                list.SetComputeRootDescriptorTable(0, self.table(d));
+                list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            }
         }
         // (All at once at the end: the passes may run side by side.)
-        for (k, to) in self.low.iter().enumerate() {
-            if has[k] {
-                list.ResourceBarrier(&[transition(to, UAV, READABLE)]);
-            }
+        for (k, _) in has.iter().enumerate().filter(|(_, h)| **h) {
+            list.ResourceBarrier(&[
+                transition(&self.low[k], UAV, READABLE),
+                transition(&self.near[k], UAV, READABLE),
+            ]);
         }
         Ok(has)
     }
@@ -1535,7 +1559,7 @@ impl Gpu {
             show: u32::from(show),
             unused: 0,
         };
-        let at = INPUTS.len() * 2;
+        let at = INPUTS.len() * 4;
         self.read(at, &self.edges, DXGI_FORMAT_R16G16B16A16_FLOAT);
         self.read(at + 1, &self.middle, DXGI_FORMAT_R16G16B16A16_FLOAT);
         self.write(at + 2, output, typed(output.GetDesc().Format));
