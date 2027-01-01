@@ -451,8 +451,8 @@ static VEH_OUTSIDE_ROWS: &[Item] = &[
 ];
 
 static VEH_BODY_ROWS: &[Item] = &[
-    flag("Hide torso on entry", "veh_entry_hide", M, true,
-        "Getting in, your character's torso is hidden until you sit, so it does not block your view."),
+    num("Torso back", "veh_trunk_back", M, (0.0, crate::TRUNK_BACK_MOST_M, 0.01, 2), "m", 0.0,
+        "Seated in a car, your character's chest and neck lean back this far, out of your view. 0 is off."),
     flag("Hide torso on lean", "veh_lean_hide", M, false,
         "When your character leans forward by itself, its torso is hidden meanwhile."),
     flag("Steer by hand", "wheel_hand", H, true,

@@ -315,6 +315,14 @@ fn find(model: usize, skel: usize) -> Option<(usize, Slot)> {
     })
 }
 
+/// Whether the grip on this model's wheel is learnt (for any skeleton).
+pub fn known(model: usize) -> bool {
+    model != 0
+        && KEPT
+            .iter()
+            .any(|k| k.read().is_some_and(|s| s.model == model))
+}
+
 /// A pose of the player's skeleton with both hands the game's: their bones now. `fingers` keeps
 /// the fingers of both for a place ([`SLOTS`]), and says whether it could.
 pub fn look(t: &Told, skel: usize, hands: [Xform; 2], fingers: impl FnOnce(usize) -> bool) {

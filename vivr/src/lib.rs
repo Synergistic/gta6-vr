@@ -645,6 +645,8 @@ pub(crate) const TRUNK_BACK_MOST_M: f32 = 0.25;
 const TRUNK_SETTLE_US: u64 = 2_000_000;
 /// The seat was told of this long ago at most (us), it still counts.
 const TRUNK_TOLD_US: u64 = 300_000;
+/// The trunk waits this long at most for the hands on the wheel to be learnt.
+const TRUNK_LEARN_US: u64 = 20_000_000;
 const DUCK_UP_US: u64 = 1_200_000;
 
 struct HandsLink {
@@ -4692,7 +4694,7 @@ impl Frame {
             && !self.car.following(now_us)
             && now_us >= self.duck_until_us
             && self.seat_settled_us != 0
-            && now_us.saturating_sub(self.seat_settled_us) >= TRUNK_SETTLE_US
+            && now_us.saturating_sub(self.seat_settled_us) >= self.trunk_waits(TRUNK_SETTLE_US)
             && now_us.saturating_sub(self.seat_told_us) < TRUNK_TOLD_US
             && self
                 .target
@@ -5280,6 +5282,22 @@ impl Frame {
         }
     }
 
+    /// (`veh_trunk_back`) How long the trunk waits to lean back: the game's grip on the wheel is
+    /// learnt first (rim.rs), from hands the lean has not moved; not for ever. Once it leans it
+    /// stays so.
+    fn trunk_waits(&self, least_us: u64) -> u64 {
+        let learns = self.config.veh_hands_hold
+            && self.config.arms_in_vehicle
+            && !self.trunk_back_on
+            && self.ride == ride::Ride::Other
+            && !rim::known(ride::model(self.ride_veh));
+        if learns {
+            TRUNK_LEARN_US.max(least_us)
+        } else {
+            least_us
+        }
+    }
+
     /// (`veh_hands_hold`, rim.rs) One hook call in a vehicle: what the pose calls are to do with the
     /// hands on the wheel. (Not reached while the character gets in: control.rs holds them off.)
     fn hold_wheel(&mut self, now_us: u64, t: Target, free: [bool; 2]) {
@@ -5299,7 +5317,8 @@ impl Frame {
             sits: car::engine_on() && !self.entry_arms.asks() && !self.seat_sign_now.1,
             thrown: self.ducking || now_us < self.duck_until_us,
             leaves: control_now(viper::controls::ENTER) >= 0.5,
-            rests: self.entry.is_none() && self.car.settled(now_us),
+            // (Nor with the trunk leaned back: the game's hands are not on the wheel then.)
+            rests: self.entry.is_none() && self.car.settled(now_us) && !self.trunk_back_on,
             stick: control_now(viper::controls::MOVE_LR),
             // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
             velocity: unsafe { viper_rt::engine::velocity(t.ped) },
