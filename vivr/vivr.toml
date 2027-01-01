@@ -15,7 +15,7 @@
 # The mod writes the same line into vivr_host.toml when the game starts, so set it here.
 control_mode = "motion"
 
-# Where you see the game from (VR menu: On foot > Camera).
+# Where you see the game from (VR menu: On foot > Camera on foot).
 # "first" = from the character's eyes, as ever.
 # "third" = from behind the character, as on a flat screen, on foot: the whole character is drawn
 #           (its head too, whatever body_shown and hide_clothes say). The right stick and the snap
@@ -32,7 +32,7 @@ camera = "first"
 third_distance = 2.5
 third_height = 0.35
 third_side = 0.30
-# The same choice in a vehicle (VR menu: Vehicles > Camera), on its own: any of the four
+# The same choice in a vehicle (VR menu: Vehicles > Camera in vehicles), on its own: any of the four
 # pairs works.
 # "first" = from the driver's (or the passenger's) eyes, in the cabin.
 # "third" = from behind the vehicle: the view turns with the vehicle and stays level (with

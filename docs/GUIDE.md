@@ -320,8 +320,8 @@ The other buttons are the game's own, in any vehicle on land or water:
 
 ### Third person
 
-"Camera" > Third person shows you the game from behind, with your head still free to look around. Menu >
-On foot and menu > Vehicles each have that row: you can have one without the other.
+Third person shows you the game from behind, with your head still free to look around. Menu > On foot >
+"Camera on foot" and menu > Vehicles > "Camera in vehicles" are two choices: you can have one without the other.
 
 - **On foot** you see the whole character. The right stick takes the view round it.
 - **In a vehicle** the view turns with it and stays level. Pull the right stick back to see it from in
@@ -411,9 +411,9 @@ The first page has what is used most; a page is opened from the row of its name.
 |------|--------------------|
 | First page | VR on (as Numpad0), **Recenter** (where you look becomes "ahead", as Numpad5), **Controls** (Motion or Gamepad), the pages Picture, On foot, Vehicles and Settings, and **Exit game** |
 | Picture | 3D depth, depth strength, more depth far away, width, height and top of the view |
-| On foot | Camera (first or third person), turn (smooth, or snap turns of 15° to 90°), look back, body follows view, look while running |
+| On foot | Camera on foot (first or third person), turn (smooth, or snap turns of 15° to 90°), look back, body follows view, look while running |
 | On foot > Third person view | Distance, height, to the side |
-| Vehicles | Camera (first or third person), seat height, seat forward, steady ride |
+| Vehicles | Camera in vehicles (first or third person), seat height, seat forward, steady ride |
 | Vehicles > Outside views | Distance and height of the third person view, getting in view, crash cinematic |
 | Vehicles > Body and steering | Hide torso on entry, hide torso on lean, steer by hand, both hands on wheel, lean on the bike, turn with the chute |
 | Settings | A list of the pages below: what you set once |

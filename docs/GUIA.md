@@ -198,7 +198,7 @@ Los demás botones son los del propio juego, en cualquier vehículo de tierra o 
 
 ### Tercera persona
 
-**Camera** > **Third person** te enseña el juego desde atrás, y sigues mirando alrededor con la cabeza. Menú VR > **On foot** y menú VR > **Vehicles** tienen cada uno esa fila: puedes tener uno sin el otro.
+La tercera persona te enseña el juego desde atrás, y sigues mirando alrededor con la cabeza. Menú VR > **On foot** > **Camera on foot** y menú VR > **Vehicles** > **Camera in vehicles** son dos ajustes aparte: puedes tener uno sin el otro.
 
 - **A pie** ves al personaje entero. El stick derecho lleva la vista a su alrededor.
 - **En un vehículo** la vista gira con él y se mantiene nivelada. Con el stick derecho hacia atrás lo ves desde delante.
@@ -264,9 +264,9 @@ La primera página tiene lo que más se usa; cada página se abre en la fila con
 |---|---|
 | Primera página | **VR on** (como Num 0), **Recenter** (hacia donde miras pasa a ser «el frente», como Num 5), **Controls** (Motion o Gamepad), las páginas Picture, On foot, Vehicles y Settings, y **Exit game** (salir del juego) |
 | Picture | Profundidad 3D y su fuerza, más relieve a lo lejos (**More depth far away**), y el ancho, el alto y la parte de arriba de la vista |
-| On foot | A pie: cámara (primera o tercera persona), giro (suave, o a saltos de 15° a 90°), mirar atrás, el cuerpo sigue a la vista y mirar alrededor al correr |
+| On foot | A pie: cámara (**Camera on foot**: primera o tercera persona), giro (suave, o a saltos de 15° a 90°), mirar atrás, el cuerpo sigue a la vista y mirar alrededor al correr |
 | On foot > Third person view | Distancia, altura y lado |
-| Vehicles | Cámara (primera o tercera persona), altura del asiento, asiento adelante y viaje estable (**Steady ride**) |
+| Vehicles | Cámara (**Camera in vehicles**: primera o tercera persona), altura del asiento, asiento adelante y viaje estable (**Steady ride**) |
 | Vehicles > Outside views | Distancia y altura de la tercera persona, vista al subir y bajar (**Getting in view**) y la escena de los choques (**Crash cinematic**) |
 | Vehicles > Body and steering | Ocultar el torso al subir y si se inclina, volante con la mano, las dos manos en el volante, inclinarse en la moto y giro con el paracaídas |
 | Settings | La lista de las páginas siguientes: lo que se ajusta una vez |

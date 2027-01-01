@@ -331,8 +331,8 @@ static PICTURE_ROWS: &[Item] = &[
 ];
 
 static FOOT_ROWS: &[Item] = &[
-    pick("Camera", "camera", M, VIEWS, 0.0,
-        "On foot. Third person: you see your character from behind and play with the buttons."),
+    pick("Camera on foot", "camera", M, VIEWS, 0.0,
+        "Third person: you see your character from behind and play with the buttons."),
     page("Third person view", FOOT_THIRD, "On foot: where behind your character the view is."),
     pick("Turn", "snap_turn", M,
         &[("Smooth", 0.0, "0"), ("15°", 15.0, "15"), ("30°", 30.0, "30"), ("45°", 45.0, "45"), ("60°", 60.0, "60"), ("90°", 90.0, "90")],
@@ -379,8 +379,8 @@ static FOOT_THIRD_ROWS: &[Item] = &[
 ];
 
 static VEHICLES_ROWS: &[Item] = &[
-    pick("Camera", "veh_camera", M, VIEWS, 0.0,
-        "In a vehicle. Third person: you see it from behind and your hands do nothing."),
+    pick("Camera in vehicles", "veh_camera", M, VIEWS, 0.0,
+        "Third person: you see the vehicle from behind and your hands do nothing."),
     num("Seat height", "veh_eye_up", M, (-0.30, 0.20, 0.01, 2), "m", 0.02,
         "How high your eyes sit. Lower it if you look out at the top of the windscreen, then Recenter."),
     num("Seat forward", "veh_eye_forward", M, (-0.10, 0.30, 0.01, 2), "m", 0.10,
