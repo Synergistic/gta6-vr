@@ -1,12 +1,12 @@
 //! (0.5.36) B while the phone is out, on foot. The B that closes the phone is followed by about a
 //! second and a half in which the phone still counts as out, and a second B at the end of it
-//! crouches the player (tried in the game: pressed 1.15 to 1.5 s after the first). So a B
+//! crouches the player (tried in the game: pressed 1.15 to 1.5 s after the first; once 0.8 s). So a B
 //! pressed that long after one that went to the game waits until it is over, and goes to the game
 //! only if the phone is still held up (a step back in its menus).
 
 use std::time::{Duration, Instant};
 
-const FROM: Duration = Duration::from_millis(900);
+const FROM: Duration = Duration::from_millis(700);
 const TO: Duration = Duration::from_millis(1700);
 const PULSE: Duration = Duration::from_millis(120);
 
@@ -87,9 +87,9 @@ mod tests {
 
     #[test]
     fn a_second_b_as_the_phone_goes_away_never_reaches_the_game() {
-        for second in (1000..3000).step_by(50) {
+        for second in (700..3000).step_by(50) {
             // Closed by the B at 0: held up for 1.35 s more.
-            assert!(run(&[0, second], 1350).iter().all(|t| *t < 900), "{second}");
+            assert!(run(&[0, second], 1350).iter().all(|t| *t < 700), "{second}");
         }
         assert_eq!(run(&[0, 600, 1200, 1800], 1350), vec![0, 600]);
     }

@@ -762,6 +762,19 @@ const ARMS_WIRES_US: u64 = 15_000_000;
 const ARMS_BEND_US: u64 = 30_000_000;
 const ARMS_BENDS: u8 = 3;
 const ARMS_MOST_US: u64 = 25_000_000;
+/// (Run 43, a car taken from its driver: "I was driving for a second or two before they showed
+/// up".) The player drives ([`driving_now`]) with the character not bent, for this long (us): it
+/// is over, whatever the game's task says.
+const ARMS_DRIVE_US: u64 = 100_000;
+/// Driving: the gas, the brake or the steering pushed this far, or the vehicle this fast (m/s).
+const DRIVE_PEDAL: f32 = 0.15;
+const DRIVE_STICK: f32 = 0.30;
+const DRIVE_MPS: f32 = 1.5;
+
+/// Whether the player drives: one of the inputs is given, or the vehicle moves under them.
+pub fn driving_now(gas: f32, brake: f32, steer: f32, speed: f32) -> bool {
+    gas >= DRIVE_PEDAL || brake >= DRIVE_PEDAL || steer.abs() >= DRIVE_STICK || speed >= DRIVE_MPS
+}
 /// Calls further apart than this (us) are not one getting in.
 const ARMS_GAP_US: u64 = 1_000_000;
 
@@ -771,6 +784,7 @@ pub const ARMS_GIVEN_UP: u8 = 2;
 pub const ARMS_ENGINE_OFF: u8 = 3;
 pub const ARMS_LONG: u8 = 4;
 pub const ARMS_OUT: u8 = 5;
+pub const ARMS_DRIVES: u8 = 6;
 
 pub fn arms_end_word(end: u8) -> &'static str {
     match end {
@@ -781,6 +795,7 @@ pub fn arms_end_word(end: u8) -> &'static str {
         }
         ARMS_LONG => "until it took too long (25 s)",
         ARMS_OUT => "until the character was out again",
+        ARMS_DRIVES => "until the player drove off",
         _ => "-",
     }
 }
@@ -804,6 +819,9 @@ const RISE_US: u64 = 2_500_000;
 /// Upright is no further than this (m) from the seat's place; still is within this (m).
 const SIT_NEAR_M: f32 = 0.25;
 const SIT_STILL_M: f32 = 0.03;
+/// Further than this (m) from the seat's place the character is still on its way in, also when
+/// the player drives already ([`SeatSign::clear`]).
+const SIT_CLEAR_M: f32 = 0.40;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SeatSign {
@@ -816,6 +834,7 @@ pub struct SeatSign {
     /// Since when (us) the engine is seen running (0: it is not).
     engine_us: u64,
     last_us: u64,
+    clear: bool,
 }
 
 impl SeatSign {
@@ -828,7 +847,14 @@ impl SeatSign {
         low: false,
         engine_us: 0,
         last_us: 0,
+        clear: false,
     };
+
+    /// In the seat and not bent at all at the last call, still or not: nothing of a body bent to
+    /// the wires, or half way through the door, would be seen.
+    pub fn clear(&self) -> bool {
+        self.clear
+    }
 
     /// For the log: where the head last stayed (within [`SIT_STILL_M`]), and the seat's place.
     pub fn told(&self) -> (Vec3, Option<Vec3>) {
@@ -888,6 +914,8 @@ impl SeatSign {
         } else if now_us.saturating_sub(self.low_us) >= BEND_US {
             self.low = true;
         }
+        let seat = self.place.or(car.then_some(SEAT_USUAL));
+        self.clear = !half && !self.low && seat.is_none_or(|p| (h - p).length() <= SIT_CLEAR_M);
         let up = !half && self.place.is_some_and(|p| (h - p).length() <= SIT_NEAR_M);
         if !up {
             self.up_us = 0;
@@ -917,6 +945,11 @@ pub struct ArmsSeen {
     pub low: bool,
     /// The engine runs.
     pub engine: bool,
+    /// The head is upright in the seat, whatever the task says (for the log).
+    pub upright: bool,
+    /// The player drives ([`driving_now`]), the engine on and the character not bent
+    /// ([`SeatSign::clear`]).
+    pub drives: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -933,6 +966,11 @@ pub struct EntryArms {
     /// it sits up. And how many of those there were in this ride.
     sat_us: u64,
     bends: u8,
+    /// Since when the player drives (us; 0: not now).
+    drive_us: u64,
+    /// For the log: when in this getting in the head was first upright, the task first over and
+    /// the player first drove (us; 0: not yet).
+    first: [u64; 3],
     done: Option<(u64, u8)>,
 }
 
@@ -946,12 +984,21 @@ impl EntryArms {
         last_us: 0,
         sat_us: 0,
         bends: 0,
+        drive_us: 0,
+        first: [0; 3],
         done: None,
     };
 
     /// The game's task is to be asked (only after a press).
     pub fn asks(&self) -> bool {
         self.state != 0
+    }
+
+    /// For the log: how long after the character was in (us) its head was upright, the game's
+    /// task was over and the player drove (`None`: not by the end).
+    pub fn waits(&self) -> [Option<u64>; 3] {
+        self.first
+            .map(|t| (t != 0).then(|| t.saturating_sub(self.in_us)))
     }
 
     /// One that ended, once: how long the arms were the game's (us), and how it ended.
@@ -981,6 +1028,11 @@ impl EntryArms {
         let edge = s.pressed && !self.was_pressed && !s.inside;
         self.was_pressed = s.pressed || s.inside;
         let since = |t: u64| now_us.saturating_sub(t);
+        if !(s.inside && s.drives) {
+            self.drive_us = 0;
+        } else if self.drive_us == 0 {
+            self.drive_us = now_us.max(1);
+        }
         let seat_us = if s.low { ARMS_WIRES_US } else { ARMS_SEAT_US };
         match self.state {
             0 => {
@@ -994,6 +1046,7 @@ impl EntryArms {
                 {
                     // It sat for a moment and bends to the wires now: still getting in.
                     self.state = 2;
+                    self.first = [0; 3];
                     self.bends += 1;
                     self.sat_us = 0;
                     self.since_us = now_us;
@@ -1003,6 +1056,7 @@ impl EntryArms {
             1 => {
                 if s.task || s.inside {
                     self.state = 2;
+                    self.first = [0; 3];
                     self.since_us = now_us;
                     self.in_us = if s.inside { now_us.max(1) } else { 0 };
                 } else if since(self.press_us) > ARMS_PRESS_US {
@@ -1022,9 +1076,20 @@ impl EntryArms {
                     if self.in_us == 0 {
                         self.in_us = now_us.max(1);
                     }
+                    let signs = [s.upright, !s.task, s.drives];
+                    for (t, _) in self
+                        .first
+                        .iter_mut()
+                        .zip(signs)
+                        .filter(|(t, on)| *on && **t == 0)
+                    {
+                        *t = now_us.max(1);
+                    }
                     if s.settled {
                         self.end(ARMS_SEATED, now_us);
                         self.sat_us = now_us.max(1);
+                    } else if self.drive_us != 0 && since(self.drive_us) >= ARMS_DRIVE_US {
+                        self.end(ARMS_DRIVES, now_us);
                     } else if !s.task && since(self.in_us) > seat_us {
                         self.end(ARMS_ENGINE_OFF, now_us);
                     } else if since(self.in_us) > ARMS_MOST_US {
@@ -1056,9 +1121,8 @@ pub fn entry_unseen(now_us: u64) -> bool {
 /// (`arms_in_vehicle`, run 39: "maybe we make the hands toggle grip with the grip buttons ...
 /// Proximity is annoying") One hand's grip in a vehicle: a short press (closed and open again
 /// within [`TAP_US`]) lets the hand go to its controller, the next one puts it back on the wheel,
-/// wherever the hand is. A grip that stays closed is what it always was (the gun in the left
-/// hand, the wheel held to steer by hand): [`HandTap::held`] says so from [`TAP_US`] on, and the
-/// gun waits for that. A grip already closed when the ride begins, or pressed where it may not
+/// wherever the hand is. A grip that stays closed does neither (the host's wheel held to steer by
+/// hand); no gun comes of it (run 43: the game's own button has the weapons). A grip already closed when the ride begins, or pressed where it may not
 /// count (the VR menu, the hand with the gun), changes nothing.
 pub const TAP_US: u64 = 350_000;
 const TAP_ON: f32 = 0.6;
@@ -1086,11 +1150,6 @@ impl HandTap {
     /// The hand follows its controller.
     pub fn free(&self) -> bool {
         self.free
-    }
-
-    /// The grip has stayed closed for longer than a short press.
-    pub fn held(&self, now_us: u64) -> bool {
-        self.closed_us != 0 && now_us.saturating_sub(self.closed_us) > TAP_US
     }
 
     /// One call in a vehicle: the grip (0 to 1; `None`: not told), and whether a press may
@@ -3986,7 +4045,39 @@ mod arms_tests {
             settled,
             low: false,
             engine: false,
+            upright: settled,
+            drives: false,
         }
+    }
+
+    #[test]
+    fn a_player_who_drives_has_the_arms_back_though_the_task_runs() {
+        let (mut a, mut now) = (EntryArms::NEW, 1_000_000u64);
+        run(&mut a, &mut now, 2, seen(true, false, false, false));
+        let way = ArmsSeen {
+            engine: true,
+            ..seen(false, true, true, false)
+        };
+        assert!(run(&mut a, &mut now, 40, way));
+        let drives = ArmsSeen {
+            drives: true,
+            ..way
+        };
+        // A moment of it is not enough; 0.1 s is.
+        assert!(run(&mut a, &mut now, 2, drives));
+        assert!(run(&mut a, &mut now, 1, way));
+        assert!(run(&mut a, &mut now, 4, drives));
+        assert!(!run(&mut a, &mut now, 1, drives));
+        assert_eq!(a.take().map(|d| d.1), Some(ARMS_DRIVES));
+        let [up, task, drove] = a.waits();
+        assert!(up.is_none() && task.is_none() && drove.is_some());
+        // The task goes on: not begun again.
+        assert!(!run(&mut a, &mut now, 200, way));
+        // What is driving: any input, or the vehicle moving.
+        assert!(!driving_now(0.0, 0.05, 0.1, 0.4));
+        assert!(driving_now(1.0, 0.0, 0.0, 0.0) && driving_now(0.0, 0.5, 0.0, 0.0));
+        assert!(driving_now(0.0, 0.0, -0.6, 0.0) && driving_now(0.0, 0.0, 0.0, 3.0));
+        assert!(!driving_now(f32::NAN, f32::NAN, f32::NAN, f32::NAN));
     }
 
     #[test]
@@ -4285,6 +4376,25 @@ mod sign_tests {
     }
 
     #[test]
+    fn a_body_bent_or_on_its_way_in_is_not_clear() {
+        let (mut g, mut now) = (SeatSign::NEW, 1_000_000u64);
+        // Learnt or not: at the seat it is clear at once, at the wires never, also with the
+        // engine running already; nor half way through the door.
+        for learnt in [Some(SEAT), None] {
+            g.step(now + DT, Some(SEAT), learnt, true, true);
+            assert!(g.clear(), "{learnt:?}");
+            for off in [Vec3::new(0.08, 0.28, -0.22), Vec3::new(-0.45, 0.0, 0.0)] {
+                now += 2 * DT;
+                g = SeatSign::NEW;
+                g.step(now, Some(SEAT + off), learnt, true, true);
+                assert!(!g.clear(), "{off:?} {learnt:?}");
+            }
+            g = SeatSign::NEW;
+        }
+        assert!(!g.clear());
+    }
+
+    #[test]
     fn a_hotwire_is_bent_until_the_head_is_up_again() {
         let (mut g, mut now) = (SeatSign::NEW, 1_000_000u64);
         assert!(run(&mut g, &mut now, 0.6, SEAT, Some(SEAT)).0);
@@ -4456,7 +4566,6 @@ mod tap_tests {
         assert!(!hold(&mut t, &mut now, 0.0, 500, true));
         // A short press: free when the grip opens again, not before.
         assert!(!hold(&mut t, &mut now, 1.0, 150, true));
-        assert!(!t.held(now));
         assert!(hold(&mut t, &mut now, 0.0, 400, true));
         // It stays free; half closed is no press.
         assert!(hold(&mut t, &mut now, 0.5, 2000, true));
@@ -4475,11 +4584,8 @@ mod tap_tests {
         hold(&mut t, &mut now, 0.0, 300, true);
         // Held for the gun or the wheel: held from 0.35 s on, and no change when it opens.
         hold(&mut t, &mut now, 1.0, 300, true);
-        assert!(!t.held(now));
         hold(&mut t, &mut now, 1.0, 100, true);
-        assert!(t.held(now));
         assert!(!hold(&mut t, &mut now, 0.0, 300, true));
-        assert!(!t.held(now));
         // Free, then a long hold: still free.
         hold(&mut t, &mut now, 1.0, 100, true);
         assert!(hold(&mut t, &mut now, 0.0, 100, true));

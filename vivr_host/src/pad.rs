@@ -103,6 +103,8 @@ struct Shared {
     /// (0.5.40) In an aircraft (logged when it changes); the grips closed as the game's menu
     /// opened; and whether the B held now was pressed with the player crouched by the game.
     flying: bool,
+    /// (`steer_calm`) The stick's steering, and when it was last asked for.
+    steer: (crate::padmap::SteerCalm, Option<Instant>),
     menu_held: Option<u16>,
     /// (0.5.40) Bare hands: since when the left trigger and the right grip ask for a hold.
     hold_since: Option<Instant>,
@@ -417,6 +419,7 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     b_eaten: false,
     driving: false,
     flying: false,
+    steer: (crate::padmap::SteerCalm::NEW, None),
     menu_held: None,
     hold_since: None,
     b_stands: None,
@@ -690,10 +693,13 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             quest.buttons |= s.phone_dpad;
             (quest.rx, quest.ry) = (0, 0);
         }
-        // (0.5.36) B while the phone goes away would crouch the player (phoneb.rs).
+        // (0.5.36) B while the phone goes away would crouch the player (phoneb.rs). On the Steam
+        // Frame too, though its B is the game's B otherwise and its sticks stay sticks: a B 0.8 s
+        // after the one that closed the phone crouched the player there.
         let b = quest.buttons & crate::padmap::B != 0;
-        let calling = phone && on_foot;
-        s.b_eaten = b && s.active && !frame && !menu_now && (s.b_eaten || calling);
+        let calling =
+            on_foot && (phone || frame && !menu_now && !paused && crate::fist::phone_out());
+        s.b_eaten = b && s.active && !menu_now && (s.b_eaten || calling);
         if calling {
             if s.phone_b
                 .step(b, !crate::fist::no_b(), std::time::Instant::now())
@@ -718,6 +724,14 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
             let chute = on_foot && !menu_now && !paused && s.told(crate::shm::GAME_CHUTE);
             let driving = !on_foot && !menu_now && !paused && !flying && s.seated();
             if driving {
+                // (`steer_calm`) The stick only; the wheel turned by hand is the hand's.
+                let now = Instant::now();
+                let dt = match s.steer.1 {
+                    Some(t) => now.saturating_duration_since(t).as_secs_f32(),
+                    None => 0.0,
+                };
+                s.steer.1 = Some(now);
+                merged.lx = s.steer.0.step(cfg.steer_calm, merged.lx, dt);
                 if let Some((x, _)) = s.wheel.filter(|(_, at)| at.elapsed() < STRAFE_STALE) {
                     merged.lx = crate::padmap::steer(merged.lx, x.push);
                 }
@@ -737,6 +751,9 @@ unsafe extern "system" fn hook_get_state(slot: u32, state: *mut State) -> u32 {
                 if crate::fist::punching() {
                     merged.buttons |= crate::padmap::X;
                 }
+            }
+            if !driving {
+                s.steer = (crate::padmap::SteerCalm::NEW, None);
             }
             if driving != s.driving {
                 s.driving = driving;

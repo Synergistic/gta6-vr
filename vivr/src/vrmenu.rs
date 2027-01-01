@@ -461,8 +461,9 @@ static VEH_BODY_ROWS: &[Item] = &[
         "In a car the left grip takes the wheel too. Away from the wheel it still draws your pistol."),
     flag("Lean on the bike", "bike_lean", M, true,
         "On a motorbike or bicycle, lean forward or back to move the rider's weight."),
-    num("Torso back", "veh_trunk_back", M, (0.0, crate::TRUNK_BACK_MOST_M, 0.01, 2), "m", 0.0,
-        "Being tested: seated in a car, your character's chest leans back this far, clothes and all, out of your view. 0 is off."),
+    pick("Calm steering", "steer_calm", H,
+        &[("Off", 0.0, "off"), ("Low", 1.0, "low"), ("Medium", 2.0, "medium"), ("High", 3.0, "high")], 2.0,
+        "The stick turns the wheel more gently: small pushes do less, and it takes a moment to full lock."),
 ];
 
 static SETTINGS_ROWS: &[Item] = &[
@@ -922,7 +923,7 @@ static ADVANCED_ROWS: &[Item] = &[
 
 static TRIALS_ROWS: &[Item] = &[
     flag("Grip frees a hand", "arms_in_vehicle", M, false,
-        "In a vehicle a short press of a grip lets that hand follow its controller; another puts it back on the wheel. Hold the grip for the gun."),
+        "In a vehicle a short press of a grip lets that hand follow its controller; another puts it back on the wheel. Weapons: the left bumper."),
     flag("Unseen getting in", "veh_entry_unseen", M, false,
         "Getting into a vehicle in first person your character is not drawn at all until it sits and drives. Then all of it is back."),
     // (In the file 0 to 0.95: another number is shown as the nearer of the two.)

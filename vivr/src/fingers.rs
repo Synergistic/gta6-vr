@@ -905,7 +905,8 @@ fn loose(w: Want) -> Want {
 /// Bends hand `k`'s fingers as its controller says (from the end of `pose::pose_arms`'s arm loop,
 /// for the player's skeleton, after the arm and the hand are placed). `buf`: the bone buffer,
 /// `n` its bones; `fade` the arm's own easing; `sim` the test (simulated hands); `axes` the hand
-/// bone's own directions (fingers, thumb's side) if known.
+/// bone's own directions (fingers, thumb's side) if known; `rim` the hand is on the steering wheel
+/// with the grip kept in that place ([`rim_look`]), whatever the controller says.
 ///
 /// # Safety
 /// `skel`'s buffer is the pose function's, now (inside the detour).
@@ -918,6 +919,7 @@ pub unsafe fn pose_hand(
     sim: bool,
     now: u64,
     axes: Option<[f32; 6]>,
+    rim: Option<usize>,
 ) {
     if ON.load(Ordering::Relaxed) == 0 || k > 1 {
         return;
@@ -1073,6 +1075,9 @@ pub unsafe fn pose_hand(
             };
         }
     }
+    if let Some(slot) = rim {
+        held = RIM_GRIPS.get(slot).and_then(|g| g[k].read()).map(|g| g.q);
+    }
     if held.is_some() {
         want.weight = [1.0; FINGERS];
         GRIP_USED.fetch_add(1, Ordering::Relaxed);
@@ -1100,7 +1105,11 @@ pub unsafe fn pose_hand(
             MOST_CURL[k][i].store(curl[i].to_bits(), Ordering::Relaxed);
         }
     }
-    let gm = grip_mix(k, on_trigger_now, step(FOLLOW_S));
+    let gm = if rim.is_some() {
+        1.0
+    } else {
+        grip_mix(k, on_trigger_now, step(FOLLOW_S))
+    };
     let fade = if fade.is_finite() {
         fade.clamp(0.0, 1.0)
     } else {
@@ -1278,6 +1287,43 @@ pub unsafe fn pose_hand(
         wr_x(object(b), qmul(px.q, l.q), Some(px.t + rotate(px.q, l.t)));
     }
     POSED[k].fetch_add(1, Ordering::Relaxed);
+}
+
+/// (`veh_hands_hold`) The fingers round the steering wheel, as the game had them when the grip was
+/// learnt (rim.rs): per place there, per hand.
+static RIM_GRIPS: [[Seq<GunGrip>; 2]; crate::rim::SLOTS] =
+    [const { [const { Seq::new(NO_GRIP) }; 2] }; crate::rim::SLOTS];
+
+/// Keeps both hands' fingers as the game has them in this pose, for the place `slot` of rim.rs.
+/// Whether both could be read.
+///
+/// # Safety
+/// As [`pose_hand`].
+pub unsafe fn rim_look(slot: usize, skel: usize, buf: usize, n: u32) -> bool {
+    let Some(kept) = RIM_GRIPS.get(slot) else {
+        return false;
+    };
+    let mut both = [NO_GRIP; 2];
+    for (k, g) in both.iter_mut().enumerate() {
+        let Some(h) = HANDS[k].read().filter(|h| h.skel == skel && h.n == FINGERS) else {
+            return false;
+        };
+        for i in 0..FINGERS {
+            for j in 0..usize::from(h.len[i]).min(JOINTS) {
+                if u32::from(h.chain[i][j]) >= n {
+                    return false;
+                }
+                g.q[i][j] = rd_x(buf + usize::from(h.chain[i][j]) * nm::TRANSFORM_V_SIZE).q;
+            }
+        }
+        if !grip_ok(&g.q) {
+            return false;
+        }
+    }
+    for (seq, g) in kept.iter().zip(both) {
+        seq.write(g);
+    }
+    true
 }
 
 /// The fingers' chains of hand `k` (for the grip check, pose.rs): bones, how many in each,

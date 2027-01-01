@@ -321,11 +321,20 @@ veh_entry_path = false
 # game's, on the wheel or the handlebar. On: every ride starts like that, and a short press of a
 # hand's grip (closed and open again within a third of a second) lets that hand follow its
 # controller, wherever it is; another short press puts it back on the wheel. Each hand by
-# itself, and the arm goes over in half a second. A grip that stays closed is what it always was
-# (the left one takes the pistol, and with wheel_hand or wheel_two_hands it holds the wheel to
-# steer): with this on the pistol comes a third of a second after the grip closes. With a gun out
-# nothing changes for the hand that holds it.
+# itself. The grips do only that (and with wheel_hand or wheel_two_hands a grip that stays closed
+# holds the wheel to steer): no weapon comes of them. Weapons come out and go away with the left
+# bumper, the game's own button; the hand that holds one aims it as ever. With this off a closed
+# left grip takes the pistol, as before.
 arms_in_vehicle = false
+# With arms_in_vehicle, driving a car or a lorry: a hand on the wheel is held there by the mod and
+# goes round with it, its fingers closed, so none of the game's arm animations shows. The grip is
+# the game's own, learnt once per model from its hands resting on the wheel, going straight or
+# parked; until then they are the game's. The mod cannot read the drawn wheel's angle: it makes
+# one from your steering and the speed, and far round the rim slides through the hand. After a
+# crash or a big hit, getting out, ducking, and for the hand with a weapon or the phone, the arms
+# are the game's. Bikes, boats, aircraft and passengers: as without it. false: the game's own arms
+# on the wheel.
+veh_hands_hold = true
 # With arms_in_vehicle, while you drive: the game's idle gestures (a hand to the lap, to the gear
 # lever) are switched off, by the game's own switch for them. true leaves them to play.
 # Steering, starting the car, the gun, the radio and being hit are not idle gestures and play as

@@ -292,7 +292,7 @@ pub const LIVE: u32 = 1;
 pub const SIM: u32 = 2;
 
 /// Plain data shared with the detour (any thread): one writer at a time, readers retry.
-struct Seq<T: Copy> {
+pub(crate) struct Seq<T: Copy> {
     seq: AtomicU32,
     writing: AtomicBool,
     value: UnsafeCell<T>,
@@ -302,7 +302,7 @@ struct Seq<T: Copy> {
 unsafe impl<T: Copy> Sync for Seq<T> {}
 
 impl<T: Copy> Seq<T> {
-    const fn new(value: T) -> Self {
+    pub(crate) const fn new(value: T) -> Self {
         Self {
             seq: AtomicU32::new(0),
             writing: AtomicBool::new(false),
@@ -310,7 +310,7 @@ impl<T: Copy> Seq<T> {
         }
     }
 
-    fn write(&self, v: T) {
+    pub(crate) fn write(&self, v: T) {
         while self.writing.swap(true, Ordering::Acquire) {
             core::hint::spin_loop();
         }
@@ -322,7 +322,7 @@ impl<T: Copy> Seq<T> {
     }
 
     /// `T` must be valid for any bits (numbers only): a torn copy is made, then thrown away.
-    fn read(&self) -> Option<T> {
+    pub(crate) fn read(&self) -> Option<T> {
         for _ in 0..8 {
             let s = self.seq.load(Ordering::Acquire);
             if s & 1 == 1 {
@@ -884,8 +884,9 @@ fn ease(x: f32) -> f32 {
 }
 
 /// The next step of an arm's way over (`on`: this mod has a goal for it now), at `now` (us);
-/// `was`, `at`: the way over and its time as kept. Gives the new way over (0 to 1, not eased).
-fn fade_next(was: f32, at: u64, on: bool, now: u64) -> f32 {
+/// `was`, `at`: the way over and its time as kept; `len`: how long all of it takes (us). Gives
+/// the new way over (0 to 1, not eased).
+fn fade_next(was: f32, at: u64, on: bool, now: u64, len: u64) -> f32 {
     let fresh = at == 0 || now < at || now - at > FADE_GAP_US;
     let was = if fresh || !was.is_finite() {
         0.0
@@ -893,7 +894,7 @@ fn fade_next(was: f32, at: u64, on: bool, now: u64) -> f32 {
         was.clamp(0.0, 1.0)
     };
     let dt = if fresh { 0 } else { now - at };
-    let step = dt as f32 / FADE_US as f32;
+    let step = dt as f32 / len as f32;
     if on {
         (was + step).min(1.0)
     } else {
@@ -903,13 +904,13 @@ fn fade_next(was: f32, at: u64, on: bool, now: u64) -> f32 {
 
 /// The arm `k`'s way over to this mod's at `now` (eased), stepped once per moment (the player's
 /// skeleton only; the twins read [`fade_of`]).
-fn fade_step(k: usize, on: bool, now: u64) -> f32 {
+fn fade_step(k: usize, on: bool, now: u64, len: u64) -> f32 {
     let at = FADE_AT[k].swap(now, Ordering::Relaxed);
     let was = f32::from_bits(FADE_W[k].load(Ordering::Relaxed));
     let w = if at == now {
         was
     } else {
-        let w = fade_next(was, at, on, now);
+        let w = fade_next(was, at, on, now, len);
         let before = if at == 0 || now < at || now - at > FADE_GAP_US {
             0.0
         } else {
@@ -975,6 +976,92 @@ fn fade_turn(k: usize, live: bool, now: Option<(Vec3, Vec3)>) -> Option<(Vec3, V
     })
 }
 
+/// Whose an arm's goal is: nobody's (the arm goes back to the game's), the controller's, the
+/// steering wheel's (rim.rs), or the right hand's place while the body is held in the seat.
+const OF_NONE: u32 = 0;
+const OF_HAND: u32 = 1;
+const OF_RIM: u32 = 2;
+const OF_SEAT: u32 = 3;
+/// Per arm: whose goal it has now, and whose it last had (none left out).
+static OWNER: [AtomicU32; 2] = [const { AtomicU32::new(OF_NONE) }; 2];
+static OWNER_LAST: [AtomicU32; 2] = [const { AtomicU32::new(OF_NONE) }; 2];
+/// The place of the grip on the wheel (rim.rs) the hand last had.
+static RIM_SLOT: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+
+/// (`veh_hands_hold`) A goal that goes from the controller to the wheel, or back: where the hand
+/// was then (its place, its fingers' way, its thumb's side), whether its turn was known, and when.
+#[derive(Clone, Copy)]
+struct Over {
+    since: u64,
+    turned: u32,
+    from: [f32; 9],
+}
+static OVER: [Seq<Over>; 2] = [const {
+    Seq::new(Over {
+        since: 0,
+        turned: 0,
+        from: [0.0; 9],
+    })
+}; 2];
+
+/// The arm `k`'s goal is `owner`'s in this pose. From the controller's to the wheel's, or back,
+/// with the arm this mod's all along, the way over begins where the hand is. Before
+/// [`fade_goal`] and [`fade_turn`], which still have that.
+fn owner_step(k: usize, owner: u32, now: u64) {
+    let was = OWNER[k].swap(owner, Ordering::Relaxed);
+    if owner != OF_NONE {
+        OWNER_LAST[k].store(owner, Ordering::Relaxed);
+    }
+    if was == owner {
+        return;
+    }
+    let ours = was != OF_NONE && owner != OF_NONE && (was == OF_RIM || owner == OF_RIM);
+    let bits = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+    let mut from = [0.0; 9];
+    for (x, slot) in from
+        .iter_mut()
+        .zip(FADE_GOAL[k].iter().chain(&FADE_TURN[k]))
+    {
+        *x = bits(slot);
+    }
+    let known = ours && FADE_GOAL_OK[k].load(Ordering::Relaxed) != 0;
+    OVER[k].write(Over {
+        since: if known { now.max(1) } else { 0 },
+        turned: FADE_TURN_OK[k].load(Ordering::Relaxed),
+        from,
+    });
+}
+
+/// How far the arm `k`'s goal has come over (0 to 1, eased) from where it was, and that; `None`:
+/// no such way now.
+fn over_now(k: usize, now: u64) -> Option<(f32, Over)> {
+    let o = OVER[k].read().filter(|o| o.since != 0)?;
+    let t = now.saturating_sub(o.since);
+    (t < crate::rim::FADE_US).then(|| (ease(t as f32 / crate::rim::FADE_US as f32), o))
+}
+
+fn over_goal(over: Option<(f32, Over)>, to: Vec3) -> Vec3 {
+    over.map_or(to, |(f, o)| {
+        let from = Vec3::new(o.from[0], o.from[1], o.from[2]);
+        from + (to - from) * f
+    })
+}
+
+fn over_turn(over: Option<(f32, Over)>, to: (Vec3, Vec3)) -> (Vec3, Vec3) {
+    let Some((f, o)) = over.filter(|(_, o)| o.turned != 0) else {
+        return to;
+    };
+    let v = |i: usize| Vec3::new(o.from[i], o.from[i + 1], o.from[i + 2]);
+    // By the turn between the two, not by a line: opposite ways have no middle on a line.
+    match frame_turn(v(3), v(6), to.0, to.1) {
+        Some(q) => {
+            let q = part(q, f);
+            (rotate(q, v(3)), rotate(q, v(6)))
+        }
+        None => to,
+    }
+}
+
 /// Part `f` of a bend: the upper arm's turn in part, the elbow where that puts it (`e`: the
 /// elbow as the game has it), then the forearm's turn in part. All of it at 1, none at 0.
 pub fn fade_bend(b: &Bend, s: Vec3, e: Vec3, f: f32) -> Bend {
@@ -993,6 +1080,7 @@ pub fn fade_bend(b: &Bend, s: Vec3, e: Vec3, f: f32) -> Bend {
 
 fn fade_forget() {
     for k in 0..2 {
+        OWNER[k].store(OF_NONE, Ordering::Relaxed);
         FADE_AT[k].store(0, Ordering::Relaxed);
         FADE_W[k].store(0, Ordering::Relaxed);
         FADE_GOAL_OK[k].store(0, Ordering::Relaxed);
@@ -5271,18 +5359,58 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
         time_us: now,
         ..Roll::NONE
     };
+    // (`veh_hands_hold`) At the wheel of a car: the game's own grip on it learnt while both hands
+    // are its own, and the hands held there from then on (rim.rs).
+    let rim_told = crate::rim::told(now);
+    if let Some(t) = rim_told.as_ref().filter(|_| {
+        goals.on == [0; 2]
+            && (0..2).all(|k| fade_of(k, now) <= 0.0)
+            && rig.arms.iter().all(|a| a.ok != 0 && u32::from(a.hand) < n)
+    }) {
+        let hands = [0, 1].map(|k: usize| rd_x(object(rig.arms[k].hand)));
+        crate::rim::look(t, skel, hands, |slot| {
+            crate::fingers::rim_look(slot, skel, buf, n)
+        });
+    }
+    let rim_hold = rim_told.as_ref().and_then(|t| crate::rim::hold(t, skel));
     for (k, arm) in rig.arms.iter().enumerate() {
         if arm.ok == 0 {
             continue;
         }
         // Over to this mod's arm, or back to the game's, by degrees (0.9.51).
         // (0.9.160) The right hand stays on the wheel while the body is held in the seat.
-        let wheel = (k == 1 && goals.on[1] == 0)
-            .then(crate::body::wheel_hand)
-            .flatten();
+        // (`veh_hands_hold`: not in its place while rim.rs has the say. It stood still there.)
+        let on_rim = rim_hold
+            .filter(|_| goals.on[k] == 0)
+            .and_then(|(at, slot)| at[k].map(|x| (x, slot)));
+        let wheel = on_rim.map(|(x, _)| x).or_else(|| {
+            (k == 1 && goals.on[1] == 0 && rim_told.is_none_or(|t| t.armed != 0))
+                .then(crate::body::wheel_hand)
+                .flatten()
+        });
         let live = goals.on[k] != 0 || wheel.is_some();
         live_seen(k, live, now);
-        let fade = fade_step(k, live, now);
+        if let Some((_, slot)) = on_rim {
+            RIM_SLOT[k].store(slot as u32, Ordering::Relaxed);
+        }
+        owner_step(
+            k,
+            match (on_rim.is_some(), wheel.is_some()) {
+                (true, _) => OF_RIM,
+                (_, true) => OF_SEAT,
+                _ if live => OF_HAND,
+                _ => OF_NONE,
+            },
+            now,
+        );
+        // On the wheel, or coming off it.
+        let rim = OWNER_LAST[k].load(Ordering::Relaxed) == OF_RIM;
+        let fade = fade_step(
+            k,
+            live,
+            now,
+            if rim { crate::rim::FADE_US } else { FADE_US },
+        );
         if fade <= 0.0 {
             // The hand is the game's: where it has it (in a car, on the wheel; for the log).
             if u32::from(arm.hand) < n {
@@ -5349,6 +5477,8 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
             live.then(|| given_hand(&goals, k, now, head).map(|h| tw.wrist(h.wrist)))
                 .flatten()
         });
+        let over = over_now(k, now);
+        let given = given.map(|g| over_goal(over, g));
         let Some(goal) = fade_goal(k, given) else {
             continue;
         };
@@ -5415,6 +5545,9 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
             }
         };
         reach_seen(k, s, e, w, goal);
+        if on_rim.is_some() && fade >= 1.0 {
+            crate::rim::short((bend.wrist - goal).length());
+        }
         // (alc1) body.rs: the chest and the shoulder help an arm that does not reach its goal.
         if given.is_some() {
             let len = (e - s).length() + (w - e).length();
@@ -5578,7 +5711,8 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
             }),
             None => want,
         };
-        let want = fade_turn(k, live, want.filter(|_| live));
+        let want = want.filter(|_| live).map(|t| over_turn(over, t));
+        let want = fade_turn(k, live, want);
         if let Some((along, thumb)) = want {
             let mut roots = [Vec3::new(0.0, 0.0, 0.0); MAX_ROOTS];
             let count = usize::from(arm.n_roots).min(MAX_ROOTS);
@@ -5709,7 +5843,8 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
             }
         }
         // The fingers as the controller's trigger, grip and buttons say (fingers.rs).
-        if wheel.is_none() && (k != 1 || !crate::phone::out(now)) {
+        // On the steering wheel they are round its rim, as the game had them there.
+        if (wheel.is_none() || rim) && (k != 1 || !crate::phone::out(now)) {
             crate::fingers::pose_hand(
                 k,
                 skel,
@@ -5719,6 +5854,7 @@ unsafe fn pose_arms(skel: usize, frame: usize, map: usize) {
                 goals.mode == SIM,
                 now,
                 (kept.axes_ok[k] != 0).then_some(kept.axes[k]),
+                rim.then(|| RIM_SLOT[k].load(Ordering::Relaxed) as usize),
             );
         }
         // The grip check (read only): fingers and the weapon's bone as they are now.
@@ -10923,17 +11059,43 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_goes_over_to_the_wheel_from_where_it_is() {
+        let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        let o = Over {
+            since: 1,
+            turned: 1,
+            from: [0.3, 0.2, 0.4, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let to = v(0.1, 0.4, 0.5);
+        assert!((over_goal(Some((0.0, o)), to) - v(0.3, 0.2, 0.4)).length() < 1e-6);
+        assert!((over_goal(Some((0.5, o)), to) - v(0.2, 0.3, 0.45)).length() < 1e-6);
+        assert_eq!(over_goal(None, to), to);
+        // The turn likewise, never through nothing, and of the same length all the way.
+        let side = (v(1.0, 0.0, 0.0), v(0.0, 0.0, 1.0));
+        let (a, t) = over_turn(Some((0.0, o)), side);
+        assert!((a - v(0.0, 1.0, 0.0)).length() < 1e-4 && (t - side.1).length() < 1e-4);
+        for f in [0.25, 0.5, 0.75] {
+            let (a, t) = over_turn(Some((f, o)), side);
+            assert!((a.length() - 1.0).abs() < 1e-3 && (t.length() - 1.0).abs() < 1e-3);
+            assert!(a.x > 0.0 && a.y > 0.0);
+        }
+        // A hand whose turn was not known takes the new one at once.
+        let blind = Over { turned: 0, ..o };
+        assert_eq!(over_turn(Some((0.1, blind)), side), side);
+    }
+
+    #[test]
     fn arms_go_over_by_degrees() {
         let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
         // A fresh start stays at the game's arm, then half a second to this mod's.
-        assert_eq!(fade_next(0.7, 0, true, 1_000_000), 0.0);
-        let w = fade_next(0.0, 1_000_000, true, 1_100_000);
+        assert_eq!(fade_next(0.7, 0, true, 1_000_000, FADE_US), 0.0);
+        let w = fade_next(0.0, 1_000_000, true, 1_100_000, FADE_US);
         assert!((w - 0.2).abs() < 1e-6);
-        assert_eq!(fade_next(0.9, 1_000_000, true, 1_200_000), 1.0);
+        assert_eq!(fade_next(0.9, 1_000_000, true, 1_200_000, FADE_US), 1.0);
         // Let go: back by degrees; after a long pause, from the game's again.
-        assert!((fade_next(1.0, 1_000_000, false, 1_250_000) - 0.5).abs() < 1e-6);
+        assert!((fade_next(1.0, 1_000_000, false, 1_250_000, FADE_US) - 0.5).abs() < 1e-6);
         assert_eq!(
-            fade_next(1.0, 1_000_000, true, 1_000_000 + FADE_GAP_US + 1),
+            fade_next(1.0, 1_000_000, true, 1_000_000 + FADE_GAP_US + 1, FADE_US),
             0.0
         );
         assert_eq!(ease(0.0), 0.0);

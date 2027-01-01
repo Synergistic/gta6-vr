@@ -116,6 +116,7 @@ mod recoil;
 mod relay;
 mod reload;
 mod ride;
+mod rim;
 mod roomstep;
 mod samelight;
 mod scan;
@@ -2006,6 +2007,9 @@ struct Config {
     /// (`veh_hand_idles`; off) With `arms_in_vehicle`: the game's idle gestures of a driver (a
     /// hand to the lap) are left to play. Off, they are switched off (pose.rs `idle_tick`).
     veh_hand_idles: bool,
+    /// (`veh_hands_hold`, rim.rs) With `arms_in_vehicle`: this mod holds the hands on a car's
+    /// wheel, not the game's animations.
+    veh_hands_hold: bool,
     /// (`veh_entry_path`, car.rs `Entry`) With `veh_entry_unseen`: the view's own way into the
     /// seat (down towards the dash while the engine is off, up as it starts), not the head's.
     veh_entry_path: bool,
@@ -2221,6 +2225,7 @@ impl Config {
         veh_entry_arms: true,
         veh_entry_unseen: false,
         veh_hand_idles: false,
+        veh_hands_hold: true,
         veh_entry_path: false,
         veh_trunk_back: 0.0,
         veh_ride: bumps::MEDIUM,
@@ -2427,6 +2432,7 @@ impl Config {
             veh_entry_arms: bool_setting(m, "veh_entry_arms", true),
             veh_entry_unseen: bool_setting(m, "veh_entry_unseen", false),
             veh_hand_idles: bool_setting(m, "veh_hand_idles", false),
+            veh_hands_hold: bool_setting(m, "veh_hands_hold", true),
             veh_entry_path: bool_setting(m, "veh_entry_path", false),
             veh_trunk_back: f32_setting(m, "veh_trunk_back", 0.0, 0.0, TRUNK_BACK_MOST_M),
             veh_entry_third: m
@@ -3178,6 +3184,8 @@ struct Frame {
     rim: [car::RimWatch; 2],
     rim_lines: car::RimLines,
     rim_heading: (f32, u64),
+    /// (`veh_hands_hold`, rim.rs) The hands on the wheel held by this mod.
+    rim_hook: rim::Hook,
     car_free_told: [bool; 2],
     /// 0.9.193: how high the left hand is from the seat's eye point (m), and whether it held the
     /// wheel and had its grip closed at the last look (for the log).
@@ -3570,6 +3578,7 @@ impl Frame {
             rim: [car::RimWatch::NEW; 2],
             rim_lines: car::RimLines::NEW,
             rim_heading: (0.0, 0),
+            rim_hook: rim::Hook::NEW,
             car_free_told: [false; 2],
             left_up: None,
             left_was: [false; 2],
@@ -5237,7 +5246,7 @@ impl Frame {
             }
             let (from, far, other) = (a.usual - eyes, a.far - eyes, own[1 - k] - eyes);
             self.car_say(alloc::format!(
-                "veh_hand_idles: the game's {} hand left its place at the wheel {} (stick {:.2}, the vehicle turning {:.0} deg/s at most, {speed:.1} m/s now): from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2}) from the eyes, {:.1} s, {}; the other hand at ({:.2}, {:.2}, {:.2}); idle gestures {}",
+                "veh_hand_idles: the game's {} hand left its place at the wheel {} (stick {:.2}, the vehicle turning {:.0} deg/s at most, {speed:.1} m/s now): from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2}) from the eyes, {:.1} s, {}; the other hand at ({:.2}, {:.2}, {:.2}){}; idle gestures {}",
                 ["left", "right"][k],
                 if a.steered {
                     "with the steering"
@@ -5257,12 +5266,57 @@ impl Frame {
                 other.x,
                 other.y,
                 other.z,
+                if pose::own_hand_now(1 - k, now_us) {
+                    ""
+                } else {
+                    " (an old reading: this mod poses it now)"
+                },
                 if pose::idles_blocked() {
                     "switched off"
                 } else {
                     "not switched off: the switch was not found"
                 },
             ));
+        }
+    }
+
+    /// (`veh_hands_hold`, rim.rs) One hook call in a vehicle: what the pose calls are to do with the
+    /// hands on the wheel. (Not reached while the character gets in: control.rs holds them off.)
+    fn hold_wheel(&mut self, now_us: u64, t: Target, free: [bool; 2]) {
+        if !self.config.veh_hands_hold || self.third {
+            return;
+        }
+        let veh = self.ride_veh;
+        let eyes = self.applied_off.unwrap_or(t.base);
+        let seen = rim::Seen {
+            now_us,
+            veh,
+            model: ride::model(veh),
+            drives: t.drives && self.ride == ride::Ride::Other,
+            free,
+            armed: t.armed,
+            phone: phone::out(now_us),
+            sits: car::engine_on() && !self.entry_arms.asks() && !self.seat_sign_now.1,
+            thrown: self.ducking || now_us < self.duck_until_us,
+            leaves: control_now(viper::controls::ENTER) >= 0.5,
+            rests: self.entry.is_none() && self.car.settled(now_us),
+            stick: control_now(viper::controls::MOVE_LR),
+            // SAFETY: inside the hook; `t.ped` is the local player's ped right now.
+            velocity: unsafe { viper_rt::engine::velocity(t.ped) },
+            eyes,
+            own: pose::own_hands(),
+        };
+        let line = self.rim_hook.step(&seen, || {
+            let mut a = Args::new();
+            // SAFETY: inside the hook; the player's vehicle on this call (`cockpit_frame`).
+            // GET_VEHICLE_WHEEL_COUNT is `(Handle) -> i32`.
+            unsafe {
+                a.push_slots(&viper_rt::engine::script_handle(veh));
+                raw::call(&cmd::GET_VEHICLE_WHEEL_COUNT, &a, 1).i32()
+            }
+        });
+        if let Some(line) = line {
+            self.car_say(line);
         }
     }
 
@@ -5273,7 +5327,7 @@ impl Frame {
         let was = core::mem::replace(&mut self.left_was, [steers, closed]);
         let took = if steers && !was[0] {
             "the wheel"
-        } else if closed && !was[1] {
+        } else if closed && !was[1] && !self.config.arms_in_vehicle {
             "the gun"
         } else {
             return;
@@ -5292,10 +5346,10 @@ impl Frame {
     /// The left hand for the gun in a vehicle (holster.rs).
     fn car_hand(&self, now_us: u64, t: Target, hands: Option<Hands>) -> Option<holster::CarHand> {
         let grip = self.hands.grip(0).filter(|_| !ride::flying(now_us))?;
-        // (`arms_in_vehicle`) A short press of the grip is the hand's own (car.rs `HandTap`):
-        // the gun is taken by a grip that stays closed. With the gun out nothing changes.
-        let tap = self.config.arms_in_vehicle && !t.armed && !self.car_taps[0].held(now_us);
-        let grip = if tap { 0.0 } else { grip };
+        // (`arms_in_vehicle`, run 43) The grips only hold the wheel and let it go: a weapon comes
+        // and goes with the game's own button (the left bumper). Nothing is asked for here.
+        let gun = !self.config.arms_in_vehicle;
+        let grip = if gun { grip } else { 0.0 };
         Some(holster::CarHand {
             grip,
             trigger: hands.and_then(|h| h.buttons[0]).map_or(0.0, |b| {
@@ -5305,7 +5359,7 @@ impl Frame {
                     0.0
                 }
             }),
-            steers: self.hands.steers(),
+            steers: gun && self.hands.steers(),
             armed: t.armed,
             up: self.left_up,
         })
@@ -5642,7 +5696,7 @@ impl Frame {
                     if on {
                         "free (its grip was pressed)"
                     } else {
-                        "on the wheel (the game's)"
+                        "on the wheel"
                     }
                 };
                 self.car_say(alloc::format!(
@@ -5652,6 +5706,7 @@ impl Frame {
                 ));
             }
             self.car_free_told = free;
+            self.hold_wheel(now_us, t, free);
         }
         pose::set_gun_hand(usize::from(t.on_foot));
         pose::set_goals(now_us, goals, turns);
@@ -6870,6 +6925,19 @@ impl Frame {
         on
     }
 
+    /// (car.rs `driving_now`) The player drives: the gas, the brake or the steering given, or the
+    /// vehicle moving under them. Called inside the hook, with `t.ped` the live local player ped.
+    fn drives_now(&self, t: Target) -> bool {
+        // SAFETY: as said above.
+        let speed = unsafe { viper_rt::engine::velocity(t.ped) }.map_or(0.0, |v| v.length());
+        car::driving_now(
+            control_now(viper::controls::VEH_ACCELERATE),
+            control_now(VEH_BRAKE),
+            control_now(viper::controls::MOVE_LR),
+            speed,
+        )
+    }
+
     /// (`veh_entry_arms`, car.rs `EntryArms`) One hook call: whether the character is getting
     /// into a vehicle, its arms busy with it (control.rs holds the hands off meanwhile, as from
     /// behind: the arms go over to the game's and back by degrees, pose.rs). The enter button is
@@ -6906,6 +6974,16 @@ impl Frame {
             settled: sign.0 && !task,
             low: sign.1 && !car::engine_on(),
             engine: car::engine_on(),
+            upright: sign.0,
+            // (Run 43) The player drives already: the game's task, or a head that is not still
+            // yet, holds nothing back; only a body still bent or on its way in does.
+            drives: inside
+                && t.drives
+                && self.entry_arms.asks()
+                && car::engine_on()
+                && now_us.saturating_sub(self.seat_sign_us) < TRUNK_TOLD_US
+                && self.seat_sign.clear()
+                && self.drives_now(t),
         };
         let busy = self.entry_arms.step(seen, now_us);
         control::set_busy(busy && cfg.veh_entry_arms);
@@ -6920,6 +6998,15 @@ impl Frame {
                 let seat = seat.map_or(String::from("no seat's place known"), |p| {
                     alloc::format!("the seat's place ({:.2}, {:.2}, {:.2})", p.x, p.y, p.z)
                 });
+                let wait = |w: Option<u64>| {
+                    w.map_or(String::from("not by then"), |us| {
+                        alloc::format!("{:.1} s", us as f32 / 1e6)
+                    })
+                };
+                let [up, task, drove] = self.entry_arms.waits().map(wait);
+                self.car_say(alloc::format!(
+                    "getting in, counted from the character being in: its head upright after {up}, the game's task of getting in over after {task}, the player driving after {drove}"
+                ));
                 self.car_say(alloc::format!(
                     "getting in took {:.1} s, from its first sign {} (veh_entry_arms: the arms are the game's own meanwhile; veh_entry_unseen: the character is not drawn); the head at ({:.2}, {:.2}, {:.2}), {seat}, the engine {}",
                     us as f32 / 1e6,
@@ -8501,6 +8588,11 @@ fn stick_now() -> (f32, f32) {
 fn aims_now() -> bool {
     control_now(viper::controls::AIM) >= AIM_HELD
 }
+
+/// The brake in a vehicle, by the name beside the gas's (`INPUT_VEH_ACCELERATE`, which VIper has).
+/// Not seen in the game yet: a name the game does not know reads 0, and the gas, the steering and
+/// the speed still tell.
+const VEH_BRAKE: viper::controls::Control = viper::controls::Control::named("INPUT_VEH_BRAKE");
 
 fn control_now(c: viper::controls::Control) -> f32 {
     let mut a = Args::new();

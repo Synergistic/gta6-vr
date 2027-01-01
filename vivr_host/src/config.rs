@@ -115,6 +115,8 @@ pub(crate) struct Config {
     pub controllers: bool,
     /// The sticks' dead zone (0 to 0.5 of the throw).
     pub dead_zone: f32,
+    /// The left stick's steering made gentler in a vehicle (padmap.rs `SteerCalm`): 0 off to 3.
+    pub steer_calm: u32,
     /// The game's rumble in the controllers, 0 (off) to 1.
     pub vibration: f32,
     /// (0.5.17) The game's presents held to 1/N of the headset's refresh (0: off; 2: half,
@@ -380,6 +382,7 @@ impl Config {
         hotkeys: true,
         controllers: true,
         dead_zone: 0.12,
+        steer_calm: 2,
         vibration: 1.0,
         fps_lock: 0,
         fps_lock_sync: true,
@@ -683,6 +686,15 @@ pub(crate) fn parse(text: &str) -> (Config, String, Vec<String>) {
             "stats" => parse_bool(v).map(|x| c.stats = x).is_some(),
             "hotkeys" => parse_bool(v).map(|x| c.hotkeys = x).is_some(),
             "controllers" | "mandos" => parse_bool(v).map(|x| c.controllers = x).is_some(),
+            "steer_calm" => match v.trim_matches('"').to_ascii_lowercase().as_str() {
+                "off" | "false" | "no" | "0" => Some(0),
+                "low" | "1" => Some(1),
+                "medium" | "true" | "2" => Some(2),
+                "high" | "3" => Some(3),
+                _ => None,
+            }
+            .map(|x| c.steer_calm = x)
+            .is_some(),
             "dead_zone" => parse_f32(v, 0.0, 0.5).map(|x| c.dead_zone = x).is_some(),
             "vibration" => match parse_bool(v) {
                 Some(x) => {
@@ -1132,7 +1144,11 @@ pub(crate) fn load(first: bool) {
     crate::log!("settings (0.5.116): stereo_thin={}", c.stereo_thin);
     crate::log!("settings (0.5.123): stereo_smooth={}", c.stereo_smooth);
     crate::log!("settings (0.5.124): stereo_steady={}", c.stereo_steady);
-    crate::log!("settings (0.5.126): stereo_whole={}", c.stereo_whole);
+    crate::log!(
+        "settings (0.5.126): stereo_whole={} steer_calm={}",
+        c.stereo_whole,
+        c.steer_calm
+    );
     crate::log!(
         "settings (0.5.117): stereo_fill_wide={} stereo_knee={} stereo_steps_auto={} host_timing={}",
         c.stereo_fill_wide,
@@ -1270,6 +1286,8 @@ mod tests {
             ],
             [3, 8, 0, 0]
         );
+        let calm = |v: &str| parse(&format!("steer_calm = {v}\n")).0.steer_calm;
+        assert_eq!(["off", "low", "\"medium\"", "high"].map(calm), [0, 1, 2, 3]);
         let whole = |v: &str| parse(&format!("stereo_whole = {v}\n")).0.stereo_whole;
         assert!(whole("1") == 1 && whole("9") == 3 && whole("x") == 0);
         assert!(parse("").0.stereo_whole == 0);

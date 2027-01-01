@@ -191,6 +191,52 @@ pub fn steer(stick: i16, wheel: i16) -> i16 {
     }
 }
 
+/// (`steer_calm`) The stick's steering made gentler: a curve that keeps small pushes small, and a
+/// limit on how fast the wheel goes out; back to the middle it goes twice as fast. All the way
+/// pushed it still gets all the way.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SteerCalm {
+    at: f32,
+}
+
+impl SteerCalm {
+    pub const NEW: Self = Self { at: 0.0 };
+
+    /// The curve's share (0: straight) and the speed out (full locks a second) of a level.
+    fn level(level: u32) -> Option<(f32, f32)> {
+        match level {
+            1 => Some((0.35, 6.0)),
+            2 => Some((0.6, 3.5)),
+            3 => Some((0.75, 2.2)),
+            _ => None,
+        }
+    }
+
+    /// The push for the game, `dt` seconds after the last one.
+    pub fn step(&mut self, level: u32, stick: i16, dt: f32) -> i16 {
+        let x = (f32::from(stick) / 32767.0).clamp(-1.0, 1.0);
+        let Some((share, out)) = Self::level(level) else {
+            self.at = x;
+            return stick;
+        };
+        let want = x * (1.0 - share + share * x * x);
+        let mut left = dt.clamp(0.0, 0.1);
+        // Towards the middle first, when the push is to the other side or smaller.
+        let same = want * self.at > 0.0;
+        let back = if same { want.abs() } else { 0.0 };
+        if self.at.abs() > back {
+            let way = self.at.abs() - back;
+            let gone = way.min(2.0 * out * left);
+            left -= gone / (2.0 * out);
+            self.at = (self.at.abs() - gone).copysign(self.at);
+        }
+        if left > 0.0 && (self.at == 0.0 || want * self.at > 0.0) && want.abs() > self.at.abs() {
+            self.at = (self.at.abs() + out * left).min(want.abs()).copysign(want);
+        }
+        (self.at * 32767.0) as i16
+    }
+}
+
 /// (0.5.63) The controllers' pad while the left grip is the steering wheel's (wheel.rs): that hand
 /// holds no gun, and its trigger does not shoot.
 pub fn no_gun(mut quest: Pad) -> Pad {
@@ -1475,6 +1521,41 @@ mod tests {
         );
         assert_eq!(p, Pad::default());
         assert!(!m.wheel_held() && !m.map_held());
+    }
+
+    #[test]
+    fn calm_steering_is_gentle_goes_all_the_way_and_comes_back_faster() {
+        let run = |c: &mut SteerCalm, level, stick, ms: u32| {
+            (0..ms / 10).fold(0, |_, _| c.step(level, stick, 0.01))
+        };
+        // Off: as the stick is.
+        assert_eq!(SteerCalm::default().step(0, 12345, 0.01), 12345);
+        for level in 1..=3 {
+            let mut c = SteerCalm::default();
+            // Half a push steers less than half; the same to the other side.
+            let half = run(&mut c, level, 16384, 1000);
+            assert!((5000..13500).contains(&half), "{level}: {half}");
+            let mut o = SteerCalm::default();
+            assert_eq!(run(&mut o, level, -16384, 1000), -half);
+            // Not at once, but all the way; and back in half that time.
+            let mut c = SteerCalm::default();
+            assert!(c.step(level, i16::MAX, 0.01) < 3000);
+            assert!(run(&mut c, level, i16::MAX, 600) >= 32766);
+            assert_eq!(run(&mut c, level, 0, 300), 0);
+            // From one side to the other through the middle, never further out than asked.
+            run(&mut c, level, i16::MAX, 600);
+            let mut last = i16::MAX;
+            for _ in 0..80 {
+                let now = c.step(level, i16::MIN, 0.01);
+                assert!(now <= last);
+                last = now;
+            }
+            assert!(last <= -32766);
+        }
+        // Higher is calmer; a long gap between two calls is no jump.
+        let at = |level| run(&mut SteerCalm::default(), level, 16384, 1000);
+        assert!(at(1) > at(2) && at(2) > at(3));
+        assert!(SteerCalm::default().step(2, i16::MAX, 9.0) < 12000);
     }
 
     #[test]
