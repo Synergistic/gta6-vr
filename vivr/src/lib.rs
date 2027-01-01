@@ -117,6 +117,7 @@ mod relay;
 mod reload;
 mod ride;
 mod roomstep;
+mod samelight;
 mod scan;
 mod scene;
 mod scope;
@@ -9022,6 +9023,22 @@ fn register(m: &mut Mod) {
     lookback::set_on(bool_setting(m, "look_back", true));
     wall::set_on(bool_setting(m, "eye_walls", true));
     wall::set_doors(bool_setting(m, "eye_doors", true));
+    // (`test_time`, `test_weather`, samelight.rs) The same light at every launch.
+    match samelight::parse_time(m.setting("test_time").unwrap_or("")) {
+        Some(time) => samelight::set_time(time),
+        None => viper::log!(
+            "vr light: test_time = {} is no time of day (\"HH:MM\", or \"\" for off): nothing is done",
+            m.setting("test_time").unwrap_or("")
+        ),
+    }
+    match samelight::parse_weather(m.setting("test_weather").unwrap_or("")) {
+        Ok(weather) => samelight::set_weather(weather.map(|w| w.0)),
+        Err(()) => viper::log!(
+            "vr light: test_weather = {} is no weather VIper knows ({}; \"\" for off): nothing is done",
+            m.setting("test_weather").unwrap_or(""),
+            samelight::names()
+        ),
+    }
     clearway::set_on(bool_setting(m, "third_walls", true));
     clearway::set_game(
         m.setting("third_place")
@@ -10698,6 +10715,13 @@ fn tick(g: &Game<'_>, shared: &Shared) -> Result<Flow> {
         forget_camera(shared, lost);
     }
     let in_scene = g.cutscene_active();
+    // (`test_time`, `test_weather`) The same light at every launch, once the character is there.
+    samelight::step(
+        g,
+        g.player().is_ok_and(|p| p.is_alive()),
+        in_scene,
+        viper_rt::sys::now_us(),
+    );
     scene::traced(|line| viper::log!("{line}"));
     // 0.9.200 (`scenes_3d`): it is drawn around the head (scene.rs), not on the flat screen.
     // (`None`: a hook call holds the view right now: on the next run.)

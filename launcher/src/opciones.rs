@@ -575,6 +575,14 @@ pub static PAGINAS: &[Pagina] = &[
                 op(&["back_on_respawn"], M, SI, ON,
                     ("Volver a VR al reaparecer", "Back to VR after dying"),
                     ("La VR se enciende sola después de morir.", "VR comes back on by itself.")),
+                op(&["test_time"], M, Tipo::Lista(&[
+                        (("Corre", "Runs"), 0.0, "off|false|no|"), (("Mañana 09:00", "Morning 09:00"), 541.0, "09:00|9:00"), (("Mediodía 12:00", "Noon 12:00"), 721.0, "12:00"), (("Tarde 18:30", "Evening 18:30"), 1111.0, "18:30"), (("Noche 23:00", "Night 23:00"), 1381.0, "23:00")]), 0.0,
+                    ("Hora del día fija", "Fixed time of day"),
+                    ("Para comparar ajustes con la misma luz: al entrar en la partida el reloj se pone a esa hora y se para. Quítalo para las misiones.", "To compare settings in the same light: once you are in the game the clock is set to that time and stopped. Turn off for missions.")),
+                op(&["test_weather"], M, Tipo::Lista(&[
+                        (("Cambia", "Changes"), 0.0, "off|false|no|"), (("Despejado", "Clear"), 1.0, "Clear|clear"), (("Cubierto", "Overcast"), 2.0, "Overcast|overcast"), (("Lluvia", "Rain"), 3.0, "Rain|rain")]), 0.0,
+                    ("Tiempo fijo", "Fixed weather"),
+                    ("El mismo tiempo en cada partida. Quítalo para las misiones.", "The same weather at every launch. Turn off for missions.")),
             ]},
         ],
     },

@@ -210,6 +210,7 @@ const HANDS_PAGE: u8 = 16;
 const CONTROLLERS: u8 = 17;
 const ADVANCED: u8 = 18;
 const VIEW_SIZE: u8 = 19;
+const SAME_LIGHT: u8 = 20;
 
 /// What is changed in play is on the first page or one page from it; what is set once is under
 /// "Settings". A page has at most the rows seen at once at the "Large" size (6), so that it does
@@ -295,6 +296,10 @@ static PAGES: &[Page] = &[
     Page {
         title: "Size of the view",
         rows: VIEW_SIZE_ROWS,
+    },
+    Page {
+        title: "Light for tests",
+        rows: SAME_LIGHT_ROWS,
     },
 ];
 
@@ -904,6 +909,20 @@ static ADVANCED_ROWS: &[Item] = &[
         "In a vehicle, past this distance there is no 3D depth. Try 6 if rain on the glass looks torn. 0 is off."),
     flag("Weapon wheel in 3D", "wheel_3d", M, true,
         "The weapon wheel opens over the VR view. Off: on the flat screen."),
+    page("Light for tests", SAME_LIGHT,
+        "The same time of day and weather at every launch, to compare picture settings."),
+];
+
+// (samelight.rs. The numbers: the minute of the day + 1, and the weather's kind. A time or a
+// weather of the file that is not one of these is shown as the nearest and stays until changed.)
+static SAME_LIGHT_ROWS: &[Item] = &[
+    pick("Time of day", "test_time", M,
+        &[("Runs", 0.0, "off"), ("Morning", 541.0, "09:00"), ("Noon", 721.0, "12:00"),
+            ("Evening", 1111.0, "18:30"), ("Night", 1381.0, "23:00")], 0.0,
+        "Stops the clock at 09:00, 12:00, 18:30 or 23:00, at every launch too. Runs: it goes on by itself. Turn off for missions."),
+    pick("Weather", "test_weather", M,
+        &[("Changes", 0.0, "off"), ("Clear", 1.0, "Clear"), ("Overcast", 2.0, "Overcast"), ("Rain", 3.0, "Rain")], 0.0,
+        "Holds one weather, at every launch too. Changes: it goes on by itself. Turn off for missions."),
 ];
 
 fn page_items(n: u8) -> &'static [Item] {
@@ -1780,6 +1799,8 @@ fn value_in(c: &crate::Config, key: &str) -> Option<f32> {
         "wheel_3d" => b(crate::wheel::on()),
         "scenes_3d" => b(crate::scene::on()),
         "look_back" => b(crate::lookback::on()),
+        "test_time" => crate::samelight::time_value(),
+        "test_weather" => crate::samelight::weather_value(),
         "virtual_stock" => crate::stock::level() as f32,
         "body_food" => b(crate::food::on()),
         "bike_lean" => b(crate::ride::lean_on()),
@@ -1923,6 +1944,9 @@ fn set_switch(key: &str, v: f32) -> bool {
         "wheel_3d" => crate::wheel::set_on(on),
         "scenes_3d" => crate::scene::set_on(on),
         "look_back" => crate::lookback::set_on(on),
+        // (The script's next run sets the clock or the weather, or lets them go: samelight.rs.)
+        "test_time" => crate::samelight::set_time_value(v),
+        "test_weather" => crate::samelight::set_weather_value(v),
         "virtual_stock" => crate::stock::set_level(v),
         "scope_zoom" => crate::scope::set_zoom(v),
         "guides" => crate::guide::set_on(on),
@@ -2837,7 +2861,7 @@ mod tests {
             // at "Normal".
             let most = match n as u8 {
                 0 => 8,
-                PICTURE | ADJUST => 7,
+                PICTURE | ADJUST | ADVANCED => 7,
                 _ => visible_rows(1.5),
             };
             assert!(!p.rows.is_empty() && p.rows.len() <= most, "{}", p.title);
@@ -3021,6 +3045,46 @@ mod tests {
                 assert_eq!(value_in(&c, it.key), Some(v), "{}", it.key);
             }
         }
+    }
+
+    #[test]
+    fn the_light_for_tests_is_written_as_samelight_reads_it() {
+        use crate::samelight::{parse_time, parse_weather};
+        let time = row("test_time");
+        let Kind::Choice(times) = time.kind else {
+            panic!()
+        };
+        // Off by default, and off is the first choice; the others are times of day, and their
+        // numbers are the minute of the day + 1 (what samelight.rs keeps and shows).
+        assert_eq!((time.def, times[0].1), (0.0, 0.0));
+        assert_eq!(parse_time(times[0].2), Some(None));
+        for c in &times[1..] {
+            let (h, m) = parse_time(c.2)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{}", c.2));
+            assert_eq!(c.1, (h * 60 + m + 1) as f32, "{}", c.2);
+        }
+        assert_eq!(times.len(), 5);
+        let weather = row("test_weather");
+        let Kind::Choice(kinds) = weather.kind else {
+            panic!()
+        };
+        assert_eq!((weather.def, kinds[0].1), (0.0, 0.0));
+        assert_eq!(parse_weather(kinds[0].2), Ok(None));
+        for (i, c) in kinds.iter().enumerate().skip(1) {
+            // A weather VIper knows, written by its own name, at its number.
+            assert_eq!(parse_weather(c.2).unwrap().unwrap().1, c.2);
+            assert_eq!(c.1, i as f32);
+        }
+        assert_eq!(kinds.len(), 4);
+        // Both say what the mod cannot know.
+        for it in [time, weather] {
+            assert!(it.desc.contains("Turn off for missions"));
+        }
+        // They are one page under Settings > Advanced.
+        assert!(page_items(ADVANCED)
+            .iter()
+            .any(|i| i.kind == Kind::Page(SAME_LIGHT)));
     }
 
     #[test]

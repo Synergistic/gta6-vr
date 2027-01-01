@@ -63,6 +63,18 @@ third_place = "game"
 # out (veh_entry_view) is seen with your own eyes, and camera / veh_camera stay as near as the
 # wall lets them. false = the view goes through walls, as before.
 third_walls = true
+# The same light at every launch, to compare picture settings (VR menu: Settings > Advanced >
+# Light for tests; changing them there works while playing):
+# test_time:    "" = the game's clock runs as always. "HH:MM" (for example "12:00") = a few
+#               seconds after you are in the game the clock is set to that time and stopped there.
+# test_weather: "" = the weather changes as always. Or one weather, held: "Sunny", "Clear",
+#               "Misty", "Fog", "Clouds", "Overcast", "Dark overcast", "Drizzle", "Shower", "Rain",
+#               "Thunder", "Thunderstorm", "Hurricane", "Hail", "Sandstorm". A name that is not
+#               one of these, or that the game does not have: one line in the log, nothing done.
+# While a cutscene plays both are the game's, and are set again after it. The mod cannot tell a
+# mission, and a mission may need its own time or weather: set both to "" for missions.
+test_time = ""
+test_weather = ""
 # The game's slow-motion shot after a hard crash in a vehicle (VR menu: Vehicles > Outside views > Crash cinematic).
 # The mod knows it by the game's clock (seated in a vehicle, with no menu and no weapon wheel
 # open, the clock running at about half its usual rate or less for half a second) right after
