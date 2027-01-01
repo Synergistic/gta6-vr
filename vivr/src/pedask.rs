@@ -165,6 +165,23 @@ pub static LADDER: Ask = Ask::new(
     Some(67),
 );
 
+/// `GET_IS_TASK_ACTIVE(Handle ped, int)` with 157: getting into a vehicle, from the walk to its
+/// door on. Found 31-12-2026 with [`Sweep`]: of the first 800 it was the one that ran at the door
+/// in every getting in looked at (an open car, a locked one, a break-in with a hotwire) and in
+/// none of 20 sweeps on foot before. Asked only after the enter button was pressed by a vehicle.
+pub static ENTERING: Ask = Ask::new(
+    "the command for getting into a vehicle",
+    0x044B_EC30,
+    [
+        0x56, 0x57, 0x48, 0x83, 0xEC, 0x38, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE,
+    ],
+    Some(157),
+);
+
+/// The task of a hotwire, once a log has told its number (the `vr car: entry:` line lists what
+/// runs in the seat with the engine off): `None` until then, and nothing is asked.
+pub const HOTWIRE_TASK: Option<u16> = None;
+
 /// `GET_IS_TASK_ACTIVE(Handle ped, int)` with any number, right now (`None`: the command is not
 /// where build 1.0.2.1 has it). Numbers under [`SWEEP_TASKS`] only: those were all asked before
 /// (see [`LADDER`]).
@@ -212,6 +229,7 @@ impl Sweep {
         usize::from(task) < SWEEP_TASKS && self.bits[usize::from(task) / 64] >> (task % 64) & 1 != 0
     }
 
+    #[cfg(test)]
     pub fn count(&self) -> u32 {
         self.bits.iter().map(|b| b.count_ones()).sum()
     }

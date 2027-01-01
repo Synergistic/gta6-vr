@@ -6378,6 +6378,10 @@ impl Frame {
             busy,
             head,
             out_first: cfg.veh_exit_out,
+            // SAFETY: inside the hook; the local player's ped (checked above).
+            hotwire: pedask::HOTWIRE_TASK
+                .filter(|_| inside && self.entry_view.getting_in())
+                .and_then(|task| unsafe { pedask::task_active(t.ped, task) }),
         };
         let was_in = self.entry_view.getting_in();
         let seated = self.entry_view.step(set, seen, now_us);
@@ -6433,6 +6437,7 @@ impl Frame {
             stick: 0.0,
             speed: 0.0,
             task_gone: false,
+            entering: false,
             busy,
         };
         if !set || !engine::plausible(t.ped) {
@@ -6481,6 +6486,8 @@ impl Frame {
                 .filter(|v| v.is_finite())
                 .unwrap_or(0.0);
             seen.task_gone = !inside && pedask::ROAMING.just_no();
+            // SAFETY: as above. (Asked at every call from the press until in or given up.)
+            seen.entering = !inside && unsafe { pedask::ENTERING.now(t.ped, now_us) } == Some(true);
             if seen.task_gone && self.entry_log.task_gone_us == 0 {
                 self.entry_log.task_gone_us = now_us.max(1);
             }

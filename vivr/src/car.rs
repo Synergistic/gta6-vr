@@ -1313,6 +1313,11 @@ pub const DOOR_NEAR_M: f32 = 8.0;
 const DOOR_WAIT_US: u64 = 2_000_000;
 const DOOR_IDLE_US: u64 = 2_000_000;
 const DOOR_MOST_US: u64 = 8_000_000;
+/// (Run 31) The game's task 157 (pedask.rs `ENTERING`) ran at the door in every getting in that
+/// was looked at, a locked car's too, and never on foot before: after the press it is a sign at
+/// once, and while it runs the part at the door goes on (a break-in took 7.8 s there), this long
+/// at most (us).
+const DOOR_MOST_SURE_US: u64 = 25_000_000;
 const DOOR_CANCEL_US: u64 = 300_000;
 const DOOR_OPENS: f32 = 0.05;
 const DOOR_STICK_REST: f32 = 0.25;
@@ -1341,6 +1346,9 @@ pub struct DoorSeen {
     pub speed: f32,
     /// The game's on-foot task is not running (known, and the last answer was no).
     pub task_gone: bool,
+    /// The game's task of getting into a vehicle runs (pedask.rs `ENTERING`; false: not, or it
+    /// cannot be asked).
+    pub entering: bool,
     /// A trigger is held: nothing starts under it.
     pub busy: bool,
 }
@@ -1349,6 +1357,7 @@ pub struct DoorSeen {
 pub const SIGN_DOOR: u8 = 1;
 pub const SIGN_WALK: u8 = 2;
 pub const SIGN_TASK: u8 = 3;
+pub const SIGN_ENTER: u8 = 4;
 /// How the part at the door ended ([`DoorTimes::end`]).
 pub const END_IN: u8 = 1;
 pub const END_STICK: u8 = 2;
@@ -1371,6 +1380,7 @@ pub fn sign_word(why: u8) -> &'static str {
         SIGN_DOOR => "a door opens",
         SIGN_WALK => "walks to it by itself",
         SIGN_TASK => "the on-foot task is gone",
+        SIGN_ENTER => "the task of getting in runs",
         _ => "-",
     }
 }
@@ -1380,7 +1390,7 @@ pub fn end_word(end: u8) -> &'static str {
         END_IN => "in the vehicle",
         END_STICK => "given up: the stick",
         END_IDLE => "given up: nothing went on for 2 s",
-        END_LONG => "given up: 8 s without being in",
+        END_LONG => "given up: too long without being in",
         END_GONE => "given up: the vehicle is gone",
         _ => "-",
     }
@@ -1509,7 +1519,9 @@ impl EntryDoor {
                     (true, t) => t,
                 };
                 let held = |since: u64, us: u64| since != 0 && now_us.saturating_sub(since) >= us;
-                let why = if s.door > self.door0 + DOOR_OPENS {
+                let why = if s.entering {
+                    SIGN_ENTER
+                } else if s.door > self.door0 + DOOR_OPENS {
                     SIGN_DOOR
                 } else if held(self.walk_since, DOOR_WALK_US) && self.dist0 - d >= DOOR_WALK_M {
                     SIGN_WALK
@@ -1544,7 +1556,7 @@ impl EntryDoor {
                     self.mark_dist = d;
                     self.mark_door = s.door;
                 }
-                let goes_on = moved || s.task_gone;
+                let goes_on = moved || s.task_gone || s.entering;
                 if goes_on {
                     self.mark_us = now_us;
                 }
@@ -1557,7 +1569,13 @@ impl EntryDoor {
                 if self.push_since != 0 && now_us.saturating_sub(self.push_since) >= DOOR_CANCEL_US
                 {
                     self.end(END_STICK, now_us);
-                } else if now_us.saturating_sub(self.first_us) >= DOOR_MOST_US {
+                } else if now_us.saturating_sub(self.first_us)
+                    >= if s.entering {
+                        DOOR_MOST_SURE_US
+                    } else {
+                        DOOR_MOST_US
+                    }
+                {
                     self.end(END_LONG, now_us);
                 } else if now_us.saturating_sub(self.mark_us) >= DOOR_IDLE_US {
                     self.end(END_IDLE, now_us);
@@ -1647,6 +1665,9 @@ pub struct EntrySeen {
     pub head: Option<Vec3>,
     /// (`veh_exit_out`) Getting out is seen with the player's own eyes.
     pub out_first: bool,
+    /// The game's task of a hotwire runs (`None`: its number is not known, or it cannot be
+    /// asked): the view stays behind for all of it, and comes back at once without it.
+    pub hotwire: Option<bool>,
 }
 
 /// Whether getting in or out is seen from behind now.
@@ -1719,7 +1740,7 @@ impl EntryView {
             since => now_us.saturating_sub(since),
         };
         let still = still_for
-            >= if s.engine {
+            >= if s.engine || s.hotwire == Some(false) {
                 VIEW_STILL_US
             } else {
                 VIEW_STILL_OFF_US
@@ -1737,7 +1758,7 @@ impl EntryView {
                     || (been >= VIEW_IN_LEAST_US
                         && self.engine_since != 0
                         && now_us.saturating_sub(self.engine_since) >= VIEW_ENGINE_US)
-                    || (still && been >= VIEW_SOON_US)
+                    || (still && been >= VIEW_SOON_US && s.hotwire != Some(true))
             }
             2 => s.out_first || s.stands || been >= VIEW_OUT_MOST_US,
             _ => true,
@@ -1888,6 +1909,7 @@ mod tests {
             busy,
             head: None,
             out_first: false,
+            hotwire: None,
         }
     }
 
@@ -1936,6 +1958,26 @@ mod tests {
     }
 
     #[test]
+    fn a_hotwire_that_is_known_keeps_the_view_behind_for_all_of_it() {
+        let sits = |hotwire: bool| EntrySeen {
+            head: Some(Vec3::new(0.0, 0.1, 0.6)),
+            hotwire: Some(hotwire),
+            ..seen(true, false, 0.0, false, false)
+        };
+        let foot = seen(false, false, 0.0, true, false);
+        let (mut v, mut now) = (EntryView::NEW, 1_000_000u64);
+        view(&mut v, true, foot, &mut now, 1.0);
+        // At the wires with the head still: from behind all the same.
+        assert!(view(&mut v, true, sits(true), &mut now, 8.0));
+        // Over, the engine still off for a moment: the own view within half a second.
+        assert!(!view(&mut v, true, sits(false), &mut now, 0.45));
+        // No hotwire at all, the engine off: as soon as the head is still, not after 1.5 s.
+        let mut v = EntryView::NEW;
+        view(&mut v, true, foot, &mut now, 1.0);
+        assert!(!view(&mut v, true, sits(false), &mut now, 0.5));
+    }
+
+    #[test]
     fn getting_out_with_the_own_eyes_is_never_from_behind() {
         let (mut v, mut now) = (EntryView::NEW, 1_000_000u64);
         let sits = seen(true, true, 0.0, false, false);
@@ -1964,8 +2006,36 @@ mod tests {
             stick: 0.0,
             speed: 0.0,
             task_gone: false,
+            entering: false,
             busy: false,
         }
+    }
+
+    #[test]
+    fn the_task_of_getting_in_is_a_sign_at_once_and_keeps_it_going() {
+        let (mut v, mut now) = (EntryDoor::NEW, 1_000_000u64);
+        let task = |stick: f32| DoorSeen {
+            entering: true,
+            stick,
+            ..at_door(false, 1.5, 0.0)
+        };
+        // Not without the press.
+        assert!(!door(&mut v, task(0.0), &mut now, 0.5));
+        // After it: at the first call, the stick pushed or not.
+        let mut v = EntryDoor::NEW;
+        door(&mut v, at_door(true, 1.5, 0.0), &mut now, 0.034);
+        assert!(door(&mut v, task(0.9), &mut now, 0.034));
+        // A break-in: 12 s at the door with nothing else going on, the stick held: still on.
+        assert!(door(&mut v, task(0.9), &mut now, 12.0));
+        // The task ends without the character in (given up): the own view within 2 s.
+        assert!(!door(&mut v, at_door(false, 1.5, 0.0), &mut now, 2.1));
+        assert_eq!(v.take().map(|t| t.why), Some(SIGN_ENTER));
+        // It never ends: 25 s at most.
+        let mut v = EntryDoor::NEW;
+        door(&mut v, at_door(true, 1.5, 0.0), &mut now, 0.034);
+        assert!(door(&mut v, task(0.0), &mut now, 24.5));
+        assert!(!door(&mut v, task(0.0), &mut now, 1.0));
+        assert_eq!(v.take().map(|t| t.end), Some(END_LONG));
     }
 
     fn door(v: &mut EntryDoor, s: DoorSeen, now: &mut u64, secs: f32) -> bool {
