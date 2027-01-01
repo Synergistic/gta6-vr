@@ -581,11 +581,66 @@ fn calls(code: &[u8], at: usize, to: usize) -> bool {
     })
 }
 
+// --- The shift counted twice in the picture of what hides things --------------------------------------
+//
+// The game draws the big things that hide others into a small depth picture of its own on the CPU, and
+// that goes into the depth the plants, hedges and the like are looked up in on the card. The viewport
+// for it is made at image +0xB281F0 (found from the matrix it leaves at +0x92D7950, which the tests
+// against that picture read): a copy of the main one, whose shift is then set to the copy's own shift
+// and jitter plus the main one's. The copy already has the main one's shift, so it counts twice. The
+// game never has a shift there and never sees it; with ours that picture sits a shift too high or
+// low, and whole hedges go behind walls and ground that are not in front of them. Left out here: the
+// two instructions that add the main one's shift. Its jitter is added as before.
+
+/// Adds all of it up, both ways, before the function that sets a shift is called.
+const TWICE: usize = 0x00B2_82B5;
+const TWICE_CODE: [u8; 0x44] = [
+    0xC5, 0xFA, 0x10, 0x83, 0x08, 0x07, 0x00, 0x00, // the copy's jitter, to a side
+    0xC5, 0xFA, 0x10, 0x8B, 0x0C, 0x07, 0x00, 0x00, // and up
+    0x48, 0x89, 0xD9, //
+    0xC5, 0xF2, 0x58, 0x8B, 0xFC, 0x06, 0x00, 0x00, // + the copy's shift, up
+    0xC5, 0xFA, 0x58, 0x83, 0xF8, 0x06, 0x00, 0x00, // and to a side
+    0xC5, 0xF2, 0x58, 0x8F, 0xFC, 0x06, 0x00, 0x00, // + the main one's shift, up
+    0xC5, 0xFA, 0x58, 0x87, 0xF8, 0x06, 0x00, 0x00, // and to a side
+    0xC5, 0xF2, 0x58, 0x97, 0x0C, 0x07, 0x00, 0x00, // + the main one's jitter, up
+    0xC5, 0xFA, 0x58, 0x8F, 0x08, 0x07, 0x00, 0x00, // and to a side
+    0xE8, // the call
+];
+/// The two that are left out, in `TWICE_CODE`; each is eight bytes within one 16-byte line.
+const TWICE_AT: [usize; 2] = [0x23, 0x2B];
+/// One instruction of eight bytes that does nothing.
+const NOTHING: [u8; 8] = [0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00];
+
+/// Which of the two are still to be left out, or `None`: this is not the code that is known.
+fn still_twice(got: &[u8]) -> Option<[bool; 2]> {
+    let mut code = TWICE_CODE;
+    let left = TWICE_AT.map(|k| got.get(k..k + 8) != Some(&NOTHING[..]));
+    for (k, left) in TWICE_AT.into_iter().zip(left) {
+        if !left {
+            code[k..k + 8].copy_from_slice(&NOTHING);
+        }
+    }
+    (got == code).then_some(left)
+}
+
+/// Leaves the two out. They stay out when this DLL goes: without a shift they add nothing.
+unsafe fn install_once(base: usize) -> Result<&'static str, String> {
+    let mut got = Vec::new();
+    crate::camfind::read_bytes(base + TWICE, TWICE_CODE.len(), &mut got);
+    let left = still_twice(&got).ok_or("other code there")?;
+    for (k, left) in TWICE_AT.into_iter().zip(left) {
+        if left {
+            patch_line(base + TWICE + k, &TWICE_CODE[k..k + 8], &NOTHING)?;
+        }
+    }
+    Ok(if left == [false; 2] { "found" } else { "in" })
+}
+
 // --- What the groups of plants are left out with (research) -----------------------------------------
 //
 // With a shift whole hedges come and go with the angle of the head. They are drawn in groups: a compute
 // shader projects each group's sphere with the matrices of its context (`MATRICES`) and leaves it out
-// where the depth of the picture is nearer there. The pictures say it looks where there is no shift.
+// where the depth of the picture is nearer there (that depth was a shift off: see above).
 // This only counts, as each of these is handed out, what the matrices hold at that moment: the shift
 // (then the depth it looks in is what is wrong) or none (then the matrices are).
 
@@ -798,11 +853,12 @@ pub unsafe fn install() -> String {
         Err("its values are not there".into())
     };
     let mut s = format!(
-        "box {}, corners {}, planes {}, skin and hair {}, plant groups counted {}, tangents",
+        "box {}, corners {}, planes {}, skin and hair {}, what hides things {}, plant groups counted {}, tangents",
         say(BOX.install(box_detour as *const () as usize)),
         say(radius),
         say(install_planes(base)),
         say(tiles),
+        say(install_once(base)),
         say(if known {
             install_cull(base)
         } else {
@@ -956,6 +1012,29 @@ mod tests {
         code[8..12].copy_from_slice(&(-0x100i32).to_le_bytes());
         assert!(calls(&code, 0x1000, 0x1000 + 12 - 0x100));
         assert!(!calls(&code, 0x1000, 0x1000));
+    }
+
+    #[test]
+    fn the_shift_is_counted_once_in_what_hides_things() {
+        assert_eq!(still_twice(&TWICE_CODE), Some([true; 2]));
+        let mut code = TWICE_CODE;
+        for (i, k) in TWICE_AT.into_iter().enumerate() {
+            assert!(((TWICE + k) & 0xF) + 8 <= 16);
+            // vaddss with [rdi + the shift]: the main viewport's.
+            assert_eq!(
+                &code[k..k + 3],
+                [&[0xC5, 0xF2, 0x58], &[0xC5, 0xFA, 0x58]][i]
+            );
+            assert_eq!(code[k + 3] & 0xC7, 0x87);
+            let at = u32::from_le_bytes(code[k + 4..k + 8].try_into().unwrap());
+            assert_eq!(at as usize, [SHIFT_Y, SHIFT_X][i]);
+            code[k..k + 8].copy_from_slice(&NOTHING);
+            assert_eq!(still_twice(&code), Some([false, i == 0]));
+        }
+        code[0] ^= 1;
+        assert_eq!(still_twice(&code), None);
+        assert_eq!(still_twice(&[]), None);
+        assert_eq!(still_twice(&TWICE_CODE[..0x30]), None);
     }
 
     #[test]
