@@ -38,7 +38,7 @@
 </g>
 <rect x="802" y="20" width="378" height="420" rx="18" fill="#19212a" stroke="none" stroke-width="2" />
 <text x="991" y="346" font-size="25" fill="#f2f5f7" text-anchor="middle" font-weight="700">Jugar sentado</text>
-<text x="991" y="382" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">Menú > Body > Play seated.</text>
+<text x="991" y="382" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">Settings > Play seated.</text>
 <text x="991" y="410" font-size="21" fill="#a9b6c2" text-anchor="middle" font-weight="400">El personaje sigue de pie.</text>
 <g transform="translate(991 10) rotate(0) scale(1)">
 <polyline points="-76,120 -76,216 20,216" fill="none" stroke="#8b9aa8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" />

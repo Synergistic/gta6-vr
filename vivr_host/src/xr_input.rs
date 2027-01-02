@@ -100,13 +100,31 @@ static HAPTIC_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// The Steam Frame controllers' own layout was seen in use (said once).
 static FRAME_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-unsafe fn path(api: &Api, text: &CStr) -> Result<xr::Path, String> {
+pub(super) unsafe fn path(api: &Api, text: &CStr) -> Result<xr::Path, String> {
     let mut p = xr::Path::NULL;
     check(
         &format!("xrStringToPath({})", text.to_string_lossy()),
         (api.string_to_path)(api.instance, text.as_ptr(), &mut p),
     )?;
     Ok(p)
+}
+
+pub(super) unsafe fn attach(
+    api: &Api,
+    session: xr::Session,
+    sets: &[xr::ActionSet],
+) -> Result<(), String> {
+    let info = xr::SessionActionSetsAttachInfo {
+        ty: xr::StructureType::SESSION_ACTION_SETS_ATTACH_INFO,
+        next: std::ptr::null(),
+        count_action_sets: sets.len() as u32,
+        action_sets: sets.as_ptr(),
+    };
+    check(
+        "xrAttachSessionActionSets",
+        (api.attach_session_action_sets)(session, &info),
+    )
+    .map(|_| ())
 }
 
 impl Input {
@@ -415,19 +433,21 @@ impl Input {
         (api.destroy_action_set)(self.set);
     }
 
-    /// Before the session's first frame.
-    pub(super) unsafe fn attach(&self, api: &Api, session: xr::Session) -> Result<(), String> {
-        let info = xr::SessionActionSetsAttachInfo {
-            ty: xr::StructureType::SESSION_ACTION_SETS_ATTACH_INFO,
-            next: std::ptr::null(),
-            count_action_sets: 1,
-            action_sets: &self.set,
-        };
-        check(
-            "xrAttachSessionActionSets",
-            (api.attach_session_action_sets)(session, &info),
-        )
-        .map(|_| ())
+    /// Before the session's first frame, with the set of the eyes when there is one (a session takes its sets
+    /// all at once). Whether that one was taken too.
+    pub(super) unsafe fn attach(
+        &self,
+        api: &Api,
+        session: xr::Session,
+        eyes: Option<xr::ActionSet>,
+    ) -> Result<bool, String> {
+        if let Some(eyes) = eyes {
+            match attach(api, session, &[self.set, eyes]) {
+                Ok(()) => return Ok(true),
+                Err(e) => log!("headset: the eyes' actions are left out of this session: {e}"),
+            }
+        }
+        attach(api, session, &[self.set]).map(|_| false)
     }
 
     /// A space per hand (left, right) that follows the controller's grip, for this session. The
@@ -543,25 +563,32 @@ impl Input {
     }
 
     /// What the controllers say now; `None` while the runtime gives them to no one (the session
-    /// is not in front, or the controllers are off). Call once per frame, focused or not.
+    /// is not in front, or the controllers are off). Call once per frame, focused or not. `eyes`: their set, to
+    /// be brought up to date with this one; `None` after it was refused.
     pub(super) unsafe fn read(
         &self,
         api: &Api,
         session: xr::Session,
+        eyes: &mut Option<xr::ActionSet>,
     ) -> Result<Option<Touch>, String> {
-        let active = xr::ActiveActionSet {
-            action_set: self.set,
+        let active = [self.set, eyes.unwrap_or(self.set)].map(|action_set| xr::ActiveActionSet {
+            action_set,
             subaction_path: xr::Path::NULL,
-        };
-        let info = xr::ActionsSyncInfo {
+        });
+        let mut info = xr::ActionsSyncInfo {
             ty: xr::StructureType::ACTIONS_SYNC_INFO,
             next: std::ptr::null(),
-            count_active_action_sets: 1,
-            active_action_sets: &active,
+            count_active_action_sets: if eyes.is_some() { 2 } else { 1 },
+            active_action_sets: active.as_ptr(),
         };
-        if check("xrSyncActions", (api.sync_actions)(session, &info))?
-            == xr::Result::SESSION_NOT_FOCUSED
-        {
+        let mut synced = (api.sync_actions)(session, &info);
+        if eyes.is_some() && synced.into_raw() < 0 {
+            // (The controllers must not pay for the eyes.)
+            *eyes = None;
+            info.count_active_action_sets = 1;
+            synced = (api.sync_actions)(session, &info);
+        }
+        if check("xrSyncActions", synced)? == xr::Result::SESSION_NOT_FOCUSED {
             return Ok(None);
         }
         let get = |action: xr::Action, hand: xr::Path| xr::ActionStateGetInfo {
@@ -674,6 +701,7 @@ impl Input {
                     | bit(on_dpad || dpad != 0, TOUCH_FACE1)
                     | (u32::from(dpad & 0xF) << crate::shm::BTN_DPAD_SHIFT);
                 buttons[1] |= bit(menu, BTN_MENU)
+                    | bit(bumpers[1], crate::shm::BTN_RB)
                     | bit(touch_xy[0], TOUCH_FACE1)
                     | bit(touch_xy[1], TOUCH_FACE2);
                 if !FRAME_SEEN.swap(true, std::sync::atomic::Ordering::Relaxed) {

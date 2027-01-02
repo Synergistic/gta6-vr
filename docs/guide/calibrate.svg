@@ -26,11 +26,11 @@
 <text x="696" y="168" font-size="21" fill="#a9b6c2" text-anchor="start" font-weight="400">Press both sticks in and hold for half a second.</text>
 <circle cx="660" cy="224" r="20" fill="#ff7a59" stroke="none" stroke-width="2" />
 <text x="660" y="232" font-size="23" fill="#0f1418" text-anchor="middle" font-weight="700">2</text>
-<text x="696" y="232" font-size="25" fill="#f2f5f7" text-anchor="start" font-weight="700">Body > Calibrate</text>
+<text x="696" y="232" font-size="25" fill="#f2f5f7" text-anchor="start" font-weight="700">Settings > Calibrate</text>
 <text x="696" y="266" font-size="21" fill="#a9b6c2" text-anchor="start" font-weight="400">Stand straight, arms out to the sides like a T.</text>
 <circle cx="660" cy="322" r="20" fill="#ff7a59" stroke="none" stroke-width="2" />
 <text x="660" y="330" font-size="23" fill="#0f1418" text-anchor="middle" font-weight="700">3</text>
 <text x="696" y="330" font-size="25" fill="#f2f5f7" text-anchor="start" font-weight="700">Press A and hold still for 4 seconds</text>
 <text x="696" y="364" font-size="21" fill="#a9b6c2" text-anchor="start" font-weight="400">It measures your height and your arms.</text>
-<text x="640" y="430" font-size="20" fill="#f5b14c" text-anchor="start" font-weight="400">Arms still too short or long? Body > Arm length.</text>
+<text x="640" y="430" font-size="20" fill="#f5b14c" text-anchor="start" font-weight="400">Arms still too short or long? Set Arm length in the launcher.</text>
 </svg>

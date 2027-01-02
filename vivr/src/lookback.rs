@@ -40,8 +40,8 @@ pub fn body_rate(left: f32, always: f32) -> f32 {
 }
 
 /// The player's own smooth turn while the game's camera comes round (radians/s at a full push):
-/// about the game's.
-const OWN_RATE: f32 = 2.0;
+/// about the game's, unless `turn_rate` says another (lib.rs).
+pub const OWN_RATE: f32 = 2.0;
 const OWN_DEAD: f32 = 0.15;
 
 /// No look back for this long (us) after Y, and not until the stick has been let go of.

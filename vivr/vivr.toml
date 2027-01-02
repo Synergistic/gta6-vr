@@ -2,6 +2,149 @@
 # in the in-game VR menu (Ctrl+Alt+M); what the menu saves wins over this file.
 # Booleans: true/false. Numbers with a decimal point.
 [mod]
+# How you play (VR menu: Settings > Controls).
+# "motion"  = with your hands, as ever: every gesture below that is on counts.
+# "gamepad" = as a pad game seen in VR, on the headset's controllers held as a pad or on a real
+#             Xbox pad: the game's own buttons draw (weapon wheel), reload, throw, punch, open doors,
+#             climb, eat and steer. Every hand gesture reads as off whatever its own line says
+#             (holster, veh_draw, fists, blade_swing, hand_throw, hand_grab, hand_doors, grab_by_hand, touch_people, climb_hands,
+#             reload_hand, reload_only_hand, rack_slide, pull_bolt, pump_shots,
+#             loose_rounds, break_open, two_hand), the arms are the game's own, and the
+#             game aims its shots itself (right stick); a dot shows where while you hold a weapon.
+#             The view still follows your head. Back in "motion" each line counts again as it is.
+# The mod writes the same line into vivr_host.toml when the game starts, so set it here.
+control_mode = "motion"
+
+# Where you see the game from (VR menu: On foot > Camera on foot).
+# "first" = from the character's eyes, as ever.
+# "third" = from behind the character, as on a flat screen, on foot: the whole character is drawn
+#           (its head too, whatever body_shown says). The right stick and the snap
+#           turn take the view round it; turning your head looks round from where the view is, and
+#           moving your head moves the view (up to 1.5 m; recenter puts it back). You play with the
+#           buttons: the arms are the game's own and every hand gesture reads as off, as in
+#           "gamepad" above. No steps in the room, no crouching or leaning of the body.
+#           This is the view on foot; a vehicle has its own choice (veh_camera below).
+#           Walls: see third_place below.
+#           It needs camera_lead and head_position on (they are, unless changed).
+camera = "first"
+# What the right stick does then, on foot from behind (also in the launcher):
+# "steps"  = a flick to a side puts the view 45 degrees further round the character, at once and with
+#            a short dim; pulled back, the view goes behind the character. Your head does the rest.
+#            The view turns with nothing else: not with the game's own camera.
+# "smooth" = like the game's own camera, calmer: it goes round the character, who is in the middle, and under or over
+#            them with the stick ahead or back (third_updown), never lower than about their hip. Fine in the middle of the stick, at its
+#            end third_turn_rate; it starts and stops softly. It looks at the character as far as third_tilt says. While
+#            you stand it stays where you put it; while you move it goes back slowly to its height, and behind the
+#            character as they run, never faster than third_come_most. Recenter puts its height back too.
+# "off"    = nothing: only your head looks round.
+# With any of them the stick is the game's own fine aim while you hold the left trigger with a weapon out, and
+# the view turns with it. In a vehicle the view stays behind it; the stick pulled back shows it from in front.
+third_stick = "smooth"
+# With third_stick = "smooth", the stick pushed ahead: "game" = as the game's own camera, the view goes down behind the
+# character and looks up, and pulled back it goes up over them; "over" = the other way round: ahead it goes up over the
+# character.
+third_updown = "game"
+# With "third" and third_place = "own" (below; with "game" they only count while the game's camera
+# cannot be used; but on foot the height does, as so much for each metre behind, and with
+# third_stick = "smooth" all of them), and with no row in the VR menu: how far behind the
+# character the view is (1.0 to 6.0 m), how far above its eyes (-0.5 to 2.0 m) and how far to its right (-1.0 to 1.0 m;
+# negative = to its left). With third_stick = "smooth" the first two are its normal place (some 2.5 m off, 2.8
+# running) and others move it from there; the side is 0 with it, the character in the middle, as long as third_side is
+# 0.30, its normal value (the VR menu may have saved that one with the others). Any other counts as it is.
+third_distance = 2.5
+third_height = 0.35
+third_side = 0.30
+# With third_stick = "smooth" the view tilts towards the character as the stick takes it over or under them, by this
+# part of that way: 0 = it stays level, 1 = it looks at them as the game's own camera does (also in
+# the launcher). It tips the world round you: never by more than third_tilt_most degrees (0 to 40). At its own height, where
+# the game's camera looks down by 8 degrees, it is level. Used at 1 in the headset.
+third_tilt = 1.0
+third_tilt_most = 20
+# And how fast that view may go by itself, back behind the character and to its height while they move, in degrees a
+# second (0 to 60; the game's own goes up to some 47). 0 = only the stick and your head move it.
+third_come_most = 20
+# How much it curves going over and under the character: 1 = on a ball round them, as the game's own, 0 = it stays at
+# its height, and between them a flatter path. Used at 0.7 in the headset.
+third_curve = 0.7
+# How fast the stick turns that view at its end, in degrees a second (0 to 360; up and down half of it). 0 = as the
+# game's own camera, 167 (also in the launcher). turn_rate below is the turn in first person. In the
+# headset 110 was good, a touch fast; 95 is not tried there yet.
+third_turn_rate = 95
+# The same choice in a vehicle (VR menu: Driving > Camera in vehicles), on its own: any of the
+# four pairs works.
+# "first" = from the driver's (or the passenger's) eyes, in the cabin.
+# "third" = from behind the vehicle: the view turns with the vehicle and stays level (with
+#           veh_cockpit off it turns with the game's own camera instead), your head looks round
+#           from there and moving your head moves the view. The right stick pulled back looks at
+#           the vehicle from in front. The hands do nothing, as on foot (the host's own wheel_hand
+#           still steers with a grip closed where the wheel would be: turn it off in the host's
+#           settings if it gets in the way). The radar stays on the HUD panel. With both views
+#           "third", getting in or out the view goes from one place to the other in under a
+#           second; with one of each it changes at once. Walls: see third_place below.
+veh_camera = "first"
+# With veh_camera = "third", in the same cases: how far behind the vehicle's middle the view is
+# (2.0 to 12.0 m) and how far above it (0.0 to 4.0 m).
+third_veh_distance = 5.0
+third_veh_height = 1.2
+# Where a view from behind is (camera, veh_camera and veh_entry_view = "third"), so that it is
+# not inside a wall:
+# "game" = where the game's own camera is: the game keeps it out of walls. Only its place is
+#          taken (nearer at once, further away slowly), never its turn: your head turns the view
+#          and the horizon stays level. The distances above do not count then. When the game's
+#          camera does not read as one from behind (nearer than 1 m to the character's eyes at the
+#          start, further than 10 m on foot and 15 m in a vehicle, or not behind the way the view
+#          looks: more than 35 degrees off at the start, 60 later), the view is as with "own".
+# "own"  = at the distances above, as before.
+third_place = "game"
+# With the "own" place: the mod looks whether the way to the view is free (the map, vehicles
+# standing still, doors). Before a wall the view comes in at once and goes back out slowly; with
+# less than 1.5 m of room behind it goes to a side. With no room at all, a getting in or
+# out (veh_entry_view) is seen with your own eyes, and camera / veh_camera stay as near as the
+# wall lets them. false = the view goes through walls, as before.
+third_walls = true
+# The same light at every launch, to compare picture settings or because you like it (VR menu:
+# Settings > Time of day, Weather; changing them there works while playing):
+# test_time:    "" = the game's clock runs as always. "HH:MM" (for example "12:00") = a few
+#               seconds after you are in the game the clock is set to that time and stopped there.
+# test_weather: "" = the weather changes as always. Or one weather, held: "Sunny", "Clear",
+#               "Misty", "Fog", "Clouds", "Overcast", "Dark overcast", "Drizzle", "Shower", "Rain",
+#               "Thunder", "Thunderstorm", "Hurricane", "Hail", "Sandstorm". A name that is not
+#               one of these, or that the game does not have: one line in the log, nothing done.
+# While a cutscene plays both are the game's, and are set again after it. The mod cannot tell a
+# mission, and a mission may need its own time or weather: set both to "" for missions.
+test_time = ""
+test_weather = ""
+# Being tested. How far away trees, houses and things keep their detail: 0 = the game's own distance and
+# the emulator's draw distance, nothing is asked; 1.0 to 2.0 = this scale is asked of the game in every frame
+# (the game's own scripts go from about 0.3 to 2). Further costs speed and video memory. Left alone in
+# cutscenes, gone with VR off. The log tells the scales at each change and 2 s later (vr detail: ...).
+# Also VR menu > Tests. Builds only so far.
+detail_distance = 0
+# Less traffic while playing, to compare the game's speed on one spot without a relaunch (not in
+# the VR menu: fewer vehicles gave no speed back): the part of the moving and parked vehicles that is left, 0.0 to
+# 1.0 (or "50%"). 1.0 = what the launch gave, and then the mod asks the game for nothing. It cannot
+# go above what the launch gave (the emulator's own traffic setting stays on top). Vehicles already
+# out drive on and are not replaced, so the streets follow as they leave; the log counts them at
+# the change and 10, 30 and 60 s later (vr traffic: ...). Given back when VR goes off, and left
+# alone during cutscenes. Keep 1.0 for missions: one that empties the streets by itself would get
+# traffic back. People on foot cannot be changed this way.
+traffic = 1.0
+# The game's slow-motion shot after a hard crash in a vehicle (in the launcher:
+# Crash shot).
+# The mod knows it by the game's clock (seated in a vehicle, with no menu and no weapon wheel
+# open, the clock running at about half its usual rate or less for half a second) right after
+# the vehicle's velocity changed by 3 m/s or more at once. Your own slow motion (both sticks
+# pressed) is not that: the view stays in VR and nothing is done, also if you crash during it.
+# true  = the shot is shown: the VR view is given up as for the game's menu, the game's own
+#         camera is on the flat screen in front of you, and first person returns when the clock
+#         runs as usual again (15 s at most; at once if you leave the vehicle, die or open a
+#         menu).
+# false = first person stays, and the mod asks the game for its normal speed while the clock is
+#         slow and for 3 s after (it can only ask for normal speed, never more). If the crash's
+#         slow motion is not the game's script time scale this does nothing: the log says which
+#         after one crash ("vr slowmo: WORKS ..." or "vr slowmo: DOES NOT WORK ...").
+crash_cinematic = true
+
 # The body crouches and leans with the headset (false = only the view moves).
 body_lean = true
 # The body pose is also written into the secondary animation layers.
@@ -11,20 +154,41 @@ near_clip = 0.05
 # Where the camera sits when the head can't be read (metres ahead of the body, on foot / in a car).
 foot_forward = 0.18
 veh_forward = 0.08
-# How much of your character is drawn while VR is on (also VR menu > Body > Body shown):
-#   "none"   nothing (the whole character invisible)
-#   "hands"  only the hands and what they hold
-#   "arms"   only the arms and hands
-#   "torso"  down to the waist: torso, arms and hands, no legs
-#   "full"   all of it
-# The head is head_hide's in every one. The game does not draw the clothes from the bones this
-# moves, so clothes are not cut with it. Without this line the older hands_only and hide_body are
-# read (hide_body = true is "none", false is "full").
-body_shown = "full"
-# The character's clothes are taken off while VR is on and put back on when this or VR goes off,
-# or a scene starts. The game sees the character undressed meanwhile, so turn it off where what
-# you wear matters (changing outfit when wanted).
-hide_clothes = false
+# How much of your character is drawn while VR is on (also VR menu > Hands and weapons > Body shown):
+#   "none"      nothing (the whole character invisible)
+#   "hands"     only the hands, with gloves and rings, and what they hold (as it comes: what was liked best in
+#               the headset)
+#   "forearms"  the same up to the elbow (a long sleeve only if it is no part of a shirt or a jacket:
+#               cut there, the chest of a sweater hung from the elbows)
+#   "arms"      the arms up to the shoulder, with short sleeves (long ones: as with "forearms")
+#   "torso"     down to the waist as you are dressed, no legs
+#   "full"      all of it
+# In the four between "none" and "full" the other parts of the character, clothes and all, are left
+# out of your own view alone: the character stays dressed for the game (shops, police, the save),
+# and shadows, mirrors and cutscenes show all of it (but see body_shown_way). "vr body parts" in
+# vivr.log tells what it found. The head is head_hide's (below) in every one. Without this line the older
+# hands_only and hide_body are read (hands_only = true is "hands"; hide_body = true is "none",
+# false is "full"); with none of them it is "hands".
+body_shown = "hands"
+# How those parts are left out:
+#   "auto"      "parts"; if after 90 frames the game was not seen to draw them there, "matrices"
+#   "parts"     as they are drawn, in your own view alone
+#   "matrices"  in every view and in the character's own matrices: your shadow, mirrors and ray
+#               tracing lose them too
+body_shown_way = "auto"
+# Your character's own head, in first person, with its hair, hat, glasses, mask and beard (it needs
+# camera_lead). "on" was good on foot in the headset; the shadow and the reflection were not looked at yet:
+#   "on"    on foot it is left out of your own view alone, the way body_shown leaves parts out: your
+#           shadow and your reflection have a head. Only while everything is seen to be right, and
+#           never in a vehicle: else "bone" is done; "vr body parts: the head" in vivr.log says which,
+#           and why. Glasses, a mask or a hat put on are shrunk by themselves (the lenses were seen
+#           before the eyes all the same), so they are gone in the shadow and the reflection too, or
+#           "bone" is done if they cannot be told from the head: "vr body parts: worn on the head"
+#   "bone"  its bone is shrunk, as before: it is gone in shadows and mirrors too
+#   "off"   it is drawn, before your eyes too
+head_hide = "on"
+# A test for the log: each time it goes on, 10 s of counting in which passes the player is drawn.
+body_shown_probe = false
 # Turn the camera on every game call (true) or only from the timer.
 every_call = true
 # A "vr diag" line in vivr.log every 30 s.
@@ -35,6 +199,38 @@ follow_head = true
 # Where the eyes are from the head bone, in metres: forward and up.
 eye_forward = 0.10
 eye_up = 0.07
+# The same in a vehicle (also VR menu > Driving > Seat height / Seat forward). Lower
+# veh_eye_up (down to -0.30) if you look out at the top of the windscreen, then recenter.
+# With veh_eye_wheel (below) on, veh_eye_up is ADDED to the height the car's steering wheel gives: at
+# 0 the top of the wheel is 8 cm below your eyes in every car. A value tuned for one car without it
+# does not mean the same any more: start again from 0. Until a car's wheel has been seen, and in
+# everything without one, it is counted from the character's head, as before.
+veh_eye_forward = 0.10
+veh_eye_up = 0.02
+# In a car, the height of your eyes is set by its steering wheel: the host (a vivr_host.dll as
+# new as this file, with 3D depth) sees the top of its rim in the picture as soon as you sit at it
+# and look ahead, engine on or not, and your eyes go there on their way into the seat (slowly, if it is
+# seen only later); after that the car's model is known until the game is closed. After a little driving
+# it is looked at once more, and put right slowly if it is more than 2 cm off as you sit by then.
+# 6 cm down and 14 cm up at most, and never up into the roof. Bikes, boats and aircraft stay as they are.
+# Also in the launcher. false: veh_eye_up alone.
+veh_eye_wheel = true
+# How far below your eyes the top of the wheel goes with veh_eye_up at 0 (metres, -0.10 to 0.20).
+veh_eye_rim = 0.08
+# The distance too (needs veh_eye_wheel): the top of the wheel is this far ahead of your eyes with
+# veh_eye_forward at 0 (metres, 0.30 to 0.70), in every car and each time you get in; veh_eye_forward
+# is added on top (at 0.10 the wheel is 0.42 m away). 8 cm back or ahead at most. 0: off, the
+# distance is the seat's own, as before. Builds only so far.
+veh_eye_reach = 0.52
+# Each car's seat and steering wheel, once measured well in quiet driving, are kept for the next time you
+# play, in mods\vivr\seats.txt (up to 64 models; not your own veh_eye_up and veh_eye_forward). A clear
+# difference seen twice replaces them. Builds only so far. Also in the launcher; VR menu > Driving >
+# Forget seats empties the list. false: every car is measured anew after each start of the game.
+veh_seat_keep = true
+# The seat of a model is learnt from the middle of several looks at the character's head at rest, not
+# from a head bent to a side; and once you sit still, looking ahead, in the first 20 s, the headset's
+# zero in the seat glides to where you sit (not its height). false: as before, wherever both were.
+veh_seat_steady = true
 # Smoothing when following the head, in seconds (0 = none). Removes the bob of the steps.
 head_smooth = 0.05
 
@@ -42,9 +238,38 @@ head_smooth = 0.05
 head_move = "raro"
 # With "raro": lead when running, in metres (0 to 0.5).
 run_forward = 0.15
+# With "raro" the camera is moved on the body only now and then. true: the picture goes to the
+# eye point smoothly all the same (the lead of a run, the head leaning into a sprint). false: as
+# before, in steps of 10 cm and more, each in one picture (the whole view jumped while running).
+attach_smooth = true
 # With "coord" only: lead by speed, in frames (0 to 6).
 lead_frames = 2.0
 
+# Gamepad mode (control_mode = "gamepad"), on foot. While you hold the left stick, "ahead" is
+# the way you looked when you pushed it: you can look left and right and keep running the same
+# way, and the right stick turns the path. With the stick at rest (a quarter of a second) that
+# is forgotten, and the body turns quickly to where you look (past 18 degrees, at 360 degrees a
+# second or turn_speed if that is more; needs turn_body), so the next push goes where you look.
+# Aiming or shooting, swimming, on a ladder, under the parachute and seen from behind, the stick
+# goes from the view as before. The view itself is never turned by this. It needs a host that
+# turns the stick (it says so in the log, "vr pad look"); with an older one only the standing turn
+# changes.
+# false, as it comes: Gamepad mode walks, runs and turns exactly as Motion mode does (the stick
+# always goes where you look).
+pad_look = false
+# On foot with empty hands: while you push the stick the body is held to
+# where you look, as it is with a weapon in your hands (needs sidestep and aim_body_head), so
+# ahead goes that way at once and the game does not turn the character round in an arc first.
+# Only the body turns, never the view. Not while the sprint is held (that gait may be slower),
+# nor swimming, on a ladder, under the parachute, using something, with the phone out or seen
+# from behind. Tried in a headset in Gamepad mode and liked better there.
+# "auto", as it comes: on in Gamepad mode, off in Motion mode. true or false: that, in both.
+body_with_view = "auto"
+# The crouch button (the game acts as a short press ends): from then until the character has gone down
+# or up (1.5 s at most) the body is the game's. It is not held to the view, nor in the stance it
+# stood in (body_follow), and the view goes down with its head. false: as before, the crouch is seen
+# half a second later, or not at all.
+crouch_free = true
 # Standing still, the body turns to where you look once you look more than turn_angle degrees
 # to a side, at turn_speed degrees per second. It doesn't turn while aiming.
 turn_body = true
@@ -57,6 +282,12 @@ room_follow = true
 eye_walls = true
 # So it does before a door (needs eye_walls).
 eye_doors = true
+# On foot the view never goes under the ground or right down to it, also when the character is knocked
+# down, rolls down stairs or is thrown out of a vehicle, and however low you duck: under 0.4 m it goes
+# down slower and slower, and stops 0.15 m over it.
+eye_ground = true
+# Knocked down, your eyes go down calmly with the character, not up and down with its tumbling body.
+fall_calm = true
 keep_screen = true
 
 # Sidestep without a weapon: on foot with VR on, the stick to a side or back walks sideways or
@@ -73,6 +304,12 @@ watch_fields = "k70+0x19, k70+0x2d, k70+0x124, k70+0x12e, k70+0x188, k70+0x192, 
 # Snap turn: on foot with the headset, a flick of the right stick turns the view by this many
 # degrees at once. 0 = the game's smooth turn. Typical: 30 or 45.
 snap_turn = 0
+# How fast that smooth turn goes on foot with the stick at its end, in degrees a second; the stick's
+# travel gives the speeds below it. It starts and stops within 0.1 s. 0 = as fast as the game's own
+# (some 160 to 280, much for a headset). The game's own too while a trigger is held, at a scope, with the
+# phone out. At a vehicle's lock, its key or its wires the sticks are the game's alone: the view stays, from
+# behind too. From behind it is the speed of third_stick = "smooth". It needs steady_view. Also VR menu > On foot > Turn speed.
+turn_rate = 60
 # The right stick pulled back: on foot the player turns round, and in a vehicle the view is of what
 # is behind while it is held.
 look_back = true
@@ -81,16 +318,29 @@ look_back = true
 # out) instead of the game's camera.
 aim_body_head = true
 
-# Dot where the gun will hit (Ctrl+Num0 turns it on and off in game). "off" = no dot.
-aim_dot = "off"
+# Dot where the gun will hit (Ctrl+Num0 turns it on and off in game). "off" = no dot; "auto" = on.
+# On foot it is out in the world, on what the shot meets, as deep as that; in vehicles, in Gamepad
+# mode and seen from behind it is in the game's interface, as before.
+aim_dot = "auto"
+# How solid that dot is: 1.0 hides what is behind it, 0.2 is nearly clear. Its size: aim_dot_scale
+# (1.0; 0.6 is smaller).
+aim_dot_alpha = 1.0
 
 # Sharp picture: with VR on, no motion blur, depth of field, vignette, chromatic aberration,
 # grain or lens distortion. A mission's own filter is kept while it lasts.
 sharp = true
+# Out of breath after a long sprint, the game blurs the border of the picture, with red and blue fringes,
+# and makes the colours paler. true: not in VR. Your stamina is as before, and every other effect of the
+# game's too. false: as the game has it. Not tried in the headset yet. Also VR menu > Tests.
+no_breathless_blur = true
 
 # Holsters: no instant swap, only the game's normal draw.
 holster_instant = false
 instant_draw = false
+# true: a gun that you drew from a holster and that did not come to your hand, twice in a row, is taken
+# off the holsters until what you carry changes (or you take it with the weapon wheel). false: it stays
+# there. Not tried in the headset yet.
+holster_drop_failed = true
 # In a car: the left grip draws your gun. It stays in the hand when you let go of the grip, and
 # goes away when that hand takes the wheel, lets go of it in your lap, or does not use it for a
 # while (20 s; the game itself takes it after some 15).
@@ -100,6 +350,45 @@ veh_gun_stays = true
 veh_hold_body = true
 # The phone faces you.
 phone_face = true
+# WAiNK, the phone's app that scans cars: with it open, on foot, the phone points where your hand
+# does and the app takes the car it points at, not the one you look at. A faint beam shows where, and
+# at its end, out in the world: a ring on a car (one just beside the beam counts too), green when it can
+# be scanned and amber before, a small orange dot on anything else. The app's own aimer is hidden meanwhile. false: the game's own way, by looking.
+phone_aim = true
+# The same for cars farther away than about 16 m, up to 35 m (the app scanned one at 26 m). false: only
+# as far as before.
+phone_aim_far = true
+# The ring and the dot are things out there: of one size (the ring 30 cm), so smaller the farther away,
+# and lying on what the beam hits. Where it hits nothing within 35 m there is none, and the beam fades
+# out. false: as large to the eye at any distance, and facing you.
+phone_aim_world = true
+# The ring is green only when RB (hold it) scans the car now, as far as is known: the app has heard of
+# the car twice, about half a second after you point at it, and it is within 30 m. Amber before. That
+# rule is a guess; vivr.log's "vr waink:" lines tell what each press of RB did. false: green on any car
+# at once. Builds only so far. Also VR menu > Tests.
+phone_aim_ready = true
+# No black picture as the phone comes out or goes away, in first and third person. Two things of the
+# game's can make it. "on": both are left out. "look": only the game's own look for the picture while
+# the phone is out. "effects": only the phone's own screen effect, within 2 seconds of it (a mission's
+# effects are never touched). "off": as the game has it.
+phone_no_black = "on"
+# As the phone comes out or goes away, your right hand, its fingers and the phone in it go over to their
+# new hold once and smoothly, and follow your controller meanwhile. Not confirmed in the headset yet.
+# false: at once, as before.
+phone_hand_calm = true
+# A B that puts the phone away on foot, or that you press while it goes away, is never a crouch, neither
+# then nor later; the first B after that is. false: as the game has it.
+phone_no_crouch = true
+# In a vehicle too (with arms_in_vehicle): with the phone out the right hand follows its controller and
+# the screen faces you, as on foot, and its grip does nothing until the phone is away. false: that
+# arm is the game's while the phone is out.
+veh_phone_hand = true
+# The VR menu as an app on the phone: the icon "VR" opens the menu, "VR Tests" only what is being tried now
+# (docs/PHONE_APP.md). Read when the game starts. false: nothing of it runs or is put into the game.
+phone_app = true
+# With phone_app: writes to vivr.log how the game's phone works (its apps, its buttons, its screen). It
+# changes nothing, and no message or contact is written.
+phone_watch = true
 
 # Alternate eyes (experimental): the game draws the left and the right eye in turn, for truer
 # depth. The launcher (GTA6-VR.exe) sets it; by hand, set these two to true here and
@@ -117,9 +406,46 @@ back_on_respawn = true
 # Weapons fire at their real speed at any frame rate (from Fire Rate Fix, by lagman).
 fire_rate = true
 
-# Hands and weapons (all of them also in the VR menu).
-# On foot the game does not reload for you: magazine from the belt to the gun with your left hand.
-reload_only_hand = true
+# The first shot sooner: on foot, with a loaded gun in your hand, a small pull of the right trigger (a
+# fifth of the way) is a full one for the game, which by itself counts it only from about half way. Let it
+# out to a tenth, or back from half way, for the next shot. And a quick tap is held for the game until the shot,
+# 0.35 s at most: after a pause the gun comes up first, and a tap was lost. Not for what you throw, knives and bats, the
+# phone, menus or vehicles, nor in Gamepad mode. false: the trigger as it is. Builds only so far. Also VR
+# menu > Tests.
+first_shot_fast = true
+# A car's key copied at its door with the phone in your own hand: as the game's picture for it
+# comes, bring the phone before the door: the door before you is the stick's circle. Its middle is a fixed place
+# on the panel, a little under your eyes, and where you see the phone on the door is the right stick: up is up,
+# and all the way from about 20 cm. A small green ring shows where on the circle the phone pushes (guides).
+# Meanwhile the view is before the door, as low as if you crouched, and it goes up again once the key
+# is copied (veh_tool_view). The real stick still works, and wins while it is pushed. Motion controllers only.
+# Liked in the headset, the lower view too; the circle on the door came after that and is not tried yet. false:
+# the stick alone, as in the game. Also VR menu > Gestures.
+key_by_hand = false
+# Being tested. At a safe (your character kneels down to it by itself): your view goes to one place, straight before
+# the keypad (39 cm from it) or else before its hands, turns there once and stays still until it gets up; your
+# own head is always on top. Meanwhile your character has no head in shadows and mirrors, nor glasses before your eyes.
+# Its arms are the game's meanwhile, both sticks too, and the game's picture is whole. It is the same wherever
+# else it kneels by itself: how the game shows a safe is not known yet (the log tells: "vr safe:", "tool watch:").
+# false: the view stays over the character's place. Builds only so far. Also VR menu > Tests.
+safe_view = true
+# Being tested. A car hotwired with your own hands: a green and a red wire hang under the steering wheel. Close
+# a grip at a bare end to take it (a short buzz says you are there; opened, it drops; pulled too far, it slips).
+# Bring both bare ends together (they glow and spark as they come near; two fists side by side are near enough)
+# and hold them there: the car starts, mostly within 3 s;
+# moving both hands up or down together finds the spot sooner. They are both sticks for the game. The real
+# sticks still work, and win while one is pushed. Only your hands are drawn meanwhile. Driver's seat, first
+# person and motion controllers only, with arms_in_vehicle. false: the sticks, as in the game. Also VR
+# menu > Gestures.
+wires_by_hand = false
+# For the developers: what in the game tells a gun that is up from one at rest (the game raises it before
+# the first shot). Told once in vivr.log, after three shots of each kind with one gun; it changes nothing.
+first_shot_log = true
+
+# Hands and weapons (most of them also in the VR menu).
+# true: on foot the game does not reload for you: magazine from the belt to the gun with your left hand. false: you
+# can still do that, and the game reloads for you too.
+reload_only_hand = false
 # Pistols: draw the slide. Rifles: draw the bolt. Pump shotguns: work the pump. Shells one by one.
 rack_slide = true
 pull_bolt = true
@@ -135,7 +461,7 @@ mag_drops = true
 # A sniper rifle at your eye shows its scope; how many times it brings things closer (2 to 10).
 scope = true
 scope_zoom = 4.0
-# Long guns held with both hands tremble less: 0 off, 1 light, 2 medium, 3 strong.
+# Long guns held with both hands tremble less: 0 off, 1 low, 2 medium, 3 high.
 virtual_stock = 2
 # The weapon wheel opens over the VR view (false: on a flat screen).
 wheel_3d = true
@@ -146,12 +472,202 @@ scenes_3d = true
 # the ground leans meanwhile, which can make you sick. false: always level, and you look down yourself
 # (as larp-vr).
 scenes_tilt = false
+# The game is said to draw the characters a little off the size of their skeletons (Lucia
+# at 0.942, Jason at 1.027), which leaves the hands 2 to 4 cm off your controllers; this puts them on
+# them. Off or on, the log's "drawn size" part says the model's number and what the gun in the hand
+# measures. A number outside 0.85 to 1.15 is not used (one log line says so). Used in the headset; not measured
+# there against a real hand yet.
+drawn_size = true
+# With the VR menu open you go on playing: the direction pad moves in it, A chooses, B goes back, and the
+# sticks, triggers, bumpers, grips, X and Y stay the game's (A, B, Menu and View are not, until it is closed).
+# Needs a direction pad (Steam Frame, Xbox pad): on controllers without one the left stick moves the menu and the
+# game gets nothing meanwhile, as with false.
+menu_walk = true
 # Rings that show where to take the magazine, and doors and things in reach.
 guides = true
+# What the game offers to do (take, open, talk...), for the log: a line in vivr.log for each new prompt
+# ("vr offers:"), with the thing it is about, what is near by and how far that is from you and your hands.
+# 60 prompts at most, three lines each, the same one three times at most. It changes nothing in the game.
+offers_log = true
+# A ring round the thing that the game's prompt is about, where the game says so. Needs guides. Being
+# tried: it shows whether the mod knows the right thing, before hands can take it by the grip. Builds only
+# so far. Also VR menu > Tests.
+offers_mark = false
 # Doors moved with your hand.
 hand_doors = true
-# Food and medicine from the left of your chest to your mouth: close the grip and go straight up.
-body_food = true
-# Motorbikes: your body's lean moves the rider's weight. Parachute: the view turns with it.
-bike_lean = true
+# Getting into a car by its front door's handle: an empty hand near it shows a ring (needs guides), at the
+# handle the controller buzzes, and a grip closed there is the game's button for getting in, pressed once. That
+# button works as before too. true: only cars that are open, empty and standing still. "all": locked ones and
+# those with a driver too (the game then breaks in or pulls the driver out, as with its button). false: off.
+# The trunk too: close the grip at its handle and pull 15 cm up or back, and it opens. Only on a car that is not
+# locked and has nobody at the wheel, whatever this says.
+# Needs the vivr_host.dll of the same release. Being tried, builds only so far. Also VR menu > Tests.
+grab_by_hand = true
+# Hands that touch people: on foot with empty hands, your drawn hand stops at somebody near you and slides along
+# them instead of going through (until your real one is 45 cm further; then it goes through, so that nothing
+# sticks). A slow push moves them back a little. A fast open hand is a slap or a shove: a jolt back, and a flinch,
+# a turn to you or a run, tried in turn while this is new. true: the game is not told of any attack.
+# "attack": a slap is also one point of damage by your bare hand, so people may flee, fight back or call the
+# police. false: off. Your punches (fists) are as before with each. Who belongs to a mission only stops your hand;
+# who is short like a child, or cannot be measured, is left alone. Being tried, builds only so far. Also VR
+# menu > Tests.
+touch_people = false
+# Getting into a vehicle (and bent to the wires with the engine off): until your view and the
+# character's head are together again its body is not drawn, so you do not see its back and neck
+# from behind or inside (only the arms stay; needs body_shown = "torso" or "full"). Not with
+# veh_entry_unseen = true: that one hides all of it meanwhile, and then all of it is drawn.
+veh_entry_hide = true
+# Getting into a vehicle the arms are the character's own, whatever the view: from the moment it
+# starts for the door (after the enter button) until it sits upright in the seat (engine on or off), so
+# the door, a driver pulled out and the wires of a hotwire are the game's animation and not your
+# controllers'. Doors, holsters and the other hand gestures do nothing meanwhile. The arms go
+# over and come back in half a second.
+veh_entry_arms = true
+# Getting into a vehicle seen with your own eyes, your character is not drawn at
+# all (body, clothes, hair, arms: the game's own way of making something invisible, the one
+# body_shown = "none" uses), from the moment it starts for the door until it sits upright in
+# the seat, engine on or off (and again while it bends down to the wires of a car it steals);
+# then all of it is back at once. Passengers, a driver pulled out and the vehicle are drawn as
+# ever, and from behind (veh_entry_view = "third") nothing changes. It is drawn again too when
+# getting in is given up, after 25 s whatever happens, in a scene, and when VR goes off. A locked
+# vehicle, or one with somebody at the wheel: it is drawn, and the view stays with it, until a door
+# opens (so you see it try the handle, the slim jim, the window).
+veh_entry_unseen = true
+# Only with veh_entry_unseen and veh_calm_entry. The view's way into the seat is
+# its own and no longer the character's head's: to the seat as soon as the character is in, also
+# while it still climbs; only then, and only if the character itself bends to the wires (a
+# hotwire), one slow sink of 10 cm ahead and 16 cm down, towards
+# the dash, held there; when the engine starts or the character sits up, one slow rise to where
+# the view ends. A car with its key, or your own car left off, has no dip. The sink and the rise
+# go at 0.25 m/s at most, their speed changing by 0.5 m/s2 at most. Only the place moves: your
+# own head is never slowed or smoothed.
+# From the door on the view no longer goes along with the animation either (which moved it up to
+# 10 cm in one picture): one calm movement to the seat, 1 m/s at most and 1.6 m/s2, down under
+# the roof first. And the turn to the car's front (veh_sit_turn) starts and ends gently. It is over as
+# soon as the character sits with the engine running, or the car drives (2 m/s).
+# The view comes down to the height of the seat's eyes beside the car first and then goes in by the door,
+# never over the roof, wherever it set off from (also from the slim jim or the phone). It goes in as the
+# door opens, faster if the character is ahead of it, 1.6 m/s at most, to be seated as it is. Your character is
+# hidden once: from the first sign until the view is at its place and your hands hold the wheel. In a car
+# with its engine running (you took it from somebody) for a second at most, with only hands or arms shown
+# (body_shown): you see them push a passenger out, and the view stays in the seat.
+veh_entry_path = true
+# Being tested. With the third person view on foot and your own eyes in vehicles: as the character gets in,
+# the picture from its eyes comes up from the dark in a sixth of a second. Off: the same cut, not dimmed.
+veh_third_dim = true
+# Being tested; only with veh_entry_path. The view sets off towards the vehicle as you press the enter
+# button by one (8 m), instead of waiting at the door: gently, with the character's walk, and on into
+# the seat. Nothing comes of the press within 1.5 s, or you walk off: it goes back. Only by a vehicle
+# that is not locked and has nobody at the wheel; by another the view sets off as its door opens.
+veh_entry_soon = true
+# A locked car opened with a slim jim, or its key copied with the phone at the door (first person):
+# your eyes go calmly to one good place before the slim jim or the phone, and your view turns to it
+# once. Then both stay still until the door opens, and the view goes on into the seat. Your own head
+# is always on top of it, never slowed or smoothed; the right stick does not turn you meanwhile, and
+# the left stick ends it: pushed far for most of a second while the character is busy at the door, at
+# once when it is not. "on": your character is not drawn while you look at the thing; "arms": it is,
+# with its arms at work; "off": the view stays on the character's head. It stays there too when the
+# place does not look right (in a car, or not by the one the character stands before), and goes back 2 s
+# after the small game if no door opens. The way into the seat needs veh_entry_path.
+veh_tool_view = "on"
+# Opening a car with a slim jim, or copying its key with the phone at the door: only the hands are
+# drawn, with what they hold, and no arms or body; then again what body_shown says. First person with the
+# motion controllers; in Gamepad mode nothing changes. false: as body_shown has it all the time (and
+# veh_tool_view decides at the door). Builds only so far. Also in the launcher.
+veh_tool_hands_only = true
+# Your hands in a vehicle with no weapon out (VR menu: Gestures > Grip frees a hand). false:
+# both arms are the game's, on the wheel or the handlebar. true: every ride starts like
+# that, and a short press of a hand's grip (closed and open again within a third of a second) lets
+# that hand follow its controller, wherever it is; another short press puts it back on the wheel.
+# Each hand by itself. The grips do only that (and with wheel_hand or wheel_two_hands a grip that
+# stays closed holds the wheel to steer): no weapon comes of them. Weapons come out and go away
+# with the left bumper, the game's own button; the hand that holds one aims it as ever. Controllers without
+# bumpers (Quest Touch) have it on the left grip with the right stick held pressed in. With this
+# off a closed left grip takes the pistol.
+arms_in_vehicle = true
+# With arms_in_vehicle, driving a car or a lorry: a hand on the wheel is held there by the mod and
+# goes round with it, its fingers closed, so none of the game's arm animations shows. The grip is
+# the game's own, learnt once per model from its hands resting on the wheel, going straight or
+# parked; until then they are the game's. The mod cannot read the drawn wheel's angle: it makes
+# one from your steering and the speed, and far round the rim slides through the hand. After a
+# crash or a big hit, getting out, ducking, and for the hand with a weapon or the phone, the arms
+# are the game's. Bikes, boats, aircraft and passengers: as without it. false: the game's own arms
+# on the wheel. Also in the launcher.
+veh_hands_hold = true
+# With arms_in_vehicle, while you drive: the game's idle gestures (a hand to the lap, to the gear
+# lever) are switched off, by the game's own switch for them. true leaves them to play.
+# Steering, starting the car, the gun, the radio and being hit are not idle gestures and play as
+# ever; a hand may still leave the wheel for a gesture that switch does not cover (the log says
+# so: "left its place at the wheel with NOTHING steering").
+veh_hand_idles = false
+# Being tested. Seated in a car or a lorry, first person, with the motion controllers: the
+# character's trunk leans back by this much (metres at the head, 0.10 to 0.25; 0 = off), so its
+# chest, collar and neck are behind and below your eyes, out of the view. Nothing is hidden: the
+# body keeps its shape and the clothes go with it (the spine bends; hips, legs and your hands
+# stay where they are). It starts 2 s after the character sits as it drives (engine running),
+# and ends when it gets out, ducks or you go to third person. Also in the
+# launcher. Its shadow and its picture in
+# mirrors lean back too.
+veh_trunk_back = 0.0
+# Getting into a vehicle, the view goes to the seat in one calm movement (no faster than 1.2 m a
+# second) and does not follow the character's head through the door, down to the wires and up
+# again. It goes to where the head sat the last time you rode that model (a typical seat the
+# first time, then put right once, slowly, when the engine runs and the character sits still).
+# Only the place moves, never where you look. false: the view follows the head for the first
+# seconds, as before.
+veh_calm_entry = true
+# Getting into a vehicle and out of it, with the first-person view in the seat: "third" shows it
+# from behind, from the door on (the enter button pressed by a vehicle, and then its door opens or
+# the character goes to it by itself), through a hotwire, until the character sits still with the
+# engine on or the vehicle drives off; then you are in the seat. Getting out: from behind until
+# the character stands. "first": as always. With veh_camera = "third" it changes nothing. Needs
+# what the view from behind needs.
+veh_entry_view = "first"
+# Getting out of a car with your own button: first person, and the view is turned to face away
+# from the car (as calmly as veh_exit_turn says) and stays so while the character climbs out (your
+# head turns it as always). With this on, getting out is never seen from behind. Not on bikes, boats or aircraft,
+# nor when the character is pulled or thrown out or the car still moves: those are as before.
+veh_exit_out = true
+# Getting out of a car with your own button: your character is not drawn from the button on, the
+# view turns once to face out of the door as the character begins to move, and goes through
+# the door to where you stand in one calm movement (1 m/s at most, 1.6 m/s2), without the
+# animation's swaying. The character is back as soon as you can walk, or when you push the
+# stick and the game answers. It ends at once, drawn, in a fall, in the water, when the car
+# moves or you get into another one, and after 3 s outside whatever happens. Not on bikes, boats
+# and aircraft, nor when you jump out at speed or are pulled out: those are as before. Only the
+# place is smoothed, never your own head.
+veh_exit_unseen = true
+# With veh_exit_unseen: how long (s, 0 to 5) the view takes to turn to the door, for a quarter
+# turn. It starts and ends gently, and goes on outside if you are out before it is over, also when
+# you walk off: the left stick then goes by where the turn ends. Turn with your head or the right
+# stick out there and the rest of it is dropped. More is calmer; 0 turns it at once.
+veh_exit_turn = 2.5
+# Driving on a bumpy road (cars, trucks, boats; first person): the vehicle's fast shaking is kept
+# out of your view, as "lock to horizon" does in driving simulators. The quick part of its
+# nodding, rolling and hopping is removed and the cabin moves a little around you; hills, kerbs
+# and jumps are still followed (a crash: see veh_calm_view). "off", "low" (at most 1.5 degrees
+# and 2 cm), "medium" (3 degrees, 4 cm), "high" (5 degrees, 6 cm) or "lock": as high, and your view
+# is always level, on hills too (with veh_calm_view; without it the same as high). Only the
+# vehicle's part: your own head's turning is never smoothed or delayed. Not on bikes or in aircraft.
+veh_ride = "high"
+# With veh_ride on: hits, jumps and a vehicle that tips over reach your view slowly and small. It tilts
+# by 20 degrees a second at most, and never further than 12 degrees to a side or 20 up or down; it comes
+# level when the vehicle is on its side or its roof, and keeps its heading there. The height has
+# veh_ride_travel to slow a hit in. Your view does not go with the character's head when that is thrown about or ducks;
+# only for a duck you ask for (B held, motion controllers) it goes down, 15 cm at most and slowly.
+# While your character does not sit as a driver does (a car that locks you in and drives off), your eyes are at
+# one place fixed in the car, until it sits upright and you have driven for a while.
+# false: as before, past veh_ride's limits every hit in full. Tried in the headset: liked.
+veh_calm_view = true
+# With veh_calm_view: how far (m, 0.02 to 0.12) your eyes go up or down in the cabin while it takes the bumps out
+# of the height. Less keeps you over the steering wheel and under the roof, more is smoother. Not tried in the
+# headset yet. Also VR menu > Tests.
+veh_ride_travel = 0.05
+# Getting out of a vehicle that lies on its side or its roof, jumping or being thrown out of a moving one
+# (3 m/s or more), or falling as you get out: the picture goes black (0.2 s) and comes back as your
+# character leaps down from the door, or else where it stands. 4.5 s at most, 3 s when thrown out; a trigger, water or a parachute
+# ends it at once. First person only, not out of aircraft. Needs a vivr_host.dll of the same version.
+# Builds only so far, not tried in the game.
+veh_out_dark = true
+# Parachute: the view turns with it.
 chute_turns = true

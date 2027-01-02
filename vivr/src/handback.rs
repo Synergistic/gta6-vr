@@ -32,6 +32,8 @@ const FRESH_US: u64 = 60_000;
 #[derive(Clone, Copy)]
 struct Hand {
     n: usize,
+    /// Only looked at: with the phone out the hand's fingers and prop bone are the game's.
+    only: bool,
     /// The forearm's bone first (it is where it was, or the pose is another), then the hand's and
     /// those below it.
     bone: [u16; MOST],
@@ -47,6 +49,7 @@ struct Hands {
 }
 const EMPTY: Hand = Hand {
     n: 0,
+    only: false,
     bone: [0; MOST],
     local: [[0; SIZE]; MOST],
     object: [[0; SIZE]; MOST],
@@ -73,6 +76,15 @@ static WHERE: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
 static LOOKS: AtomicU32 = AtomicU32::new(0);
 /// Of the last time found gone: how many of the hand's bones, and the first and last of them.
 static WHICH: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// (phonehand.rs) With the phone out: how often something of the right hand was found moved after the pose,
+/// the most (mm), and the first of its bones that was. Nothing is put back then.
+static PHONE: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+/// These, since they were last asked for.
+pub fn phone_gone() -> [u32; 3] {
+    PHONE.each_ref().map(|a| a.swap(0, Ordering::Relaxed))
+}
 
 pub fn set(on: bool, after_s: f32) {
     ON.store(on, Ordering::Relaxed);
@@ -153,12 +165,14 @@ pub unsafe fn keep(
     buf: usize,
     bones: usize,
     hands: [Option<(u16, u16, &[u16])>; 2],
+    only: [bool; 2],
 ) {
     HANDS.with(|h| {
         (h.skel, h.buf, h.bones, h.us) = (skel, buf, bones, now);
         for (k, give) in hands.iter().enumerate() {
             let kept = &mut h.hand[k];
             kept.n = 0;
+            kept.only = only[k];
             let Some((fore, hand, below)) = give else {
                 continue;
             };
@@ -180,7 +194,7 @@ pub unsafe fn keep(
 }
 
 /// The bones kept by [`keep`] in this same pose, read anew: something else of this mod has moved
-/// the forearm since (`hands_only`, pose.rs), and it is by the forearm that [`look`] knows the pose.
+/// the forearm since (`veh_entry_hide`, pose.rs), and it is by the forearm that [`look`] knows the pose.
 /// A hand not kept stays not kept.
 ///
 /// # Safety
@@ -230,6 +244,18 @@ pub unsafe fn look(at: u32) {
             };
             if POSING.load(Ordering::SeqCst) != 0 {
                 return;
+            }
+            if hand.only {
+                if PHONE[0].fetch_add(1, Ordering::Relaxed) == 0 {
+                    let first = (1..hand.n).find(|i| {
+                        !((place(&rd::<Raw>(object(*i))) - place(&hand.object[*i])).length()
+                            < GONE_M)
+                    });
+                    let bone = first.map_or(0, |i| u32::from(hand.bone[i]));
+                    PHONE[2].store(bone, Ordering::Relaxed);
+                }
+                PHONE[1].fetch_max((far.min(60.0) * 1000.0) as u32, Ordering::Relaxed);
+                continue;
             }
             GONE[k].fetch_add(1, Ordering::Relaxed);
             let mut which = (0u64, 0u64, 0u64);

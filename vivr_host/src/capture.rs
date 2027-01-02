@@ -15,15 +15,16 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGISwapChain1, IDXGISwapChain3};
 
+use crate::burst;
 use crate::depth::{self, Depth};
 use crate::dump;
 use crate::log;
 use crate::shm;
 
-/// Textures the copies rotate through: the newest one (kept for the headset thread), the newest
-/// one drawn for the other eye (alternate-eye stereo), one the headset thread may be reading on
-/// the card, one to write next.
-pub(crate) const SLOTS: usize = 4;
+/// Textures the copies rotate through: the newest one (kept for the headset thread), the one before
+/// it, the one drawn for the other eye before that (alternate-eye stereo), up to two more the headset
+/// thread may be reading on the card, one to write next.
+pub(crate) const SLOTS: usize = 6;
 const ALLOCATORS: usize = 4;
 /// How many presents back the mod's state is remembered (more than the largest delay).
 const HISTORY: usize = 64;
@@ -100,9 +101,19 @@ pub(crate) struct Shared {
     /// Signalled by the headset thread on its queue after each read of a slot (none: no reads).
     pub read_fence: Option<ID3D12Fence>,
     pub latest: Option<Frame>,
+    /// (0.5.116) With `ready_pictures`: the picture `latest` replaced (its slot is kept while it
+    /// is this), for the headset thread to show while the card has not finished `latest`.
+    pub previous: Option<Frame>,
     /// Alternate-eye stereo: the newest picture drawn for the other eye than `latest`'s (its
     /// slot is kept while it is this).
     pub other: Option<Frame>,
+    /// The same for `previous`: the newest picture drawn for the other eye than `previous`'s, older
+    /// than it. While the card is full, `previous` is what is shown most of the time, and `other` is
+    /// then that very picture: without this one the other eye had none of its own.
+    pub previous_other: Option<Frame>,
+    /// (0.5.125) `move_between`: the slot of the picture the headset thread draws again until it takes
+    /// another (none: off); (0.5.131) and of the one before it (`wait_older`).
+    pub held: [Option<usize>; 2],
     /// Per slot: the headset thread's reads of it are done once `read_fence` reaches this.
     pub busy_until: [u64; SLOTS],
     pub next_read: u64,
@@ -114,10 +125,66 @@ pub(crate) static SHARED: Mutex<Shared> = Mutex::new(Shared {
     copy_fence: None,
     read_fence: None,
     latest: None,
+    previous: None,
     other: None,
+    previous_other: None,
+    held: [None; 2],
     busy_until: [0; SLOTS],
     next_read: 0,
 });
+
+impl Shared {
+    /// Alternate-eye stereo: the other eye's own picture for the picture with this serial number
+    /// (`latest` or `previous`): the last one drawn for that eye before it.
+    pub(crate) fn other_of(&self, serial: u64) -> Option<&Frame> {
+        other_of(
+            [
+                &self.latest,
+                &self.previous,
+                &self.other,
+                &self.previous_other,
+            ],
+            |f| f.serial == serial,
+        )
+    }
+}
+
+/// `Shared::other_of`, of `latest`, `previous`, `other` and `previous_other`; `is`: the picture asked for.
+fn other_of<T>(
+    [latest, previous, other, previous_other]: [&Option<T>; 4],
+    is: impl Fn(&T) -> bool,
+) -> Option<&T> {
+    if latest.as_ref().is_some_and(&is) {
+        other.as_ref()
+    } else if previous.as_ref().is_some_and(&is) {
+        previous_other.as_ref()
+    } else {
+        None
+    }
+}
+
+/// `new` becomes the `latest` picture (the others in the order of `other_of`). The picture it replaces
+/// stays as the other eye's when it was drawn for the other eye; a picture between the eyes ends the
+/// alternation. `ready` (`ready_pictures`): the replaced one also stays as `previous`, with the other
+/// eye's own for it. `eye`: what a picture was drawn for (`Frame::eye`).
+fn succeed<T: Clone>(
+    [latest, previous, other, previous_other]: [&mut Option<T>; 4],
+    new: T,
+    ready: bool,
+    eye: impl Fn(&T) -> u8,
+) {
+    let now = eye(&new);
+    let old = latest.replace(new);
+    let others = other.take();
+    *previous_other = others.clone().filter(|_| ready);
+    // (0.5.116) Kept for the headset thread until the card has finished the new one.
+    *previous = old.clone().filter(|_| ready);
+    if now != 0 {
+        *other = old
+            .filter(|o| eye(o) != 0 && eye(o) != now)
+            .or(others.filter(|o| eye(o) != now));
+    }
+}
 
 /// The headset session is showing pictures: copies are wanted.
 pub(crate) static WANT_FRAMES: AtomicBool = AtomicBool::new(false);
@@ -158,6 +225,9 @@ struct Gpu {
     ui_desc: (u64, u32, DXGI_FORMAT),
     /// The last interface larp handed over that was copied (its `frame`).
     ui_frame: u64,
+    /// (0.5.117) `host_timing`: the card's clock around each copy.
+    timer: crate::cardtime::Lazy,
+    ticks: u64,
 }
 
 struct Capture {
@@ -265,6 +335,9 @@ pub(crate) fn swap_chain_made(chain: IDXGISwapChain1, queue: ID3D12CommandQueue)
         }
         // Pictures of the old swap chain are no longer offered.
         shared.latest = None;
+        shared.previous = None;
+        shared.previous_other = None;
+        shared.held = [None; 2];
         shared.copy_fence = None;
     }
 
@@ -352,6 +425,8 @@ impl Gpu {
             ui_ring: Vec::new(),
             ui_desc: (0, 0, DXGI_FORMAT(0)),
             ui_frame: 0,
+            timer: Default::default(),
+            ticks: queue.GetTimestampFrequency().unwrap_or(0),
         })
     }
 
@@ -591,7 +666,8 @@ pub(crate) unsafe fn on_present(chain: *mut std::ffi::c_void) {
     };
 
     dump::poll(cap.presents);
-    if !(WANT_FRAMES.load(Ordering::Relaxed) || dump::armed()) || cap.failed {
+    burst::poll(cap.presents);
+    if !(WANT_FRAMES.load(Ordering::Relaxed) || dump::armed() || burst::armed()) || cap.failed {
         return;
     }
     // The depth of this picture: the newest copy whose list the card was given before now. One
@@ -636,7 +712,10 @@ unsafe fn copy_frame(
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         shared.copy_fence = Some(gpu.fence.clone());
         shared.latest = None;
+        shared.previous = None;
         shared.other = None;
+        shared.previous_other = None;
+        shared.held = [None; 2];
         shared.busy_until = [0; SLOTS];
         drop(shared);
         cap.gpu = Some(gpu);
@@ -676,11 +755,19 @@ unsafe fn copy_frame(
             None => u64::MAX,
         };
         let newest = shared.latest.as_ref().map(|f| f.slot);
+        let before = shared.previous.as_ref().map(|f| f.slot);
         let other = shared.other.as_ref().map(|f| f.slot);
+        let before_other = shared.previous_other.as_ref().map(|f| f.slot);
         let mut pick = None;
         for i in 0..SLOTS {
             let s = (gpu.next_slot + i) % SLOTS;
-            if Some(s) != newest && Some(s) != other && shared.busy_until[s] <= read_done {
+            if Some(s) != newest
+                && Some(s) != before
+                && Some(s) != other
+                && Some(s) != before_other
+                && !shared.held.contains(&Some(s))
+                && shared.busy_until[s] <= read_done
+            {
                 pick = Some(s);
                 break;
             }
@@ -697,6 +784,16 @@ unsafe fn copy_frame(
     allocator.Reset()?;
     gpu.list.Reset(allocator, None)?;
     let tex = &gpu.ring[slot].clone();
+    // (0.5.117) `host_timing`: the card's clock before and after the copies.
+    let timed = gpu
+        .timer
+        .get(
+            &gpu.device,
+            gpu.ticks,
+            &crate::cardtime::COPIES,
+            "the copies",
+        )
+        .map(|t| t.start(&gpu.list));
     gpu.list.ResourceBarrier(&[
         transition(
             &back,
@@ -742,6 +839,29 @@ unsafe fn copy_frame(
     } else {
         None
     };
+    // (0.5.125) One of a burst of pictures (`burst.rs`).
+    if burst::armed() {
+        burst::record(
+            &gpu.device,
+            &gpu.list,
+            &back,
+            &desc,
+            depth.as_ref(),
+            burst::Of {
+                present: cap.presents,
+                stamp: then.count,
+                pose_seq: then.seq,
+                head_driven: then.driven,
+                eye: then.eye,
+                fov_deg: then.fov_deg,
+                aspect,
+                shift: cap.drawn_shift,
+                cam,
+            },
+        );
+    }
+    // (`veh_eye_wheel`) The part of its depth where a steering wheel can be, when the mod asks.
+    crate::rimsee::record(&gpu.device, &gpu.list, depth.as_ref());
     gpu.list.ResourceBarrier(&[
         transition(
             &back,
@@ -754,9 +874,16 @@ unsafe fn copy_frame(
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
         ),
     ]);
+    let timed = match (timed, gpu.timer.made_mut()) {
+        (Some(running), Some(t)) => Some(t.stop(&gpu.list, running)),
+        _ => None,
+    };
     gpu.list.Close()?;
     let list: ID3D12CommandList = gpu.list.cast()?;
     cap.queue.ExecuteCommandLists(&[Some(list)]);
+    if let (Some(slot), Some(t)) = (timed, gpu.timer.made_mut()) {
+        t.sent(slot);
+    }
     gpu.next_fence += 1;
     cap.queue.Signal(&gpu.fence, gpu.next_fence)?;
     gpu.allocator_fence[a] = gpu.next_fence;
@@ -764,7 +891,10 @@ unsafe fn copy_frame(
     if let Some(d) = dumping {
         dump::finish(d, gpu.fence.clone(), gpu.next_fence);
     }
+    burst::sent(&gpu.fence, gpu.next_fence);
+    crate::rimsee::sent(&gpu.fence, gpu.next_fence);
 
+    crate::headlead::presented(cap.presents);
     let frame = Frame {
         tex: tex.clone(),
         slot,
@@ -787,17 +917,18 @@ unsafe fn copy_frame(
     // Published even if the headset thread holds the lock for a moment: the copy is already on
     // the queue, and that thread holds the lock for a few assignments only.
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    // The picture it replaces stays as the other eye's when it was drawn for the other eye; a
-    // picture between the eyes ends the alternation.
-    let old = shared.latest.take();
-    if frame.eye == 0 {
-        shared.other = None;
-    } else if let Some(o) = old.filter(|o| o.eye != 0 && o.eye != frame.eye) {
-        shared.other = Some(o);
-    } else if shared.other.as_ref().is_some_and(|o| o.eye == frame.eye) {
-        shared.other = None;
-    }
-    shared.latest = Some(frame);
+    let now = &mut *shared;
+    succeed(
+        [
+            &mut now.latest,
+            &mut now.previous,
+            &mut now.other,
+            &mut now.previous_other,
+        ],
+        frame,
+        crate::config::get().ready_pictures,
+        |f| f.eye,
+    );
     drop(shared);
     COPIES.fetch_add(1, Ordering::Relaxed);
     if !cap.logged_first {
@@ -929,6 +1060,57 @@ mod label_tests {
             let s = label(then, d, on);
             assert_eq!((s.eye, s.count, s.seq), (2, 11, 21));
         }
+    }
+}
+
+#[cfg(test)]
+mod other_eye_tests {
+    use super::{other_of, succeed};
+
+    /// A picture here: its serial number and its eye.
+    type Picture = (u64, u8);
+
+    /// After pictures for these eyes (serial numbers from 1): `latest`, `previous`, `other` and
+    /// `previous_other`.
+    fn after(eyes: &[u8], ready: bool) -> [Option<Picture>; 4] {
+        let mut all = [None; 4];
+        for (n, &eye) in eyes.iter().enumerate() {
+            succeed(all.each_mut(), (n as u64 + 1, eye), ready, |p| p.1);
+        }
+        all
+    }
+
+    fn other(all: &[Option<Picture>; 4], serial: u64) -> Option<Picture> {
+        other_of(all.each_ref(), |p| p.0 == serial).copied()
+    }
+
+    #[test]
+    fn the_picture_before_the_newest_has_its_own_other_eye() {
+        let all = after(&[1, 2, 1, 2], true);
+        assert_eq!(other(&all, 4), Some((3, 1)));
+        // Shown while the card has not finished the newest: most of the pictures are.
+        assert_eq!(other(&all, 3), Some((2, 2)));
+        // Gone already, or not there yet.
+        assert_eq!((other(&all, 2), other(&all, 5)), (None, None));
+    }
+
+    #[test]
+    fn an_eye_left_out_keeps_the_last_of_the_other() {
+        // Two in a row for the left eye (a copy between them was skipped).
+        let all = after(&[1, 2, 1, 1], true);
+        assert_eq!(other(&all, 4), Some((2, 2)));
+        assert_eq!(other(&all, 3), Some((2, 2)));
+    }
+
+    #[test]
+    fn without_alternate_eyes_nothing_more_is_kept() {
+        let all = after(&[0, 0, 0], true);
+        assert_eq!(all, [Some((3, 0)), Some((2, 0)), None, None]);
+        // It ends with the first picture from between the eyes.
+        assert_eq!(after(&[1, 2, 0, 0], true)[2..], [None, None]);
+        // Nor without `ready_pictures`, where only the newest is shown.
+        let all = after(&[1, 2, 1], false);
+        assert_eq!(all, [Some((3, 1)), None, Some((2, 2)), None]);
     }
 }
 

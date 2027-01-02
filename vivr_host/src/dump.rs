@@ -5,7 +5,12 @@
 //! files go to (empty: the log's folder). The file is removed when it is seen. Written:
 //! `estereo_color_<w>x<h>_f<format>.raw` (rows of 4-byte pixels), `estereo_depth_<w>x<h>.f32`
 //! (rows of 32-bit floats), `estereo_motion_<w>x<h>.rg16f` (0.5.60: the motion DLSS was given,
-//! rows of two 16-bit floats) and `estereo_info.txt`, with that frame's camera.
+//! rows of two 16-bit floats), `estereo_object_<w>x<h>.u8` (what kind of thing was drawn there, one
+//! byte for each point of the depth) and `estereo_info.txt`, with that frame's camera.
+//!
+//! The kinds are the stencil plane of the depth texture. What its bits mean is known only in part,
+//! from how Vodka Continued 1.1.5 finds the player's car with them (`fgcar/mask.rs`,
+//! GPL-3.0-or-later): see [`KINDS`]. People, hands and weapons are not known.
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -31,6 +36,15 @@ static PAIR_LEFT: AtomicU32 = AtomicU32::new(0);
 static PAIR_AT: AtomicU32 = AtomicU32::new(0);
 
 const TRIES: u32 = 240;
+/// Of them, those in which the first picture is let go by because its depth came without the kinds
+/// of things: they are copied only from when the dump was asked for. After that it is taken without.
+const TRIES_FOR_KINDS: u32 = 30;
+
+/// A picture without the kinds of things is let go by: `left` presents are left, and `pair_at`
+/// pictures of this dump were begun (never between pictures that must follow each other).
+fn waits_for_kinds(left: u32, pair_at: u32) -> bool {
+    pair_at <= 1 && left > TRIES - TRIES_FOR_KINDS
+}
 
 pub(crate) fn armed() -> bool {
     ARMED.load(Ordering::Relaxed) > 0
@@ -83,6 +97,8 @@ pub(crate) struct Pending {
     depth: ID3D12Resource,
     depth_fp: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     motion: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+    /// The kinds of things (depth.rs, `objects_of`).
+    objects: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
     /// Lines on the frame the motion is of, for `estereo_info.txt`.
     of: String,
     used: (u32, u32),
@@ -96,7 +112,8 @@ pub(crate) struct Pending {
     pair_at: u32,
 }
 
-unsafe fn readback(
+/// Memory the processor reads, for a copy of a texture, and how the copy lies in it.
+pub(crate) unsafe fn readback(
     device: &ID3D12Device,
     desc: &D3D12_RESOURCE_DESC,
 ) -> Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> {
@@ -139,11 +156,22 @@ unsafe fn readback(
     res.map(|r| (r, fp))
 }
 
-unsafe fn copy_out(
+pub(crate) unsafe fn copy_out(
     list: &ID3D12GraphicsCommandList,
     from: &ID3D12Resource,
     to: &ID3D12Resource,
     fp: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) {
+    copy_part(list, from, to, fp, None);
+}
+
+/// The same with only a part of the texture, to the same place of the copy.
+pub(crate) unsafe fn copy_part(
+    list: &ID3D12GraphicsCommandList,
+    from: &ID3D12Resource,
+    to: &ID3D12Resource,
+    fp: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    part: Option<&D3D12_BOX>,
 ) {
     // SAFETY: copies of the pointers without references of their own, never dropped; the
     // locations do not outlive the resources.
@@ -161,7 +189,8 @@ unsafe fn copy_out(
             SubresourceIndex: 0,
         },
     };
-    list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+    let (x, y) = part.map_or((0, 0), |p| (p.left, p.top));
+    list.CopyTextureRegion(&dst, x, y, 0, &src, part.map(std::ptr::from_ref));
 }
 
 /// Records the read-back of the back buffer (in the copy-source state here) and of its depth
@@ -176,12 +205,24 @@ pub(crate) unsafe fn record(
     eye: u8,
 ) -> Option<Pending> {
     let depth = depth?;
+    let object_tex = depth::objects_of(depth.serial);
+    if object_tex.is_none()
+        && waits_for_kinds(
+            ARMED.load(Ordering::Relaxed),
+            PAIR_AT.load(Ordering::Relaxed),
+        )
+    {
+        return None;
+    }
     let (color, color_fp) = readback(device, back_desc)?;
     let (depth_buf, depth_fp) = readback(device, &depth.tex.GetDesc())?;
     let motion = depth
         .motion
         .as_ref()
         .and_then(|m| readback(device, &m.GetDesc()));
+    let objects = object_tex
+        .as_ref()
+        .and_then(|o| readback(device, &o.GetDesc()));
     copy_out(list, back, &color, color_fp);
     let read = |tex: &ID3D12Resource, buf: &ID3D12Resource, fp| {
         let (shown, copied) = (
@@ -194,6 +235,9 @@ pub(crate) unsafe fn record(
     };
     read(&depth.tex, &depth_buf, depth_fp);
     if let (Some(tex), Some((buf, fp))) = (&depth.motion, &motion) {
+        read(tex, buf, *fp);
+    }
+    if let (Some(tex), Some((buf, fp))) = (&object_tex, &objects) {
         read(tex, buf, *fp);
     }
     let count = depth.frame.map_or(0, |f| f.count);
@@ -223,6 +267,7 @@ pub(crate) unsafe fn record(
         depth: depth_buf,
         depth_fp,
         motion,
+        objects,
         of,
         used: depth.used,
         serial: depth.serial,
@@ -234,7 +279,7 @@ pub(crate) unsafe fn record(
     })
 }
 
-unsafe fn rows(
+pub(crate) unsafe fn rows(
     buffer: &ID3D12Resource,
     fp: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     bytes_per_pixel: usize,
@@ -252,6 +297,27 @@ unsafe fn rows(
     }
     buffer.Unmap(0, None);
     Some(out)
+}
+
+/// For `estereo_info.txt`: what the values of `estereo_object_...u8` are known to mean.
+const KINDS: &str = "bits; 0x40 = any part of a vehicle, (value & 0x43) == 0x42 = a vehicle's body (both as Vodka Continued 1.1.5 reads them); all others unknown, also people and hands; one value in the whole picture: the plane could not be read here";
+
+/// The values in `objects` and the part of the picture each has, the most frequent first.
+fn kinds(objects: &[u8]) -> String {
+    let mut count = [0usize; 256];
+    for &v in objects {
+        count[usize::from(v)] += 1;
+    }
+    let mut all: Vec<(usize, usize)> = (0..256)
+        .map(|v| (count[v], v))
+        .filter(|c| c.0 > 0)
+        .collect();
+    all.sort_by_key(|&(n, v)| (std::cmp::Reverse(n), v));
+    let all: Vec<String> = all
+        .iter()
+        .map(|&(n, v)| format!("{v:#04x}: {:.2}%", n as f64 * 100.0 / objects.len() as f64))
+        .collect();
+    all.join(", ")
 }
 
 /// Writes the files once the card has made the copies (`fence` at `value`), from a thread of its
@@ -295,6 +361,10 @@ pub(crate) fn finish(p: Pending, fence: ID3D12Fence, value: u64) {
                     let (w, h) = (fp.Footprint.Width, fp.Footprint.Height);
                     Some((format!("estereo_motion_{w}x{h}.rg16f"), rows(buffer, fp, 4)?))
                 });
+                let objects = p.objects.as_ref().and_then(|(buffer, fp)| {
+                    let (w, h) = (fp.Footprint.Width, fp.Footprint.Height);
+                    Some((format!("estereo_object_{w}x{h}.u8"), rows(buffer, fp, 1)?))
+                });
                 let mut info = format!(
                     "color = {color_name}\ncolor_width = {cw}\ncolor_height = {ch}\ncolor_format = {}\ndepth = {depth_name}\ndepth_width = {dw}\ndepth_height = {dh}\ndepth_used_width = {}\ndepth_used_height = {}\ndepth_serial = {}\nfov_deg = {}\naspect = {}\nshift_x = {}\nshift_y = {}\neye = {}\n",
                     p.color_format, p.used.0, p.used.1, p.serial, p.fov_deg, p.aspect, p.shift[0], p.shift[1], p.eye
@@ -303,8 +373,13 @@ pub(crate) fn finish(p: Pending, fence: ID3D12Fence, value: u64) {
                 if let Some((name, _)) = &motion {
                     info.push_str(&format!("motion = {name}\n"));
                 }
+                info.push_str(&match &objects {
+                    Some((name, o)) => format!("object = {name}\nobject_values = {}\nobject_note = {KINDS}\n", kinds(o)),
+                    None => "object = none\nobject_note = the depth had no second plane, or it could not be copied\n".into(),
+                });
                 let ok = std::fs::write(out.join(&color_name), &color).is_ok()
                     && motion.is_none_or(|(name, m)| std::fs::write(out.join(name), m).is_ok())
+                    && objects.is_none_or(|(name, o)| std::fs::write(out.join(name), o).is_ok())
                     && std::fs::write(out.join(&depth_name), &depth).is_ok()
                     && std::fs::write(out.join("estereo_info.txt"), info).is_ok();
                 if ok {
@@ -317,5 +392,31 @@ pub(crate) fn finish(p: Pending, fence: ID3D12Fence, value: u64) {
     });
     if let Err(e) = spawned {
         log!("dump: no thread for it: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dump_waits_for_the_kinds_only_at_its_start_and_not_for_long() {
+        assert!(waits_for_kinds(TRIES, 0) && waits_for_kinds(TRIES, 1));
+        assert!(!waits_for_kinds(TRIES, 2) && !waits_for_kinds(TRIES, 3));
+        assert!(!waits_for_kinds(TRIES - TRIES_FOR_KINDS, 0) && !waits_for_kinds(1, 1));
+    }
+
+    #[test]
+    fn the_kinds_are_told_with_their_part_of_the_picture() {
+        assert_eq!(
+            kinds(&[0, 0x42, 0x42, 0xff]),
+            "0x42: 50.00%, 0x00: 25.00%, 0xff: 25.00%"
+        );
+        assert_eq!(
+            (kinds(&[7; 3]).as_str(), kinds(&[]).as_str()),
+            ("0x07: 100.00%", "")
+        );
+        // One line of the file each.
+        assert!(!KINDS.contains('\n'));
     }
 }

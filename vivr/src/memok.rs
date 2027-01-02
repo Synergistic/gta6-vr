@@ -75,17 +75,33 @@ static RPM: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether the byte at `addr` can be read; `None` without the export.
 fn peek(addr: usize) -> Option<bool> {
+    rpm(addr, &mut [0u8])
+}
+
+/// Copies `out.len()` bytes from `addr`, by the system: an address that cannot be read is `false`
+/// and never a crash, also when the game frees the page meanwhile.
+pub fn copy(addr: usize, out: &mut [u8]) -> bool {
+    timed(|| rpm(addr, out) == Some(true))
+}
+
+fn rpm(addr: usize, out: &mut [u8]) -> Option<bool> {
     let mut p = RPM.load(Ordering::Relaxed);
     if p == 0 {
         p = crate::pose::kernel_proc("ReadProcessMemory")? as usize;
         RPM.store(p, Ordering::Relaxed);
     }
-    let (mut byte, mut got) = (0u8, 0usize);
-    // SAFETY: the documented signature; -1 is this process; one byte into one of our own.
+    let mut got = 0usize;
+    // SAFETY: the documented signature; -1 is this process; into `out`, no more than it holds.
     let ok = unsafe {
-        core::mem::transmute::<usize, Rpm>(p)(-1isize as *mut c_void, addr, &mut byte, 1, &mut got)
+        core::mem::transmute::<usize, Rpm>(p)(
+            -1isize as *mut c_void,
+            addr,
+            out.as_mut_ptr(),
+            out.len(),
+            &mut got,
+        )
     };
-    Some(ok != 0 && got == 1)
+    Some(ok != 0 && got == out.len())
 }
 
 fn timed(f: impl FnOnce() -> bool) -> bool {

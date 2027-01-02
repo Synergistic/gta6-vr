@@ -2,7 +2,9 @@
 //! left hand (`rack_slide`), a pump shotgun is pumped after every shot (`pump_shots`), and what
 //! has no magazine takes its rounds one by one (`loose_rounds`, reload.rs). Until the round is in
 //! the chamber the host (0.5.44) keeps the controllers' right trigger from the game: the gun's
-//! own rounds are never touched, so nothing is lost if this stops.
+//! own rounds are never touched, so nothing is lost if this stops. A trigger still held as that is done, or
+//! as a magazine goes in by hand, must be let go of first ([`still_held`]); what the game loads by itself
+//! goes on firing, as in the game.
 //!
 //! No button: a pistol's slide comes with a hand that draws back beside it; the pump comes with
 //! the hand that already holds the gun (twohand.rs) when it moves towards the grip. That a gun
@@ -18,6 +20,7 @@ use viper_rt::math::Vec3;
 /// VRG1 flag (host 0.5.44): the controllers' right trigger does not reach the game.
 pub const GAME_NO_FIRE: u32 = 1 << 26;
 
+// (Each reads as off in Gamepad mode, control.rs.)
 static SLIDE_ON: AtomicBool = AtomicBool::new(true);
 static PUMP_ON: AtomicBool = AtomicBool::new(true);
 static BOLT_ON: AtomicBool = AtomicBool::new(true);
@@ -27,25 +30,25 @@ pub fn set_slide(on: bool) {
     SLIDE_ON.store(on, Ordering::Relaxed);
 }
 pub fn slide_on() -> bool {
-    SLIDE_ON.load(Ordering::Relaxed)
+    crate::control::gesture(SLIDE_ON.load(Ordering::Relaxed))
 }
 pub fn set_pump(on: bool) {
     PUMP_ON.store(on, Ordering::Relaxed);
 }
 pub fn pump_on() -> bool {
-    PUMP_ON.load(Ordering::Relaxed)
+    crate::control::gesture(PUMP_ON.load(Ordering::Relaxed))
 }
 pub fn set_bolt(on: bool) {
     BOLT_ON.store(on, Ordering::Relaxed);
 }
 pub fn bolt_on() -> bool {
-    BOLT_ON.load(Ordering::Relaxed)
+    crate::control::gesture(BOLT_ON.load(Ordering::Relaxed))
 }
 pub fn set_loose(on: bool) {
     LOOSE_ON.store(on, Ordering::Relaxed);
 }
 pub fn loose_on() -> bool {
-    LOOSE_ON.load(Ordering::Relaxed)
+    crate::control::gesture(LOOSE_ON.load(Ordering::Relaxed))
 }
 
 /// What the hand moves on a gun.
@@ -205,7 +208,60 @@ static RACKED: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicU32 = AtomicU32::new(0);
 static DONE: AtomicU32 = AtomicU32::new(0);
 
+/// When the right trigger was last seen pulled (us; 0: it is let go of).
+static PULL_US: AtomicU64 = AtomicU64::new(0);
+/// How the finger is on it (firstshot.rs `finger`).
+static FINGER: AtomicU32 = AtomicU32::new(0);
+/// The gun that was loaded by hand with the trigger held, which has not been let go of since (hash; 0
+/// none), when its magazine or round went in (us), and whether the trigger is kept for that alone.
+static HELD: AtomicU32 = AtomicU32::new(0);
+static LOADED_US: AtomicU64 = AtomicU64::new(0);
+static KEEPS: AtomicBool = AtomicBool::new(false);
+/// For the log: how often that was.
+static KEPT: AtomicU32 = AtomicU32::new(0);
+
 const FRESH_US: u64 = 200_000;
+/// The rounds wait this long for the host to have the trigger, if it is held (us).
+const TELL_US: u64 = 100_000;
+
+/// Every call: the right trigger (0 to 1; none: not known now).
+pub fn set_trigger(now_us: u64, pull: Option<f32>) {
+    let Some(pull) = pull else { return };
+    let was = FINGER.load(Ordering::Relaxed);
+    let finger = crate::firstshot::finger(was, pull, crate::firstshot::on());
+    FINGER.store(finger, Ordering::Relaxed);
+    let pulled = matches!(finger, 1 | 2);
+    PULL_US.store(if pulled { now_us.max(1) } else { 0 }, Ordering::Relaxed);
+}
+
+fn pulled(now_us: u64) -> bool {
+    let at = PULL_US.load(Ordering::Relaxed);
+    at != 0 && now_us.saturating_sub(at) < FRESH_US
+}
+
+/// The hand put a magazine or a round into `hash` (hook call; reload.rs fills the clip after it).
+pub fn loaded_by_hand(hash: u32, now_us: u64) {
+    if crate::reload::is_on() && pulled(now_us) {
+        LOADED_US.store(now_us, Ordering::Relaxed);
+        HELD.store(hash, Ordering::Release);
+    }
+}
+
+/// The trigger is held and the host may not have it yet: the clip is not to be filled now.
+pub fn rounds_wait(now_us: u64) -> bool {
+    HELD.load(Ordering::Acquire) != 0
+        && now_us.saturating_sub(LOADED_US.load(Ordering::Relaxed)) < TELL_US
+}
+
+/// The gun whose trigger is still to be let go of (0 none): `held` so far, `gun` in the hand, `shut`: it has
+/// no round in its chamber or hangs open now.
+fn still_held(held: u32, gun: u32, shut: bool, pulled: bool) -> u32 {
+    if pulled && (shut || held == gun) {
+        gun
+    } else {
+        0
+    }
+}
 
 pub fn set_on_foot(on: bool) {
     ON_FOOT.store(on, Ordering::Relaxed);
@@ -327,6 +383,7 @@ pub fn loaded_empty(hash: u32) {
 /// The game itself loaded the gun: it did all of it.
 pub fn loaded_by_game() {
     WANTS.store(0, Ordering::Relaxed);
+    HELD.store(0, Ordering::Relaxed);
 }
 
 /// The part that waits for the hand on the gun `hash`.
@@ -419,10 +476,25 @@ pub fn shown(hash: u32, now_us: u64) -> Option<f32> {
 
 /// VRG1 flags.
 pub fn flags(now_us: u64) -> u32 {
+    // Gamepad mode, or the view from behind (control.rs): the trigger is the game's own.
+    if crate::control::hands_off() {
+        HELD.store(0, Ordering::Relaxed);
+        return 0;
+    }
     let gun = GUN.load(Ordering::Acquire);
     // (0.9.206) Barrels that hang open: also while the hands are not told for a moment.
     let open = ON_FOOT.load(Ordering::Relaxed) && crate::barrels::open_lately(gun, now_us);
-    if (open || live(now_us) && wants(gun).is_some()) && crate::reload::weapon() == gun {
+    let weapon = crate::reload::weapon();
+    let shut = (open || live(now_us) && wants(gun).is_some()) && weapon == gun;
+    let pulled = pulled(now_us) && ON_FOOT.load(Ordering::Relaxed);
+    let held = still_held(HELD.load(Ordering::Relaxed), weapon, shut, pulled);
+    HELD.store(held, Ordering::Relaxed);
+    let keeps = held != 0 && !shut;
+    if keeps && !KEEPS.load(Ordering::Relaxed) {
+        KEPT.fetch_add(1, Ordering::Relaxed);
+    }
+    KEEPS.store(keeps, Ordering::Relaxed);
+    if shut || keeps {
         GAME_NO_FIRE
     } else {
         0
@@ -433,25 +505,92 @@ pub fn flags(now_us: u64) -> u32 {
 pub fn note() -> alloc::string::String {
     let on = |b: bool| if b { "on" } else { "off" };
     alloc::format!(
-        " | each gun's own reload (slide {}, pump {}, bolt {}, loose rounds {}): asked for {} times, done by hand {}",
+        " | each gun's own reload (slide {}, pump {}, bolt {}, loose rounds {}): asked for {} times, done by hand {}; the trigger still held after loading by hand, kept from the game until it was let go of: {} times",
         on(slide_on()),
         on(pump_on()),
         on(bolt_on()),
         on(loose_on()),
         ASKED.load(Ordering::Relaxed),
-        DONE.load(Ordering::Relaxed)
+        DONE.load(Ordering::Relaxed),
+        KEPT.load(Ordering::Relaxed)
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     const AT: Vec3 = Vec3 {
         x: 0.02,
         y: 0.0,
         z: 0.06,
     };
+
+    /// Eased off after a deep pull the gun may fire again, also with a trigger that never comes all the way back.
+    #[test]
+    fn a_trigger_that_rests_a_little_in_does_not_keep_the_gun() {
+        for rest in [0.0, 0.12, 0.2, 0.4] {
+            let (mut f, mut held) = (0, 0);
+            // (the pull, whether the slide is still back, whether the gun is kept from firing)
+            for (pull, shut, kept) in [
+                (rest, false, false),
+                (1.0, true, true),
+                (1.0, false, true),
+                (0.47, false, true),
+                (rest, false, false),
+                (rest, false, false),
+                (1.0, false, false),
+            ] {
+                f = crate::firstshot::finger(f, pull, true);
+                held = still_held(held, 7, shut, matches!(f, 1 | 2));
+                assert_eq!(held != 0, kept, "rest {rest}, pull {pull}");
+            }
+        }
+        // A light pull counts as one until the finger is off; without the light trigger only half way does.
+        assert_eq!(
+            [0.15, 0.25, 0.15, 0.05].map({
+                let mut f = 0;
+                move |p| {
+                    f = crate::firstshot::finger(f, p, true);
+                    f
+                }
+            }),
+            [0, 1, 1, 0]
+        );
+        assert_eq!(crate::firstshot::finger(0, 0.4, false), 0);
+    }
+
+    #[test]
+    fn a_trigger_held_through_loading_by_hand_is_let_go_of_first() {
+        // Each step: no round in the chamber, trigger pulled -> whether the host keeps the trigger.
+        let run = |mut held: u32, gun: u32, steps: &[(bool, bool)]| -> Vec<bool> {
+            let keeps = |(shut, pulled): &(bool, bool)| {
+                held = still_held(held, gun, *shut, *pulled);
+                *shut || held != 0
+            };
+            steps.iter().map(keeps).collect()
+        };
+        let (shut, ready, pull, rest) = (true, false, true, false);
+        // Slide, pump, bolt or barrels done with the trigger held: nothing until it was let go of.
+        let steps = [
+            (shut, pull),
+            (ready, pull),
+            (ready, pull),
+            (ready, rest),
+            (ready, pull),
+        ];
+        assert_eq!(run(0, 7, &steps), [true, true, true, false, false]);
+        // Let go of before it was done: the next pull fires at once.
+        let steps = [(shut, pull), (shut, rest), (ready, pull)];
+        assert_eq!(run(0, 7, &steps), [true, true, false]);
+        // A magazine put in with the trigger held (`loaded_by_hand`), the chamber not empty.
+        let steps = [(ready, pull), (ready, rest), (ready, pull)];
+        assert_eq!(run(7, 7, &steps), [true, false, false]);
+        // Held through the game's own reload, and another gun than the one loaded: as in the game.
+        assert_eq!(run(0, 7, &[(ready, pull); 3]), [false; 3]);
+        assert_eq!(run(7, 8, &[(ready, pull); 3]), [false; 3]);
+    }
 
     #[test]
     fn a_slide_is_drawn_back() {

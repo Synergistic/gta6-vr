@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" width="1200" height="600" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" role="img">
+<title>How one game picture becomes 90 a second in two eyes</title>
+<desc>Top: the game gives about 30 pictures a second and the headset shows 90. In the frames between, the last picture is moved on, so a passing car glides. Bottom: from each picture and its depth, one picture is made for each eye.</desc>
+<rect width="1200" height="600" rx="24" fill="#0f1418"/>
+<rect x="20" y="20" width="1160" height="318" rx="18" fill="#19212a"/>
+<text x="48" y="62" font-size="25" fill="#f2f5f7" text-anchor="start" font-weight="700">Smooth: 30 pictures a second become 90</text>
+<text x="48" y="118" font-size="21" fill="#f2f5f7" text-anchor="start" font-weight="700">The game</text>
+<text x="48" y="144" font-size="18" fill="#a9b6c2" text-anchor="start" font-weight="400">about 30 a second</text>
+<text x="48" y="238" font-size="21" fill="#f2f5f7" text-anchor="start" font-weight="700">Your headset</text>
+<text x="48" y="264" font-size="18" fill="#a9b6c2" text-anchor="start" font-weight="400">90 a second</text>
+<clipPath id="c1"><rect x="250" y="84" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c1)">
+<rect x="250" y="84" width="90" height="64" fill="#2b3946"/>
+<rect x="250" y="127.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M252.7 131.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="259.9" cy="131.4" r="3.6" fill="#0f1418"/>
+<circle cx="276.1" cy="131.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="250" y="84" width="90" height="64" rx="8" fill="none" stroke="#ff7a59" stroke-width="3"/>
+<path d="M295.0 154L295.0 196M301.8 184.9L295.0 196L288.2 184.9" fill="none" stroke="#ff7a59" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M250 286h294" stroke="#ff7a59" stroke-width="5" stroke-linecap="round"/>
+<clipPath id="c2"><rect x="556" y="84" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c2)">
+<rect x="556" y="84" width="90" height="64" fill="#2b3946"/>
+<rect x="556" y="127.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M578.1 131.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="585.3" cy="131.4" r="3.6" fill="#0f1418"/>
+<circle cx="601.5" cy="131.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="556" y="84" width="90" height="64" rx="8" fill="none" stroke="#4fc98a" stroke-width="3"/>
+<path d="M601.0 154L601.0 196M607.8 184.9L601.0 196L594.2 184.9" fill="none" stroke="#4fc98a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M556 286h294" stroke="#4fc98a" stroke-width="5" stroke-linecap="round"/>
+<clipPath id="c3"><rect x="862" y="84" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c3)">
+<rect x="862" y="84" width="90" height="64" fill="#2b3946"/>
+<rect x="862" y="127.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M903.6 131.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="910.8" cy="131.4" r="3.6" fill="#0f1418"/>
+<circle cx="927.0" cy="131.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="862" y="84" width="90" height="64" rx="8" fill="none" stroke="#6cb8ff" stroke-width="3"/>
+<path d="M907.0 154L907.0 196M913.8 184.9L907.0 196L900.2 184.9" fill="none" stroke="#6cb8ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M862 286h294" stroke="#6cb8ff" stroke-width="5" stroke-linecap="round"/>
+<clipPath id="c4"><rect x="250" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c4)">
+<rect x="250" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="250" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M252.7 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="259.9" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="276.1" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="250" y="206" width="90" height="64" rx="8" fill="none" stroke="#ff7a59" stroke-width="3"/>
+<clipPath id="c5"><rect x="352" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c5)">
+<rect x="352" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="352" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M361.2 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="368.4" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="384.6" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="352" y="206" width="90" height="64" rx="8" fill="none" stroke="#ff7a59" stroke-width="3"/>
+<clipPath id="c6"><rect x="454" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c6)">
+<rect x="454" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="454" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M469.7 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="476.9" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="493.1" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="454" y="206" width="90" height="64" rx="8" fill="none" stroke="#ff7a59" stroke-width="3"/>
+<clipPath id="c7"><rect x="556" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c7)">
+<rect x="556" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="556" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M578.1 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="585.3" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="601.5" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="556" y="206" width="90" height="64" rx="8" fill="none" stroke="#4fc98a" stroke-width="3"/>
+<clipPath id="c8"><rect x="658" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c8)">
+<rect x="658" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="658" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M686.6 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="693.8" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="710.0" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="658" y="206" width="90" height="64" rx="8" fill="none" stroke="#4fc98a" stroke-width="3"/>
+<clipPath id="c9"><rect x="760" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c9)">
+<rect x="760" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="760" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M795.1 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="802.3" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="818.5" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="760" y="206" width="90" height="64" rx="8" fill="none" stroke="#4fc98a" stroke-width="3"/>
+<clipPath id="c10"><rect x="862" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c10)">
+<rect x="862" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="862" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M903.6 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="910.8" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="927.0" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="862" y="206" width="90" height="64" rx="8" fill="none" stroke="#6cb8ff" stroke-width="3"/>
+<clipPath id="c11"><rect x="964" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c11)">
+<rect x="964" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="964" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M1012.1 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="1019.3" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="1035.5" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="964" y="206" width="90" height="64" rx="8" fill="none" stroke="#6cb8ff" stroke-width="3"/>
+<clipPath id="c12"><rect x="1066" y="206" width="90" height="64" rx="8"/></clipPath><g clip-path="url(#c12)">
+<rect x="1066" y="206" width="90" height="64" fill="#2b3946"/>
+<rect x="1066" y="249.5" width="90" height="20.5" fill="#3c4b58"/>
+<path d="M1120.5 253.4v-7.2h6.3l4.5 -6.3h9.9l3.6 6.3h6.3v7.2Z" fill="#f5b14c"/>
+<circle cx="1127.7" cy="253.4" r="3.6" fill="#0f1418"/>
+<circle cx="1143.9" cy="253.4" r="3.6" fill="#0f1418"/>
+</g>
+<rect x="1066" y="206" width="90" height="64" rx="8" fill="none" stroke="#6cb8ff" stroke-width="3"/>
+<text x="703.0" y="318" font-size="18" fill="#a9b6c2" text-anchor="middle" font-weight="400">Between two game pictures the last one is moved on, by the game's own depth and motion. The car glides.</text>
+<rect x="20" y="352" width="1160" height="228" rx="18" fill="#19212a"/>
+<text x="48" y="394" font-size="25" fill="#f2f5f7" text-anchor="start" font-weight="700">Deep: one picture becomes two eyes</text>
+<clipPath id="c13"><rect x="60" y="416" width="170" height="106" rx="8"/></clipPath><g clip-path="url(#c13)">
+<rect x="60" y="416" width="170" height="106" fill="#2b3946"/>
+<rect x="60" y="488.1" width="170" height="33.9" fill="#3c4b58"/>
+<path d="M116.1 494.4v-13.6h11.9l8.5 -11.9h18.7l6.8 11.9h11.9v13.6Z" fill="#f5b14c"/>
+<circle cx="129.7" cy="494.4" r="6.8" fill="#0f1418"/>
+<circle cx="160.3" cy="494.4" r="6.8" fill="#0f1418"/>
+<rect x="139.1" y="416" width="11.9" height="106" fill="#e8edf1"/>
+</g>
+<rect x="60" y="416" width="170" height="106" rx="8" fill="none" stroke="#a9b6c2" stroke-width="3"/>
+<text x="145.0" y="548" font-size="18" fill="#a9b6c2" text-anchor="middle" font-weight="400">the game's picture</text>
+<text x="262" y="479.0" font-size="34" fill="#f2f5f7" text-anchor="middle" font-weight="400">+</text>
+<clipPath id="d"><rect x="294" y="416" width="170" height="106" rx="8"/></clipPath><g clip-path="url(#d)"><rect x="294" y="416" width="170" height="106" fill="#0b0f13"/><rect x="294" y="488.1" width="170" height="33.9" fill="#39444e"/><path d="M350.1 494.4h57.8v-14h-12l-7 -12h-19l-8 12h-12Z" fill="#66727d"/><rect x="373.1" y="416" width="11.9" height="106" fill="#fff"/></g><rect x="294" y="416" width="170" height="106" rx="8" fill="none" stroke="#a9b6c2" stroke-width="3"/>
+<text x="379.0" y="548" font-size="18" fill="#a9b6c2" text-anchor="middle" font-weight="400">its depth (white is near)</text>
+<path d="M490 469.0L545 469.0M533.9 462.2L545 469.0L533.9 475.8" fill="none" stroke="#6cb8ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<clipPath id="c14"><rect x="570" y="416" width="170" height="106" rx="8"/></clipPath><g clip-path="url(#c14)">
+<rect x="570" y="416" width="170" height="106" fill="#2b3946"/>
+<rect x="570" y="488.1" width="170" height="33.9" fill="#3c4b58"/>
+<path d="M627.8 494.4v-13.6h11.9l8.5 -11.9h18.7l6.8 11.9h11.9v13.6Z" fill="#f5b14c"/>
+<circle cx="641.4" cy="494.4" r="6.8" fill="#0f1418"/>
+<circle cx="672.0" cy="494.4" r="6.8" fill="#0f1418"/>
+<rect x="661.0" y="416" width="11.9" height="106" fill="#e8edf1"/>
+</g>
+<rect x="570" y="416" width="170" height="106" rx="8" fill="none" stroke="#ff7a59" stroke-width="3"/>
+<text x="655.0" y="548" font-size="18" fill="#f2f5f7" text-anchor="middle" font-weight="400">left eye</text>
+<clipPath id="c15"><rect x="756" y="416" width="170" height="106" rx="8"/></clipPath><g clip-path="url(#c15)">
+<rect x="756" y="416" width="170" height="106" fill="#2b3946"/>
+<rect x="756" y="488.1" width="170" height="33.9" fill="#3c4b58"/>
+<path d="M810.4 494.4v-13.6h11.9l8.5 -11.9h18.7l6.8 11.9h11.9v13.6Z" fill="#f5b14c"/>
+<circle cx="824.0" cy="494.4" r="6.8" fill="#0f1418"/>
+<circle cx="854.6" cy="494.4" r="6.8" fill="#0f1418"/>
+<rect x="823.1" y="416" width="11.9" height="106" fill="#e8edf1"/>
+</g>
+<rect x="756" y="416" width="170" height="106" rx="8" fill="none" stroke="#4fc98a" stroke-width="3"/>
+<text x="841.0" y="548" font-size="18" fill="#f2f5f7" text-anchor="middle" font-weight="400">right eye</text>
+<text x="956" y="438" font-size="18" fill="#a9b6c2" text-anchor="start" font-weight="400">Near things move more</text>
+<text x="956" y="464" font-size="18" fill="#a9b6c2" text-anchor="start" font-weight="400">between the eyes than</text>
+<text x="956" y="490" font-size="18" fill="#a9b6c2" text-anchor="start" font-weight="400">far ones. The game draws</text>
+<text x="956" y="516" font-size="18" fill="#a9b6c2" text-anchor="start" font-weight="400">each picture only once.</text>
+</svg>

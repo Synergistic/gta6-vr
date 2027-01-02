@@ -1,0 +1,13 @@
+# A service of your own user (no root): see README.md.
+[Unit]
+Description=Sends the gamepad paired to this headset to the PC (GTA VI VR)
+
+[Service]
+EnvironmentFile=%h/.config/vivr-headset-pad/env
+ExecStart=/usr/bin/python3 -I %h/.local/share/vivr-headset-pad/headset_pad.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,2 @@
+# Copied to Linux as they are: a unit file with Windows line ends does not work.
+* text eol=lf

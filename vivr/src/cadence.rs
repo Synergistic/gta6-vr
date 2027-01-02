@@ -366,6 +366,15 @@ fn in_hand(m: &impl Memory, base: u64) -> Result<(u64, u32), &'static str> {
         .ok_or("the weapon in the hand has no definition")
 }
 
+/// Where the weapon in the player's right hand is, if it is `hash` (for raising.rs).
+pub(crate) fn weapon_in_hand(hash: u32) -> Option<usize> {
+    if viper_rt::link::game_timestamp() != BUILD {
+        return None;
+    }
+    let (held, now) = in_hand(&Live, viper_rt::link::game_base() as u64).ok()?;
+    (now == hash).then_some(held as usize)
+}
+
 fn hash_of(m: &impl Memory, held: u64) -> Option<u32> {
     let def = m
         .u64(Some(held).filter(|&p| pointer(p))? + DEF)

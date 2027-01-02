@@ -67,7 +67,7 @@ const FEATURE_RR: i32 = 13;
 /// with the jitter in it, depth with 1 at the near plane.
 pub(crate) const FLAG_MV_LOW_RES: i32 = 1 << 1;
 pub(crate) const FLAG_MV_JITTERED: i32 = 1 << 2;
-const FLAG_DEPTH_INVERTED: i32 = 1 << 3;
+pub(crate) const FLAG_DEPTH_INVERTED: i32 = 1 << 3;
 
 pub(crate) static ORIG_CREATE: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static ORIG_RELEASE: AtomicUsize = AtomicUsize::new(0);

@@ -210,7 +210,7 @@ export component Ventana inherits Window {
 
                 Opcion {
                     nombre: Idioma.es ? "Imagen (DLSS)" : "DLSS";
-                    texto: Idioma.es ? "Hacia la derecha se ve más nítido y va a menos fps. Lo recomendado es Equilibrado." : "To the right it looks sharper and runs at fewer fps. Balanced is recommended.";
+                    texto: Idioma.es ? "Hacia la derecha se ve más nítido y va a menos fps. Lo recomendado es Equilibrado. Con Ray Reconstruction encendido en VODKA, el modelo D fue el más tranquilo." : "To the right it looks sharper and runs at fewer fps. Balanced is recommended. With Ray Reconstruction on in VODKA, model D was the calmest.";
                     opciones: root.calidades;
                     elegida: root.calidad;
                     activo: !root.jugando;

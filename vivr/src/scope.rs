@@ -57,6 +57,54 @@ const HELD_US: u64 = 120_000;
 /// The hand's tremble is taken out over this long (s), less the faster the barrel turns.
 const STEADY_S: f32 = 0.12;
 
+/// Whether the eye is at a gun's sights, and the head looks along it; `k`: 1 if it was already.
+fn at_sights(k: usize, eye: Vec3, look: Vec3, muzzle: Vec3, dir: Vec3) -> bool {
+    let to = eye - (muzzle + Vec3::new(0.0, 0.0, OVER_M));
+    let behind = -to.dot(dir);
+    let aside = (to + dir * behind).length();
+    aside < NEAR_M[k] && behind > BEHIND_M[0] && behind < BEHIND_M[1] && look.dot(dir) > ALONG[k]
+}
+
+/// Once it is not at them any more, it still counts for this long (us): the kick of a shot, a tremble.
+const LEFT_US: u64 = 250_000;
+
+/// The eye at the sights of any gun (the host's `stereo_held = "aim"`).
+#[derive(Clone, Copy)]
+pub struct Sights {
+    since_us: u64,
+    seen_us: u64,
+    on: bool,
+}
+
+impl Sights {
+    pub const NEW: Sights = Sights {
+        since_us: 0,
+        seen_us: 0,
+        on: false,
+    };
+
+    /// Each call, with what `Scope::step` takes (`None`: no gun is held).
+    pub fn step(&mut self, now_us: u64, seen: Option<[Vec3; 4]>) -> bool {
+        let there = seen.is_some_and(|all| {
+            let [eye, look, muzzle, dir] = all;
+            all.iter().all(|v| v.is_finite())
+                && dir.length() > 0.5
+                && at_sights(usize::from(self.on), eye, look, muzzle, dir)
+        });
+        if there {
+            if self.since_us == 0 {
+                self.since_us = now_us.max(1);
+            }
+            self.seen_us = now_us;
+            self.on |= now_us.saturating_sub(self.since_us) >= HELD_US;
+        } else {
+            self.since_us = 0;
+            self.on &= seen.is_some() && now_us.saturating_sub(self.seen_us) < LEFT_US;
+        }
+        self.on
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     /// From the eye to where the picture is taken, and along what (world).
@@ -177,14 +225,7 @@ impl Scope {
             return None;
         }
         let k = usize::from(self.on);
-        let to = eye - (muzzle + Vec3::new(0.0, 0.0, OVER_M));
-        let behind = -to.dot(dir);
-        let aside = (to + dir * behind).length();
-        let there = aside < NEAR_M[k]
-            && behind > BEHIND_M[0]
-            && behind < BEHIND_M[1]
-            && look.dot(dir) > ALONG[k];
-        if !there {
+        if !at_sights(k, eye, look, muzzle, dir) {
             self.off();
             return None;
         }
@@ -267,6 +308,26 @@ mod tests {
                 )
                 .is_none());
         }
+    }
+
+    #[test]
+    fn the_eye_at_any_guns_sights_is_told_till_a_moment_after() {
+        let mut s = Sights::NEW;
+        let eye = Vec3::new(0.0, 0.0, 1.68);
+        // A pistol held out, at the eye and then lower.
+        let up = [eye, AHEAD, Vec3::new(0.02, 0.6, 1.62), AHEAD];
+        let low = [eye, AHEAD, Vec3::new(0.1, 0.5, 1.3), AHEAD];
+        assert!(!s.step(1_000_000, Some(low)));
+        assert!(!s.step(1_010_000, Some(up)) && !s.step(1_100_000, Some(up)));
+        assert!(s.step(1_140_000, Some(up)));
+        // The kick of a shot; then it is let down, and it does not start again at once.
+        assert!(s.step(1_150_000, Some(low)) && s.step(1_300_000, Some(up)));
+        assert!(s.step(1_500_000, Some(low)) && !s.step(1_560_000, Some(low)));
+        assert!(!s.step(1_570_000, Some(up)));
+        // Put away: no more at once.
+        assert!(s.step(1_700_000, Some(up)) && !s.step(1_710_000, None));
+        let lost = [eye, AHEAD, Vec3::new(f32::NAN, 0.6, 1.62), AHEAD];
+        assert!(!s.step(1_720_000, Some(lost)) && !s.step(1_900_000, Some(lost)));
     }
 
     #[test]

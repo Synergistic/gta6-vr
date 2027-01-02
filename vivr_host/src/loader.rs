@@ -20,6 +20,8 @@
 //!    handler's first instructions and jumps back into it), with its `<name>.toml` as settings;
 //! 3. writes a `jmp` to a stub (within 2 GB of the game) over the handler's first 7 bytes.
 //!
+//! Before that, the few changes to the game's code the settings ask for are made (`gamefix.rs`).
+//!
 //! Without VIper's game table the runtime uses the 1.0.2.1 addresses: any other build is refused.
 //! `VIPER_VR_LOADER=0` in the environment turns the loader off.
 
@@ -261,6 +263,11 @@ fn check(base: usize) {
     }
     if !looks_like_game || DONE.swap(true, Ordering::SeqCst) {
         return;
+    }
+    if is_game {
+        crate::guarded("the game changes", || {
+            crate::gamefix::game_mapped(base, size as usize, &crate::config::get())
+        });
     }
     if std::panic::catch_unwind(|| attach(base, timestamp, size)).is_err() {
         log!("loader: PANIC while linking the mods: they do not run in this session (the game goes on)");

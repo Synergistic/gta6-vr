@@ -1,6 +1,6 @@
 //! What the player rides and whether the parachute is open, for the host's controls (0.9.177): in
-//! an aircraft the left stick flies and the triggers give power, on a motorbike or a bicycle the
-//! body's lean is the stick's ahead and back, and with the parachute open the triggers brake.
+//! an aircraft the left stick flies and the triggers give power, and with the parachute open
+//! the triggers brake.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
@@ -47,6 +47,16 @@ fn can_read(at: usize, len: usize) -> bool {
 }
 
 /// What the vehicle is (`Other` when it cannot be read).
+/// What tells one vehicle model from another while it is loaded (the model the entity points to;
+/// 0: not read): seats learnt for a model are kept by it (car.rs).
+pub fn model(veh: usize) -> usize {
+    if veh == 0 || !can_read(veh + ENTITY_MODEL, 8) {
+        return 0;
+    }
+    // SAFETY: just checked readable.
+    unsafe { core::ptr::read_volatile((veh + ENTITY_MODEL) as *const usize) }
+}
+
 pub fn of(veh: usize) -> Ride {
     if veh == 0 || !can_read(veh + ENTITY_MODEL, 8) {
         return Ride::Other;
@@ -67,37 +77,11 @@ pub fn of(veh: usize) -> Ride {
     }
 }
 
-/// How far the body leans before it counts, and where the push is whole (m).
-const LEAN_FROM: f32 = 0.06;
-const LEAN_FULL: f32 = 0.20;
-
-/// The left stick's ahead (+) or back (-) for the headset `ahead` metres before its seat place.
-pub fn lean_push(ahead: f32) -> f32 {
-    if !ahead.is_finite() {
-        return 0.0;
-    }
-    let past = ((ahead.abs() - LEAN_FROM) / (LEAN_FULL - LEAN_FROM)).clamp(0.0, 1.0);
-    if ahead < 0.0 {
-        -past
-    } else {
-        past
-    }
-}
-
-static LEAN_ON: AtomicBool = AtomicBool::new(true);
 static FLYING_US: AtomicU64 = AtomicU64::new(0);
 static DUCKED_US: AtomicU64 = AtomicU64::new(0);
 static CHUTE_US: AtomicU64 = AtomicU64::new(0);
 static CHUTE_LOOKED_US: AtomicU64 = AtomicU64::new(0);
 static CHUTE_KNOWN: AtomicU32 = AtomicU32::new(0);
-
-pub fn set_lean(on: bool) {
-    LEAN_ON.store(on, Ordering::Relaxed);
-}
-
-pub fn lean_on() -> bool {
-    LEAN_ON.load(Ordering::Relaxed)
-}
 
 static CHUTE_TURNS: AtomicBool = AtomicBool::new(true);
 
@@ -233,16 +217,6 @@ mod tests {
         // The short way, over the back.
         assert!((come_round(3.1, -3.1, 0.05) - 3.135).abs() < 1e-3);
         assert_eq!(come_round(0.5, 2.0, 0.0), 0.5);
-    }
-
-    #[test]
-    fn the_body_leans_the_bike() {
-        assert_eq!(lean_push(0.05), 0.0);
-        assert_eq!(lean_push(-0.05), 0.0);
-        assert!((lean_push(0.13) - 0.5).abs() < 0.01);
-        assert_eq!(lean_push(0.4), 1.0);
-        assert_eq!(lean_push(-0.4), -1.0);
-        assert_eq!(lean_push(f32::NAN), 0.0);
     }
 
     #[test]

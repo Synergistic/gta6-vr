@@ -56,6 +56,9 @@ pub enum Moved {
     /// for a place where RAX holds nothing (the start of a function that does not take it and
     /// writes it before reading it).
     VmovapsXmm0RipThroughRax(usize),
+    /// The last two bytes are a short `js`. Moved: `jns` over a jump to where it went, so that the
+    /// way on is the jump back that follows. No register and no flag is touched.
+    ShortJsLast,
 }
 
 /// One detoured game function.
@@ -155,6 +158,16 @@ fn original_code(entry: usize, prologue: &[u8], moved: Moved) -> Result<Vec<u8>,
             code.extend_from_slice(&(value as u64).to_le_bytes());
             code.extend_from_slice(&[0xC5, 0xF8, 0x28, 0x00]);
             code.extend_from_slice(&prologue[end..]);
+        }
+        Moved::ShortJsLast => {
+            let n = prologue.len();
+            let [0x78, d] = prologue[n - 2..] else {
+                return Err("no short js at the end of the prologue".into());
+            };
+            let to = (entry + n).wrapping_add(d as i8 as isize as usize);
+            code.extend_from_slice(&prologue[..n - 2]);
+            code.extend_from_slice(&[0x79, JUMP as u8]);
+            code.extend_from_slice(&jump_to(to));
         }
     }
     code.extend_from_slice(&jump_to(entry + prologue.len()));
@@ -336,6 +349,29 @@ mod tests {
         // jmp [rip+0] to the instruction after the moved ones.
         assert_eq!(&code[17..23], &[0xFF, 0x25, 0, 0, 0, 0]);
         assert_eq!(&code[23..], &0x1_4000_1011u64.to_le_bytes());
+    }
+
+    #[test]
+    fn a_short_js_at_the_end_goes_where_it_went() {
+        // push rsi; push rdi; sub rsp, 0x28; cmp dword [rcx+0x10], 0; mov rsi, rcx; js +0x35
+        let prologue = [
+            0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE, 0x78,
+            0x35,
+        ];
+        let entry = 0x1_4000_0000 + 0x44C_CBA0;
+        let code = original_code(entry, &prologue, Moved::ShortJsLast).unwrap();
+        assert_eq!(&code[..13], &prologue[..13]);
+        // jns over the jump to entry + 15 + 0x35.
+        assert_eq!(&code[13..15], &[0x79, 14]);
+        assert_eq!(&code[15..29], &jump_to(entry + 15 + 0x35));
+        assert_eq!(&code[29..], &jump_to(entry + 15));
+        // Backwards, and no js at all.
+        let mut p = prologue;
+        p[14] = 0xF0;
+        let code = original_code(entry, &p, Moved::ShortJsLast).unwrap();
+        assert_eq!(&code[15..29], &jump_to(entry + 15 - 16));
+        p[13] = 0x74;
+        assert!(original_code(entry, &p, Moved::ShortJsLast).is_err());
     }
 
     #[test]

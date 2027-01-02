@@ -103,8 +103,25 @@ impl Cam {
 /// jump in between. (30 m/s at 20 frames a second are 1.5 m, a fast turn of the head 15 degrees.)
 pub(crate) fn same_shot(a: &Cam, b: &Cam) -> bool {
     let dot: f32 = (4..7).map(|k| a.m[k] * b.m[k]).sum();
-    let way: f32 = (12..15).map(|k| (a.m[k] - b.m[k]).powi(2)).sum();
+    let way: f32 = way(&a.m, &b.m).iter().map(|v| v * v).sum();
     dot > 0.95 && way < 2.5 * 2.5
+}
+
+/// The game counts places from a point it keeps near the player: when that moves, every place jumps by this much
+/// (m) east or north from one picture to the next. Seen in recordings of driving (build 1.0.2.1): 31 m one way
+/// where about 1 m the other was driven, five times in 64 m, and the game's motion knows nothing of it.
+const PLACES_JUMP_M: f32 = 32.0;
+
+/// The way from the camera `a` to the camera `b` (`Cam::m`), one picture later, in the world's directions.
+pub(crate) fn way(a: &[f32; 16], b: &[f32; 16]) -> [f32; 3] {
+    std::array::from_fn(|k| {
+        let way = b[12 + k] - a[12 + k];
+        if k < 2 && (way.abs() - PLACES_JUMP_M).abs() < 5.0 {
+            way - PLACES_JUMP_M.copysign(way)
+        } else {
+            way
+        }
+    })
 }
 
 /// Makes the block (once; a fresh mapping is zero-filled). Returns whether it is there.
@@ -159,6 +176,10 @@ pub(crate) fn lookup(count: u32) -> Option<Cam> {
         for (k, v) in m.iter_mut().enumerate() {
             *v = f32::from_bits(rd(24 + k * 4));
         }
+        // (0.5.122) The last of each row is not the camera's: the game leaves there what was in its memory, in
+        // some runs something that is no number (0xFFE1FFDF after the place), and `sane` then refused
+        // every camera of the run.
+        (m[3], m[7], m[11], m[15]) = (0.0, 0.0, 0.0, 1.0);
         let cam = Cam {
             eye: rd(4),
             fov_deg: f32::from_bits(rd(8)),
@@ -194,17 +215,24 @@ const ALIKE: f64 = 0.002;
 /// Frames back from the newest one built that are looked at (the ring has `SLOTS`).
 const BACK: u32 = 5;
 
-/// (0.5.113) How far the engine's `view` is from the camera `m`. `view`: world to view as DLSS gets it
-/// ("WorldToViewMatrix": a point is a row, the view's x is right, y up, z forward).
-fn apart(view: &[f32; 16], m: &[f32; 16]) -> f64 {
+/// (0.5.113) How far the engine's `view` is from the camera `m`: in its turn and in its place. `view`: world to
+/// view as DLSS gets it ("WorldToViewMatrix": a point is a row, the view's x is right, y up).
+///
+/// Its z goes forward or back: larp turns it to go forward only where it makes the reflections from its own rays,
+/// and gives the game's own (right, up, back) elsewhere. Which of the two is in the matrix itself: with back the
+/// three are right-handed.
+fn apart(view: &[f32; 16], m: &[f32; 16]) -> [f64; 2] {
     let v = |i: usize| f64::from(view[i]);
+    let hand = v(0) * (v(5) * v(10) - v(6) * v(9)) - v(1) * (v(4) * v(10) - v(6) * v(8))
+        + v(2) * (v(4) * v(9) - v(5) * v(8));
+    let sign = [1.0, 1.0, if hand > 0.0 { -1.0 } else { 1.0 }];
     // The rows of `m` for the view's x, y and z: right, up, forward.
     let row = |axis: usize| [0, 8, 4][axis];
     let mut turned = 0.0;
     let mut place = [0.0; 3];
     for axis in 0..3 {
         for (k, p) in place.iter_mut().enumerate() {
-            turned += (v(k * 4 + axis) - f64::from(m[row(axis) + k])).powi(2);
+            turned += (sign[axis] * v(k * 4 + axis) - f64::from(m[row(axis) + k])).powi(2);
             *p -= v(12 + axis) * v(k * 4 + axis);
         }
     }
@@ -218,13 +246,14 @@ fn apart(view: &[f32; 16], m: &[f32; 16]) -> f64 {
         };
         off += d * d;
     }
-    turned.sqrt() + off.sqrt()
+    [turned.sqrt(), off.sqrt()]
 }
 
 /// (0.5.113) The frame drawn with the engine's `view`, among the newest ones the mod told of (`newest`:
 /// its count). In a cutscene the game has often built the next frame, which is the other eye's, before
 /// the card gets the upscaling of this one, so the newest frame is not always the one being drawn.
-pub(crate) fn drawn_with(view: &[f32; 16], newest: u32) -> Option<(u32, Cam)> {
+/// `Err`: none of them; how far off the nearest is (its turn and its place), if there is any.
+pub(crate) fn drawn_with(view: &[f32; 16], newest: u32) -> Result<(u32, Cam), Option<[f64; 2]>> {
     pick(
         view,
         (0..BACK).filter_map(|back| {
@@ -235,20 +264,55 @@ pub(crate) fn drawn_with(view: &[f32; 16], newest: u32) -> Option<(u32, Cam)> {
 }
 
 /// The first of `frames` (newest first) that is as near `view` as any.
-fn pick(view: &[f32; 16], frames: impl Iterator<Item = (u32, Cam)>) -> Option<(u32, Cam)> {
-    let mut best: Option<(f64, u32, Cam)> = None;
+fn pick(
+    view: &[f32; 16],
+    frames: impl Iterator<Item = (u32, Cam)>,
+) -> Result<(u32, Cam), Option<[f64; 2]>> {
+    let mut best: Option<([f64; 2], u32, Cam)> = None;
+    let sum = |[turn, place]: [f64; 2]| turn + place;
     for (count, cam) in frames {
         let far = apart(view, &cam.m);
-        if far < SAME_VIEW && best.is_none_or(|(b, ..)| far + ALIKE < b) {
+        if best.is_none_or(|(b, ..)| sum(far) + ALIKE < sum(b)) {
             best = Some((far, count, cam));
         }
     }
-    best.map(|(_, count, cam)| (count, cam))
+    match best {
+        Some((far, count, cam)) if sum(far) < SAME_VIEW => Ok((count, cam)),
+        other => Err(other.map(|(far, ..)| far)),
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A block of our own in place of the mod's (not the named one: a game may be running), with one
+    /// frame's camera in it, and after its rows `rest`, as the game leaves it.
+    pub(crate) fn told(count: u32, c: &Cam, rest: [u32; 4]) {
+        static MADE: std::sync::Once = std::sync::Once::new();
+        MADE.call_once(|| {
+            let block: &'static mut [u32; SIZE / 4] = Box::leak(Box::new([0; SIZE / 4]));
+            BLOCK.store(block.as_mut_ptr() as usize, Ordering::Release);
+        });
+        let slot = BLOCK.load(Ordering::Acquire) + HEAD + (count as usize % SLOTS) * SLOT;
+        // SAFETY: the block just made, which lives for ever; the slot is inside it.
+        let w =
+            |off: usize, v: u32| unsafe { std::ptr::write_volatile((slot + off) as *mut u32, v) };
+        w(4, c.eye);
+        for (off, v) in [(8, c.fov_deg), (12, c.near), (16, c.far), (88, c.aspect)] {
+            w(off, v.to_bits());
+        }
+        w(20, c.pose_seq);
+        for (k, v) in c.m.iter().enumerate() {
+            w(
+                24 + k * 4,
+                if k % 4 == 3 { rest[k / 4] } else { v.to_bits() },
+            );
+        }
+        let [x, y] = c.shift.map(|v| (v * 32767.0).round() as i16 as u16 as u32);
+        w(92, x << 16 | y & 0xFFFE | 1);
+        w(0, count);
+    }
 
     /// Numbers of the game, 30-12-2026: the view DLSS got for a frame of the right eye, and the cameras
     /// the mod wrote for it and for the left eye's.
@@ -301,10 +365,13 @@ mod tests {
         };
         let right = cam(2, -22.199085, 9.805847);
         let left = cam(1, -22.155407, 9.849426);
-        assert!(apart(&view, &right.m) < 0.004, "{}", apart(&view, &right.m));
-        assert!(apart(&view, &left.m) > 0.05);
+        let far = |c: &Cam| apart(&view, &c.m).iter().sum::<f64>();
+        assert!(far(&right) < 0.004, "{}", far(&right));
+        assert!(far(&left) > 0.05);
         let found = |frames: &[(u32, Cam)]| {
-            pick(&view, frames.iter().copied()).map(|(count, c)| (count, c.eye))
+            pick(&view, frames.iter().copied())
+                .ok()
+                .map(|(count, c)| (count, c.eye))
         };
         // The newest frame, the one before it (the game is ahead), and with the head still the newer
         // of two that are the same.
@@ -320,6 +387,116 @@ mod tests {
         turned.m[..3].copy_from_slice(&[0.0, 1.0, 0.0]);
         assert_eq!(found(&[(9, turned)]), None);
         assert_eq!(found(&[]), None);
+    }
+
+    /// Three frames of a recording in which the head turned after a truck (1-1-2027), as the mod told of them,
+    /// with their counts.
+    pub(crate) fn turning() -> [(u32, Cam); 3] {
+        let cam = |count: u32, m: [f32; 9], at: [f32; 3]| {
+            let c = Cam {
+                eye: 0,
+                fov_deg: 91.274666,
+                near: 0.05,
+                far: 10000.0,
+                pose_seq: 498444 + (count - 107919) * 6,
+                m: std::array::from_fn(|i| match (i / 4, i % 4) {
+                    (3, 3) => 1.0,
+                    (_, 3) => 0.0,
+                    (3, k) => at[k],
+                    (r, k) => m[r * 3 + k],
+                }),
+                aspect: 2.454901,
+                shift: [0.0, -0.21216469],
+            };
+            (count, c)
+        };
+        [
+            cam(
+                107921,
+                [
+                    -0.8005301,
+                    0.58955276,
+                    -0.10760646,
+                    -0.5985835,
+                    -0.79531986,
+                    0.09572919,
+                    -0.029144153,
+                    0.14104556,
+                    0.9895741,
+                ],
+                [-27.728838, -12.701607, 3.6821675],
+            ),
+            cam(
+                107923,
+                [
+                    -0.72017866,
+                    0.6831989,
+                    -0.12075555,
+                    -0.69328755,
+                    -0.7152879,
+                    0.08783795,
+                    -0.026364194,
+                    0.14697735,
+                    0.9887884,
+                ],
+                [-27.73906, -12.699611, 3.6818662],
+            ),
+            cam(
+                107924,
+                [
+                    -0.678533,
+                    0.7235729,
+                    -0.12663037,
+                    -0.7341354,
+                    -0.67390835,
+                    0.08302303,
+                    -0.025264047,
+                    0.1492977,
+                    0.98846954,
+                ],
+                [-27.74383, -12.698864, 3.6816223],
+            ),
+        ]
+    }
+
+    /// The view larp gives for a frame: places counted from the world's middle, and z back (the game's own
+    /// camera) or forward (with reflections from larp's own rays).
+    pub(crate) fn given(c: &Cam, forward: bool) -> [f32; 16] {
+        let m = c.m.map(f64::from);
+        // (Whole tiles, as in the game.)
+        let at = [m[12] - 2336.0, m[13] - 5504.0, m[14]];
+        let axes = [(0, 1.0), (8, 1.0), (4, if forward { 1.0 } else { -1.0 })];
+        std::array::from_fn(|i| match (i / 4, i % 4) {
+            (3, 3) => 1.0,
+            (_, 3) => 0.0,
+            (3, axis) => {
+                let (row, by) = axes[axis];
+                -(0..3).map(|k| at[k] * by * m[row + k]).sum::<f64>() as f32
+            }
+            (k, axis) => (axes[axis].1 * m[axes[axis].0 + k]) as f32,
+        })
+    }
+
+    /// In play every view was "not known": its z goes back there.
+    #[test]
+    fn the_frame_drawn_is_found_with_z_back_or_forward() {
+        let all = turning();
+        let newest_first = || all.iter().rev().copied();
+        for forward in [false, true] {
+            for (count, c) in &all {
+                let view = given(c, forward);
+                let [turn, place] = apart(&view, &c.m);
+                assert!(turn < 1e-5 && place < 0.004, "{turn} {place}");
+                let found = pick(&view, newest_first()).map(|(n, c)| (n, c.pose_seq));
+                assert_eq!(found, Ok((*count, c.pose_seq)), "forward {forward}");
+                // Not told of: how far off the nearest is, here by the head's turn.
+                let others = newest_first().filter(|(n, _)| n != count);
+                let Err(Some([turn, place])) = pick(&view, others).map(|(n, _)| n) else {
+                    panic!("{count} is another's");
+                };
+                assert!(turn > 0.05 && place < 0.03, "{turn} {place}");
+            }
+        }
     }
 
     #[test]
@@ -375,6 +552,11 @@ mod tests {
         assert!(same_shot(&c, &moved([0.064, 1.5, 0.0], false)));
         assert!(!same_shot(&c, &moved([0.064, 0.0, 0.0], true)));
         assert!(!same_shot(&c, &moved([0.0, 4.0, 0.0], false)));
+        // The point the game counts from moved on, in a car at 1 m a picture.
+        assert!(same_shot(&c, &moved([-31.1, 0.5, 0.0], false)));
+        assert!(same_shot(&c, &moved([0.4, 32.9, 0.0], false)));
+        assert!(!same_shot(&c, &moved([0.0, 27.5, 0.0], false)));
+        assert!(!same_shot(&c, &moved([0.0, 0.0, 32.0], false)));
         assert!(!same_shot(&c, &moved([f32::NAN; 3], false)));
     }
 }

@@ -46,6 +46,10 @@ const HISTORY: usize = 512;
 /// The mod clamps the field of view it is asked for to this (degrees).
 const GAME_FOV_MIN: f32 = 60.0;
 const GAME_FOV_MAX: f32 = 120.0;
+/// (0.5.119) `view_top`. The mod leaves out a shift under 0.01; and so many pictures in a row without the
+/// shift asked for mean that the mod does not do it.
+const TOP_LEAST: f32 = 0.012;
+const TOP_WITHOUT_MOST: u32 = 60;
 /// Pictures in a row that must agree before the view changes between VR and the flat screen.
 const MODE_STREAK: u32 = 3;
 const STATS_EVERY: Duration = Duration::from_secs(10);
@@ -147,6 +151,12 @@ api! {
     stop_haptic_feedback: StopHapticFeedback = "xrStopHapticFeedback",
 }
 
+#[path = "xr_between.rs"]
+mod between;
+#[path = "xr_eyes.rs"]
+mod eyes;
+#[path = "xr_held.rs"]
+mod held;
 #[path = "xr_input.rs"]
 mod input;
 
@@ -215,6 +225,10 @@ struct Runtime {
     name: String,
     /// The Touch controllers' actions (none: switched off, or the runtime refused them).
     input: Option<input::Input>,
+    /// (0.5.121) The gaze's action, or why there is none.
+    eyes: Result<eyes::Eyes, String>,
+    /// (Not in `Api`: nothing else needs it.)
+    system_properties: Option<pfn::GetSystemProperties>,
 }
 
 impl Runtime {
@@ -335,11 +349,29 @@ impl Runtime {
             );
         }
         let mut frame = frame_wanted && frame_listed;
-        let all_names = [
-            xr::KHR_D3D12_ENABLE_EXTENSION_NAME.as_ptr() as *const c_char,
-            input::FRAME_EXTENSION.as_ptr(),
-        ];
-        let names = &all_names[..if frame { 2 } else { 1 }];
+        // (0.5.121) Where the eyes look: asked for only when `dlss_center` uses it now, and the runtime has it.
+        let mut eyes = if !crate::gaze::wanted(&config::get()) {
+            log!("headset: eye tracking is not asked for (only with dlss_center over 0 and dlss_center_follow = \"eyes\" as the game starts)");
+            Err("it was not asked for when the game started: start it again".to_string())
+        } else if extensions
+            .iter()
+            .take(count as usize)
+            .any(|e| c_name(&e.extension_name).as_bytes() == eyes::EXTENSION.to_bytes())
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "the runtime has no {}",
+                eyes::EXTENSION.to_string_lossy()
+            ))
+        };
+        let mut names = vec![xr::KHR_D3D12_ENABLE_EXTENSION_NAME.as_ptr() as *const c_char];
+        if frame {
+            names.push(input::FRAME_EXTENSION.as_ptr());
+        }
+        if eyes.is_ok() {
+            names.push(eyes::EXTENSION.as_ptr());
+        }
         let mut create_info = xr::InstanceCreateInfo {
             ty: xr::StructureType::INSTANCE_CREATE_INFO,
             next: std::ptr::null(),
@@ -358,6 +390,15 @@ impl Runtime {
         };
         let mut instance = xr::Instance::NULL;
         let mut made = create(&create_info, &mut instance);
+        if eyes.is_ok() && made.into_raw() < 0 {
+            let name = eyes::EXTENSION.to_string_lossy();
+            log!("headset: xrCreateInstance with {name}: {made:?}; trying again without it");
+            eyes = Err(format!("the runtime does not enable {name}"));
+            // (The last one.)
+            create_info.enabled_extension_count -= 1;
+            instance = xr::Instance::NULL;
+            made = create(&create_info, &mut instance);
+        }
         if frame && made.into_raw() < 0 {
             // A listed extension that cannot be enabled must not cost the headset.
             log!(
@@ -417,11 +458,20 @@ impl Runtime {
         } else {
             None
         };
+        let eyes = eyes.and_then(|()| eyes::Eyes::new(&api));
+        let system_properties = eyes.is_ok().then(|| {
+            let mut f: Option<pfn::VoidFunction> = None;
+            let r = gipa(instance, c"xrGetSystemProperties".as_ptr(), &mut f);
+            f.filter(|_| r == xr::Result::SUCCESS)
+                .map(|f| std::mem::transmute::<pfn::VoidFunction, pfn::GetSystemProperties>(f))
+        });
         Ok(Runtime {
             api,
             manifest: manifest_path.to_path_buf(),
             name,
             input,
+            eyes,
+            system_properties: system_properties.flatten(),
         })
     }
 
@@ -447,9 +497,46 @@ impl Drop for Runtime {
             if let Some(input) = self.input.take() {
                 input.destroy(&self.api);
             }
+            if let Ok(eyes) = &self.eyes {
+                eyes.destroy(&self.api);
+            }
             (self.api.destroy_instance)(self.api.instance);
         }
     }
+}
+
+/// What the log last said of the gaze.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GazeSaid {
+    /// It is not asked for.
+    Unasked,
+    /// Asked for: nothing said yet.
+    Nothing,
+    /// There is none in this session.
+    Never,
+    /// It has been asked for, and has not come.
+    Waiting,
+    On,
+    Lost,
+}
+
+/// A gaze that is away for this long is said to be (a blink is not).
+const GAZE_AWAY: Duration = Duration::from_secs(3);
+/// Lines about it in a session: eyes that come and go must not fill the log.
+const GAZE_LINES: u32 = 20;
+
+/// The gaze in one session.
+struct Gaze {
+    set: Option<xr::ActionSet>,
+    space: Option<xr::Space>,
+    /// The runtime's word for this headset.
+    offered: Option<bool>,
+    said: GazeSaid,
+    lines: u32,
+    /// The last time it was there (or was first asked for).
+    there: Instant,
+    /// (0.5.136) The sharp spot is being lined up: the dot is shown.
+    lining: Option<crate::lineup::Run>,
 }
 
 // --- Hotkeys -------------------------------------------------------------------------------------------
@@ -624,6 +711,8 @@ struct Shown {
     eye_poses: Option<[Option<Pose>; 2]>,
     /// The VRP1 sequence of `pose`, for the marks of the same frame.
     pose_seq: u32,
+    /// (`marks_behind`) The rings of light and the wires are in the two eyes' pictures, so they are no layer over them.
+    rings_in: bool,
     /// (0.5.47) It is what is seen in a rifle's scope: where that is shown.
     scope: Option<crate::marks::Mark>,
 }
@@ -664,6 +753,61 @@ struct Stats {
     ui_pictures: u32,
     ui_frames: u32,
     ui_copies: u64,
+    /// (0.5.116) Where the headset loop's time goes, each as a sum and the most (microseconds):
+    /// waiting for the headset (xrWaitFrame), on the game's picture (`take_picture`) and in
+    /// xrEndFrame; and the frames that came more than a period and a half after the one before.
+    loop_wait: [u64; 2],
+    loop_picture: [u64; 2],
+    loop_end: [u64; 2],
+    loop_long: u32,
+    /// (0.5.116) `ready_pictures`: headset frames that kept the last picture because the card had
+    /// not finished the new one; pictures shown one late (the one before the newest); and pictures
+    /// taken unfinished after `READY_WAIT`.
+    ready_waits: u32,
+    ready_older: u32,
+    ready_forced: u32,
+}
+
+/// (0.5.116) `ready_pictures`: a new picture the card has not finished is taken all the same once
+/// no picture was shown for this long (a fence that never moves must not stop the pictures).
+const READY_WAIT: Duration = Duration::from_millis(150);
+
+/// What `pick` found.
+enum Picked<'a> {
+    /// The picture to show now, and whether it is the one before the newest.
+    Show(&'a Frame, bool),
+    /// A new picture is there, but the card has not finished it.
+    NotYet,
+    /// Nothing new.
+    Nothing,
+}
+
+/// (0.5.116) The picture to show after the one with the serial `last`: the newest, or with
+/// `ready` (`ready_pictures`) the newest whose copy the card has finished (`done`: how far the
+/// present side's fence got). `force`: the newest even unfinished.
+fn pick(shared: &capture::Shared, last: u64, ready: bool, done: u64, force: bool) -> Picked<'_> {
+    let of = |f: &Option<Frame>| f.as_ref().map(|f| (f.serial, f.fence_value));
+    let which = cuts::pick(
+        of(&shared.latest),
+        of(&shared.previous),
+        last,
+        ready,
+        done,
+        force,
+    );
+    match (which, shared.latest.as_ref(), shared.previous.as_ref()) {
+        (cuts::Pick::Newest, Some(f), _) => Picked::Show(f, false),
+        (cuts::Pick::Before, _, Some(f)) => Picked::Show(f, true),
+        (cuts::Pick::NotYet, _, _) => Picked::NotYet,
+        _ => Picked::Nothing,
+    }
+}
+
+/// Adds `d` to a sum and keeps the most (microseconds).
+fn timed(into: &mut [u64; 2], d: std::time::Duration) {
+    let us = d.as_micros() as u64;
+    into[0] += us;
+    into[1] = into[1].max(us);
 }
 
 struct Session<'a> {
@@ -709,6 +853,8 @@ struct Session<'a> {
     /// `marks_failed`: it cannot be).
     marks: crate::marks::Marks,
     marks_chain: Option<xr::Swapchain>,
+    /// For the log: the last pictures of a ring.
+    ring_ends: crate::marks::Ends,
     marks_failed: bool,
     /// (0.5.47) The scope's black frame with its cross, made the first time (`Some(None)`: it
     /// cannot be).
@@ -716,12 +862,17 @@ struct Session<'a> {
     wrist_shown: bool,
     /// (`ui_dash`) The radar is on the dash, for the log.
     dash_shown: bool,
+    /// (`ui_games`) The panel is whole for a lock or the wires, for the log.
+    games_shown: bool,
     /// Where the panel floats (follows the head lazily), and when it was last placed.
     ui_follow: math::LazyFollow,
     ui_placed_at: Option<Instant>,
     /// The distance between the eyes, metres, as the runtime last said.
     ipd: f32,
     shown: Option<Shown>,
+    /// (0.5.125) `move_between` (xr_between.rs).
+    between: between::Between,
+    blink: crate::blink::Blink,
     last_serial: u64,
     history: Vec<(u32, Pose)>,
     head: Option<Pose>,
@@ -736,8 +887,16 @@ struct Session<'a> {
     lens: bool,
     lens_times: u32,
     turns: bool,
+    /// (0.5.119) `view_top`: the shift up asked of the game now, the pictures in a row that came without
+    /// it, the setting it was given up at, and that a picture came with it (for the log).
+    top_asked: Option<f32>,
+    top_without: u32,
+    top_refused: Option<f32>,
+    top_drawn: bool,
     /// (0.5.52) Wider while the head turns (`square_turn_ms`).
     turn_wide: crate::turnwide::TurnWide,
+    /// `head_lead`, and how late the pictures are.
+    lead: crate::headlead::Lead,
     pose_published: bool,
     last_head_seq: u32,
     /// (0.5.18) The head pose given to the game, smoothed (`head_filter`).
@@ -746,6 +905,8 @@ struct Session<'a> {
     /// and when it was last moved.
     aim_shift: f32,
     aim_at: Option<Instant>,
+    /// `stereo_held`: what is done for the gun in the hand now, by degrees.
+    held: held::HeldNow,
     frame_no: u32,
     /// Showing the picture around the head (else the flat screen), and for how many pictures in
     /// a row the mod has said otherwise.
@@ -767,7 +928,10 @@ struct Session<'a> {
     rumble_cuts: u32,
     /// The spaces that follow the two controllers (left, right), and whether the hands were
     /// published (to say once when they go).
+    gaze: Gaze,
     hand_spaces: Option<[xr::Space; 2]>,
+    /// (0.5.127) The hands given to the game, steadied (`hand_steady`).
+    steady: crate::steady::Hands,
     hands_published: bool,
     hands_seen: bool,
     stats: Stats,
@@ -944,14 +1108,18 @@ impl<'a> Session<'a> {
             wrist_hand: None,
             marks: Default::default(),
             marks_chain: None,
+            ring_ends: Default::default(),
             marks_failed: false,
             scope_chain: None,
             wrist_shown: false,
             dash_shown: false,
+            games_shown: false,
             ui_follow: math::LazyFollow::default(),
             ui_placed_at: None,
             ipd: 0.0,
             shown: None,
+            between: Default::default(),
+            blink: Default::default(),
             last_serial: 0,
             history: vec![(0, Pose::IDENTITY); HISTORY],
             head: None,
@@ -961,12 +1129,18 @@ impl<'a> Session<'a> {
             lens: false,
             lens_times: 0,
             turns: false,
+            top_asked: None,
+            top_without: 0,
+            top_refused: None,
+            top_drawn: false,
             turn_wide: crate::turnwide::TurnWide::default(),
+            lead: crate::headlead::Lead::new(),
             pose_published: false,
             last_head_seq: 0,
             head_filter: crate::headfilter::HeadFilter::default(),
             aim_shift: 0.0,
             aim_at: None,
+            held: held::HeldNow::default(),
             frame_no: 0,
             vr: false,
             streak: 0,
@@ -981,7 +1155,17 @@ impl<'a> Session<'a> {
             rumble_limit: Default::default(),
             guns: Default::default(),
             rumble_cuts: 0,
+            gaze: Gaze {
+                set: None,
+                space: None,
+                offered: None,
+                said: GazeSaid::Unasked,
+                lines: 0,
+                there: now,
+                lining: None,
+            },
             hand_spaces: None,
+            steady: Default::default(),
             hands_published: false,
             hands_seen: false,
             stats: Stats::default(),
@@ -1017,9 +1201,13 @@ impl<'a> Session<'a> {
         )?;
         formats.truncate(count as usize);
         session.formats = formats;
+        let eyes = rt.eyes.as_ref().ok();
+        // (A session takes its action sets in one call, so the eyes' goes with the controllers'.)
+        let mut attached = false;
         if let Some(input) = &rt.input {
-            match input.attach(api, handle) {
-                Ok(()) => {
+            match input.attach(api, handle, eyes.map(|e| e.set)) {
+                Ok(with_eyes) => {
+                    attached = with_eyes;
                     session.controllers = true;
                     match input.spaces(api, handle) {
                         Ok(spaces) => session.hand_spaces = Some(spaces),
@@ -1029,6 +1217,15 @@ impl<'a> Session<'a> {
                 Err(e) => {
                     log!("headset: the Quest controllers cannot be read in this session: {e}")
                 }
+            }
+        } else if let Some(e) = eyes {
+            attached = input::attach(api, handle, &[e.set]).is_ok();
+        }
+        if let Some(e) = eyes.filter(|_| attached) {
+            session.gaze.offered = eyes::offered(rt.system_properties, api.instance, system);
+            match e.space(api, handle) {
+                Ok(space) => (session.gaze.set, session.gaze.space) = (Some(e.set), Some(space)),
+                Err(e) => log!("headset: the gaze cannot be placed in this session: {e}"),
             }
         }
 
@@ -1084,6 +1281,7 @@ impl<'a> Session<'a> {
                     .cast::<xr::EventDataReferenceSpaceChangePending>();
                 if changed.session.into_raw() == self.handle.into_raw() {
                     self.no_position_until = Some(Instant::now() + Duration::from_secs(1));
+                    crate::gaze::forget();
                     log!(
                         "headset: the reference space changed (recentred): {:?}; the head's position is not given to the mod for 1 s",
                         changed.reference_space_type
@@ -1157,6 +1355,7 @@ impl<'a> Session<'a> {
         capture::WANT_FRAMES.store(false, Ordering::Relaxed);
         depth::XR_WANTS.store(false, Ordering::Relaxed);
         crate::center::AROUND.store(false, Ordering::Relaxed);
+        crate::gaze::forget();
         if self.pose_published {
             self.pose_published = false;
             shm::unpublish_pose();
@@ -1199,9 +1398,42 @@ impl<'a> Session<'a> {
     // --- One headset frame ---
 
     unsafe fn locate_head(&self, time: xr::Time) -> Result<(Option<Pose>, bool), String> {
+        self.locate_head_with(time, std::ptr::null_mut())
+    }
+
+    /// The same, and how the head turns then (radians a second, in the space of its poses), if the runtime says.
+    unsafe fn locate_turning(
+        &self,
+        time: xr::Time,
+    ) -> Result<(Option<Pose>, bool, Option<[f32; 3]>), String> {
+        let mut speed = xr::SpaceVelocity {
+            ty: xr::StructureType::SPACE_VELOCITY,
+            next: std::ptr::null_mut(),
+            velocity_flags: xr::SpaceVelocityFlags::EMPTY,
+            linear_velocity: xr::Vector3f::default(),
+            angular_velocity: xr::Vector3f::default(),
+        };
+        let (pose, placed) = self.locate_head_with(time, (&raw mut speed).cast())?;
+        let valid =
+            speed.velocity_flags.into_raw() & xr::SpaceVelocityFlags::ANGULAR_VALID.into_raw() != 0;
+        let w = speed.angular_velocity;
+        let turns = [w.x, w.y, w.z];
+        Ok((
+            pose,
+            placed,
+            (valid && turns.iter().all(|v| v.is_finite())).then_some(turns),
+        ))
+    }
+
+    /// `next`: what else the runtime is to say of it (null, or a structure that lives for the call).
+    unsafe fn locate_head_with(
+        &self,
+        time: xr::Time,
+        next: *mut c_void,
+    ) -> Result<(Option<Pose>, bool), String> {
         let mut location = xr::SpaceLocation {
             ty: xr::StructureType::SPACE_LOCATION,
-            next: std::ptr::null_mut(),
+            next,
             location_flags: xr::SpaceLocationFlags::EMPTY,
             pose: IDENTITY,
         };
@@ -1307,7 +1539,7 @@ impl<'a> Session<'a> {
         if wanted > 0.0 {
             // What the mod will set: it clamps the same way.
             self.game_fov_deg = wanted.clamp(GAME_FOV_MIN, GAME_FOV_MAX);
-            let half_v = self.game_fov_deg.to_radians() * 0.5;
+            let mut half_v = self.game_fov_deg.to_radians() * 0.5;
             // (0.5.51) As wide as the eyes see (vivr 0.9.190 takes the shape from here). Only with
             // the picture around the head and the interface out of it (it is made for the whole
             // picture and would be squeezed): from when its panel is seen until the flat screen.
@@ -1320,11 +1552,32 @@ impl<'a> Session<'a> {
                 && cfg.ui_panel
                 && (self.square_ok || crate::titleui::panel_shown())
                 && crate::cam::ready();
-            let square = eyes
-                .filter(|_| cfg.square_view && self.square_ok && !cfg.fov_horizontal)
-                .and_then(|e| {
-                    math::square_aspect(e.side, half_v.tan(), cfg.square_margin, 16.0 / 9.0)
-                });
+            let shape_of = |tv: f32, widest: f32| {
+                eyes.filter(|_| cfg.square_view && self.square_ok && !cfg.fov_horizontal)
+                    .and_then(|e| math::square_aspect(e.side, tv, cfg.square_margin, widest))
+            };
+            // (0.5.119) Without the top of it (`view_top`): up, down, and the shape of what is left.
+            let cut = if self.top_ok(cfg) {
+                math::cut_top(half_v.tan(), cfg.view_top)
+                    .filter(|(_, tv)| 2.0 * tv.atan().to_degrees() > GAME_FOV_MIN)
+                    .and_then(|(up, tv)| {
+                        shape_of(tv, math::WIDEST_CUT).map(|s| (up, half_v.tan(), tv, s))
+                    })
+            } else {
+                None
+            };
+            let square = match cut {
+                Some((_, _, tv, shape)) => {
+                    half_v = tv.atan();
+                    self.game_fov_deg = 2.0 * half_v.to_degrees();
+                    Some(shape)
+                }
+                None => shape_of(half_v.tan(), 16.0 / 9.0),
+            };
+            if cfg.view_top >= 1.0 {
+                (self.top_refused, self.top_drawn) = (None, false);
+            }
+            self.top_asked = cut.map(|(up, down, ..)| (up - down) / (up + down));
             if (square.unwrap_or(0.0) - self.square).abs() > 0.02 {
                 self.square = square.unwrap_or(0.0);
                 log!(
@@ -1338,6 +1591,10 @@ impl<'a> Session<'a> {
                 .filter(|_| square.is_some() && self.lens_ok(cfg))
                 .and_then(|e| math::EyeView::of(e.each[0], e.each[1]))
                 .map(|v| v.times(cfg.square_margin, cfg.fov_margin))
+                .map(|v| math::EyeView {
+                    up: cut.map_or(v.up, |_| v.up * cfg.view_top),
+                    ..v
+                })
                 .filter(|v| (GAME_FOV_MIN..GAME_FOV_MAX).contains(&v.fov_deg()));
             if lens.is_some() != self.lens {
                 self.lens = lens.is_some();
@@ -1357,14 +1614,18 @@ impl<'a> Session<'a> {
             }
             // (0.5.52) Wider while the head turns: the picture must still cover the eyes when it
             // gets to them. (Not in the log above: it would be a line at each turn.)
+            self.turn_wide.need = cfg.square_turn_need;
             let shape = match (square, eyes) {
                 _ if lens.is_some() => 16.0 / 9.0,
                 (Some(usual), Some(Eyes { side, .. })) => {
                     let tv = half_v.tan();
+                    // (0.5.116) With a view narrower than the eyes' (`square_margin` under 1) a
+                    // turn widens it by the turn alone, not out to all the eyes see: the edge of
+                    // the picture stays where the player put it.
                     let shape = self.turn_wide.step(
                         head,
                         at.as_nanos(),
-                        side,
+                        side.min(usual * tv),
                         usual * tv,
                         cfg.square_turn_ms,
                     ) / tv;
@@ -1376,7 +1637,10 @@ impl<'a> Session<'a> {
                 }
             };
             let half_h = (half_v.tan() * shape).atan();
-            fov = [-half_h, half_h, half_v, -half_v];
+            fov = match cut {
+                Some((up, down, ..)) => [-half_h, half_h, up.atan(), -down.atan()],
+                None => [-half_h, half_h, half_v, -half_v],
+            };
             flags |= shm::FLAG_FOV;
             // (0.5.107) Of each eye, only what it sees.
             if let (Some(v), Some(Eyes { side, .. })) = (lens, eyes) {
@@ -1434,6 +1698,17 @@ impl<'a> Session<'a> {
         } else {
             self.head_filter.reset();
         }
+        // `head_lead`: a turning head as it will be when the picture is seen. Remembered as the pose of the
+        // picture too, so it is sent with the very pose it was drawn with. (With `head_filter` as well: what the
+        // lead adds comes on top of the smoothed pose.)
+        let plain = pose;
+        let mut led = pose.q;
+        if head.is_some() {
+            led = self.lead.turn(pose.q);
+        }
+        if cfg.head_lead.turn() {
+            pose.q = led;
+        }
         self.frame_no = self.frame_no.wrapping_add(1);
         let seq = shm::publish_pose(&shm::PoseSample {
             flags,
@@ -1448,6 +1723,12 @@ impl<'a> Session<'a> {
         self.last_head_seq = seq;
         if seq != 0 && head.is_some() {
             self.history[(seq as usize >> 1) % HISTORY] = (seq, pose);
+            self.lead
+                .given(seq, plain, led, placed && !hold, Instant::now());
+            crate::burst::head(seq, pose);
+            if crate::gaze::wanted(cfg) {
+                crate::gaze::head(seq, pose.q);
+            }
         }
         self.head = head;
     }
@@ -1468,12 +1749,63 @@ impl<'a> Session<'a> {
             && !self.markers.open()
     }
 
+    /// (0.5.119) The top of the view can be left out now (`view_top`): the mod knows how. Not with the weapon
+    /// wheel or the markers open, where the game goes by the picture's middle, nor in a scene or the
+    /// game's menu, whose pictures are not the headset's own view and get no shift.
+    fn top_ok(&self, cfg: &Config) -> bool {
+        cfg.view_top < 1.0
+            && self.top_refused != Some(cfg.view_top)
+            && crate::cam::knows_shift()
+            && !shm::scene()
+            && !shm::game_paused()
+            && !crate::pad::weapon_wheel()
+            && !self.markers.open()
+    }
+
+    /// (0.5.119) What a picture of the headset's own view says of the shift asked for: a mod that knows
+    /// of shifts but not of one for both eyes draws without, and then black shows at the bottom too.
+    fn top_seen(&mut self, cfg: &Config, frame: &Frame) {
+        let Some(asked) = self.top_asked.filter(|s| s.abs() > TOP_LEAST) else {
+            self.top_without = 0;
+            return;
+        };
+        let ours = frame.cam.is_some_and(|c| c.aspect > 0.0)
+            && (frame.fov_deg - self.game_fov_deg).abs() < cuts::SAME_FOV_DEG;
+        if !ours {
+            return;
+        }
+        if (frame.shift[1] - asked).abs() < 0.01 {
+            self.top_without = 0;
+            if !self.top_drawn {
+                self.top_drawn = true;
+                log!(
+                    "headset: view_top {}: the game draws without the top of the view (shift {:.3}, {:.1} degrees high, shape {:.3})",
+                    cfg.view_top, frame.shift[1], frame.fov_deg, frame.aspect
+                );
+            }
+        } else if frame.shift[1] == 0.0 {
+            self.top_without += 1;
+            if self.top_without >= TOP_WITHOUT_MOST {
+                self.top_refused = Some(cfg.view_top);
+                self.top_without = 0;
+                log!("headset: view_top is not used: the pictures come without the shift (it needs a newer vivr.dll); the whole height is drawn again");
+            }
+        }
+    }
+
     fn pose_of(&self, seq: u32) -> Option<Pose> {
         if seq == 0 {
             return None;
         }
         let (stored, pose) = self.history[(seq as usize >> 1) % HISTORY];
         (stored == seq).then_some(pose)
+    }
+
+    /// `head_lead` for the place: where the head is in this headset frame, if the headset knows.
+    fn place_now(&self) -> Option<[f32; 3]> {
+        self.lead
+            .place()
+            .filter(|_| config::get().head_lead.place())
     }
 
     fn hotkeys(&mut self, cfg: &Config) {
@@ -1580,7 +1912,12 @@ impl<'a> Session<'a> {
             return Ok(None);
         };
         let api = &self.rt.api;
-        let touch = input.read(api, self.handle)?;
+        let mut eyes = self.gaze.set.filter(|_| crate::gaze::wanted(cfg));
+        let with_eyes = eyes.is_some();
+        let touch = input.read(api, self.handle, &mut eyes)?;
+        if with_eyes && eyes.is_none() {
+            self.gaze.set = None;
+        }
         if touch.is_some() && !self.controllers_seen {
             self.controllers_seen = true;
             log!("headset: the Quest controllers are in use: they now act as the game's pad 1");
@@ -1592,6 +1929,7 @@ impl<'a> Session<'a> {
         // the session ends: a pad that comes and goes would pause the game.
         let now_ms = self.started.elapsed().as_millis() as u64;
         let (left_free, at_belt) = (crate::pad::left_free(), crate::pad::at_belt());
+        self.mapper.down_is_menus = crate::pad::down_is_menus();
         let mapped = touch
             .map(|t| crate::padmap::Touch {
                 left_free: left_free && t.left_trigger < 0.3,
@@ -1653,8 +1991,184 @@ impl<'a> Session<'a> {
         Ok(touch)
     }
 
-    /// Publishes where the two controllers are at `time` (the head's time), for the mod's arms.
-    unsafe fn publish_hands(&mut self, touch: Option<Touch>, time: xr::Time) {
+    /// (0.5.136) While the player lines up the sharp spot (lineup.rs): reads the gaze in the head's own space, the
+    /// head and the eyes of the same moment. After `read_gaze` in the same frame, which synced the action.
+    unsafe fn line_up(&mut self, time: xr::Time) {
+        use crate::lineup;
+        if !lineup::busy() {
+            self.gaze.lining = None;
+            return;
+        }
+        let now = Instant::now();
+        if lineup::begins(now) {
+            self.ensure_marks();
+            self.gaze.lining = Some(lineup::Run::new(now));
+        }
+        let focused = self.state == xr::SessionState::FOCUSED;
+        let seen = (self.gaze.space.filter(|_| focused))
+            .and_then(|space| eyes::look(&self.rt.api, space, self.view, time));
+        let end = match &mut self.gaze.lining {
+            Some(_) if self.marks_chain.is_none() => Some(lineup::End::NoDot),
+            Some(run) => run.step(seen, now),
+            // (Begun in a session that is over.)
+            None => lineup::busy().then_some(lineup::End::NoDot),
+        };
+        if let Some(end) = end {
+            self.gaze.lining = None;
+            lineup::ends(end);
+        }
+    }
+
+    /// (0.5.121) Reads where the eyes look, for the box of `dlss_center`, and says in the log whether it comes
+    /// (never where to). After `read_controllers` in the same frame.
+    unsafe fn read_gaze(&mut self, cfg: &Config, time: xr::Time) {
+        use crate::gaze;
+        let now = Instant::now();
+        if !crate::gaze::wanted(cfg) {
+            if self.gaze.said != GazeSaid::Unasked {
+                self.gaze.said = GazeSaid::Unasked;
+                gaze::forget();
+            }
+            return;
+        }
+        if self.gaze.said == GazeSaid::Unasked {
+            (self.gaze.said, self.gaze.there) = (GazeSaid::Nothing, now);
+        }
+        let (Some(set), Some(space)) = (self.gaze.set, self.gaze.space) else {
+            if self.gaze.said != GazeSaid::Never {
+                self.gaze.said = GazeSaid::Never;
+                gaze::forget();
+                log!(
+                    "headset: dlss_center_follow: no gaze in this session ({}): the box is round what is straight ahead",
+                    match &self.rt.eyes {
+                        Err(why) => why.as_str(),
+                        Ok(_) => "the runtime refused its action",
+                    }
+                );
+            }
+            return;
+        };
+        let api = &self.rt.api;
+        let focused = self.state == xr::SessionState::FOCUSED;
+        // (With the controllers the two are synced together.)
+        let synced = focused && (self.controllers || eyes::sync(api, self.handle, set));
+        let seen = if synced {
+            eyes::look(api, space, self.local, time)
+        } else {
+            None
+        };
+        gaze::ASKED.fetch_add(1, Ordering::Relaxed);
+        if let Some((_, at)) = seen {
+            gaze::VALID.fetch_add(1, Ordering::Relaxed);
+            let old = time.as_nanos() - at;
+            if at > 0 && (0..1_000_000_000).contains(&old) {
+                gaze::TIMED.fetch_add(1, Ordering::Relaxed);
+                gaze::OLD_US.fetch_add(old as u64 / 1000, Ordering::Relaxed);
+            }
+        }
+        // (A sample without a time is a new one each frame.)
+        let sample = seen.map_or(0, |s| if s.1 > 0 { s.1 } else { time.as_nanos() });
+        gaze::gaze(seen.map(|s| s.0), sample, now);
+
+        if seen.is_some() || !focused {
+            self.gaze.there = now;
+        }
+        let away = now.saturating_duration_since(self.gaze.there) > GAZE_AWAY;
+        let say = match self.gaze.said {
+            GazeSaid::On if away => GazeSaid::Lost,
+            GazeSaid::Nothing if away => GazeSaid::Waiting,
+            GazeSaid::On => return,
+            _ if seen.is_some() => GazeSaid::On,
+            _ => return,
+        };
+        self.gaze.said = say;
+        self.gaze.lines += 1;
+        if self.gaze.lines > GAZE_LINES {
+            return;
+        }
+        match say {
+            GazeSaid::On => log!("headset: dlss_center_follow: the gaze comes: the box follows the eyes"),
+            GazeSaid::Lost => log!("headset: dlss_center_follow: the gaze is gone: until it returns the picture is as dlss_center_lost says"),
+            _ => log!(
+                "headset: dlss_center_follow: no gaze comes (the runtime says that this headset {}): the box is round what is straight ahead. In SteamVR, the settings of Steam Link have \"Share eye tracking data to other apps on this PC\"; then start SteamVR and the game again",
+                match self.gaze.offered {
+                    Some(true) => "gives it",
+                    Some(false) => "does not give it",
+                    None => "may give it",
+                }
+            ),
+        }
+    }
+
+    /// (0.5.127) `hand_steady`: `hands`, told for `ahead`, as they are given to the game; `shown`: when this
+    /// headset frame is shown.
+    unsafe fn steady_hands(
+        &mut self,
+        much: f32,
+        hands: &mut [shm::Hand; 2],
+        shown: xr::Time,
+        ahead: xr::Time,
+    ) {
+        use crate::steady::{Told, PROBE_S};
+        let (Some(input), Some(spaces)) = (self.rt.input.as_ref(), self.hand_spaces.as_ref())
+        else {
+            return;
+        };
+        let shown_ns = shown.as_nanos();
+        let dt = self.steady.next(shown_ns);
+        let whole = shm::HAND_POSITION | shm::HAND_ORIENTATION;
+        let ahead_s = (ahead.as_nanos() - shown.as_nanos()) as f32 * 1e-9;
+        let probe_s = ahead_s.max(PROBE_S);
+        // (One more look at each hand, or two: a hand not placed, or none at all, needs none.)
+        let any = hands.iter().any(|h| h.flags & whole == whole);
+        let at = |ns: i64, known: xr::Time| {
+            if !any || ns == known.as_nanos() {
+                *hands
+            } else {
+                input.locate(&self.rt.api, spaces, self.local, xr::Time::from_nanos(ns))
+            }
+        };
+        let now = at(shown.as_nanos(), ahead);
+        let probe = at(shown.as_nanos() + (f64::from(probe_s) * 1e9) as i64, ahead);
+        for (k, hand) in hands.iter_mut().enumerate() {
+            let pose = |h: &shm::Hand| {
+                (h.flags & whole == whole).then_some(Pose {
+                    q: h.orient,
+                    p: h.pos,
+                })
+            };
+            let (Some(shown), Some(probe), Some(ahead)) =
+                (pose(&now[k]), pose(&probe[k]), pose(hand))
+            else {
+                self.steady.forget(k);
+                continue;
+            };
+            self.lead
+                .hand(k, shown_ns, shown.p, ahead.p, ahead_s * 1000.0);
+            let told = Told {
+                shown,
+                probe,
+                probe_s,
+                ahead,
+                ahead_s,
+                tracked: hand.flags & shm::HAND_TRACKED != 0,
+            };
+            let out = self.steady.step(k, &told, much, dt);
+            (hand.orient, hand.pos) = (out.q, out.p);
+        }
+    }
+
+    /// Publishes where the two controllers are at `time` (the head's time), for the mod's arms. `shown`: when
+    /// this headset frame is shown.
+    unsafe fn publish_hands(
+        &mut self,
+        cfg: &Config,
+        touch: Option<Touch>,
+        shown: xr::Time,
+        time: xr::Time,
+    ) {
+        // A real pad moves the mod's menu too (pad.rs `menu_nav`): told with or without controllers.
+        shm::set_pad_nav(pad::menu_nav());
         let (Some(input), Some(spaces)) = (self.rt.input.as_ref(), self.hand_spaces.as_ref())
         else {
             return;
@@ -1697,6 +2211,9 @@ impl<'a> Session<'a> {
         if self.wheel.left_is_wheels() {
             hands[0].grip = 0.0;
         }
+        // (0.5.127) Steady from here on. The wheel above and the fists below go by the hands as they were told.
+        let told = [placed(&hands[0]), placed(&hands[1])];
+        self.steady_hands(cfg.hand_steady, &mut hands, shown, time);
         let whole = shm::HAND_POSITION | shm::HAND_ORIENTATION;
         self.wrist_hand = (hands[0].flags & whole == whole && math::is_unit(hands[0].orient))
             .then_some(Pose {
@@ -1714,6 +2231,13 @@ impl<'a> Session<'a> {
             );
         }
         if any || self.hands_published {
+            // Gamepad mode: a real pad's right stick turns the view as the controllers' does, and
+            // the mod (which keeps the game's own turns of its camera off the view, and turns in
+            // steps) must know of either.
+            let real_stick = crate::config::get()
+                .gamepad()
+                .then(pad::real_right_stick)
+                .flatten();
             let stick = touch
                 .map(|t| {
                     if self.mapper.stick_taken() {
@@ -1722,6 +2246,7 @@ impl<'a> Session<'a> {
                         t.right_stick
                     }
                 })
+                .map(|s| crate::padmap::either_stick(s, real_stick))
                 .filter(|s| s.iter().all(|v| v.is_finite()));
             let left_stick = touch
                 .map(|t| t.left_stick)
@@ -1743,7 +2268,7 @@ impl<'a> Session<'a> {
         // (0.5.23) Fists: a fast swing of a closed hand is a punch (fist.rs).
         crate::fist::frame(
             self.head.filter(|_| touch.is_some()).map(|h| h.p),
-            [placed(&hands[0]), placed(&hands[1])],
+            told,
             [hands[0].trigger, hands[1].trigger],
         );
         self.stats.hands[0] += u32::from(hands[0].flags & shm::HAND_POSITION != 0);
@@ -1836,7 +2361,8 @@ impl<'a> Session<'a> {
         let made = (|| {
             let format = math::choose_format(&self.formats).ok_or("no 8-bit colour format")?;
             let data = crate::marks::pixels(math::is_bgra(format));
-            self.make_still(format, 2 * crate::marks::SIDE, crate::marks::SIDE, &data)
+            let side = crate::marks::SIDE;
+            self.make_still(format, crate::marks::TILES * side, side, &data)
         })();
         match made {
             Ok(h) => {
@@ -2067,21 +2593,48 @@ impl<'a> Session<'a> {
         };
         // The picture as the game drew it (not as `image_scale` shows it).
         let (th, _) = math::fov_tangents(fov_deg, frame.aspect, cfg.fov_horizontal, 1.0);
+        // (A part of a 16:9 picture's width: the same angle in a narrower view.)
+        // (`stereo_far_depth`: what is in use, not what is set.)
+        let (strength, most, knee) = cfg.depth_in_use();
+        let max_shift = most * frame.width as f32 / (frame.height.max(1) as f32 * frame.aspect);
         Stereo {
-            k: math::stereo_shift(self.ipd * cfg.stereo_strength, cfg.stereo_near, th),
-            // (A part of a 16:9 picture's width: the same angle in a narrower view.)
-            max_shift: cfg.stereo_max * frame.width as f32
-                / (frame.height.max(1) as f32 * frame.aspect),
-            steps: cfg.stereo_steps,
+            // (Aiming with `stereo_held = "aim"`: less and less, down to one picture for both eyes.)
+            k: math::stereo_shift(self.ipd * strength, cfg.stereo_near, th)
+                * self.held.depth_left(),
+            max_shift,
+            steps: match &frame.depth {
+                Some(d) if cfg.stereo_steps_auto => {
+                    crate::render::steps_for(max_shift, d.used.0, cfg.stereo_steps)
+                }
+                _ => cfg.stereo_steps,
+            },
             inverted: true,
             show_depth: cfg.stereo_show_depth,
             bars: cfg.stereo_bars,
             fill: cfg.stereo_fill,
             fill_margin_px: cfg.stereo_fill_margin,
             fill_blur_px: cfg.stereo_fill_blur,
+            fill_wide: cfg.stereo_fill_wide,
+            knee,
             alternate: cfg.stereo_alternate,
             pure: cfg.stereo_alternate && cfg.stereo_alternate_pure,
             aim: self.aim_shift,
+            flat: math::flat_depths(
+                cfg.stereo_near,
+                if pad::in_vehicle() {
+                    cfg.stereo_car_far
+                } else {
+                    0.0
+                },
+            ),
+            held: self.held.in_hands(cfg.stereo_near, cfg.stereo_held_far),
+            thin: cfg.stereo_thin,
+            posts: cfg.stereo_posts,
+            smooth: cfg.stereo_smooth,
+            steady: cfg.stereo_steady,
+            steady_wide: cfg.stereo_steady_wide,
+            whole: cfg.stereo_whole,
+            quick: cfg.stereo_quick,
             // (0.5.19) PureDark AFW: the cameras as far apart as the eyes (or as set).
             afw_baseline: if (cfg.puredark || cfg.own_other_eye)
                 && cfg.stereo_alternate
@@ -2100,6 +2653,39 @@ impl<'a> Session<'a> {
                 .scene_blurs(self.started.elapsed().as_millis() as u64)
                 || pad::weapon_wheel(),
         }
+    }
+
+    /// How large the rings of light are now that a hand has still to go to: they breathe a little.
+    fn breath(&self) -> f32 {
+        1.0 + 0.10 * (self.started.elapsed().as_secs_f32() * 5.0).sin()
+    }
+
+    /// (`marks_behind`) The rings and wires to draw into the eyes' pictures made from `frame`, shown with the pose `at`
+    /// (`None`: its own). `None`: they are a layer over it.
+    fn rings_for(
+        &self,
+        cfg: &Config,
+        frame: &Frame,
+        at: Option<Pose>,
+    ) -> Option<crate::marks::Pieces> {
+        if !cfg.marks_behind || !self.vr || shm::game_paused() {
+            return None;
+        }
+        let head = at.or_else(|| self.pose_of(frame.pose_seq))?;
+        let fov_deg = if frame.fov_deg >= GAME_FOV_MIN * 0.5 {
+            frame.fov_deg
+        } else {
+            self.game_fov_deg.max(GAME_FOV_MIN)
+        };
+        // (As in `stereo_of`.)
+        let tan = math::fov_tangents(fov_deg, frame.aspect, cfg.fov_horizontal, 1.0);
+        let near = frame.cam.map(|c| c.near).filter(|n| *n > 0.0);
+        Some(crate::marks::Pieces::of(
+            self.marks.of(frame.pose_seq),
+            (head.q, head.p),
+            self.breath(),
+            (near.unwrap_or(cfg.stereo_near), tan, frame.shift),
+        ))
     }
 
     /// The headset swapchain for game pictures of `width` x `height`.
@@ -2178,20 +2764,46 @@ impl<'a> Session<'a> {
     /// Draws the newest game picture into the headset swapchain (or, in stereo, a picture for
     /// each eye into the two eye swapchains), when there is a new one.
     unsafe fn take_picture(&mut self, cfg: &Config) -> Result<(), String> {
-        let (width, height, has_depth, ui_size, serial, fov_deg, head_driven, pose_seq) = {
+        // (0.5.116) `ready_pictures`: a picture is taken once the card has finished copying it.
+        // Taken at once, its draw waits on the card behind the game's own frame, and the headset
+        // waits for that draw: its loop then misses frames whenever the game fills the card.
+        let ready = cfg.ready_pictures;
+        let force = ready
+            && self
+                .cuts
+                .last_picture
+                .is_none_or(|t| t.elapsed() > READY_WAIT);
+        let (width, height, has_depth, ui_size, serial, fov_deg, head_driven, pose_seq, stamp) = {
             let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-            match &shared.latest {
-                Some(f) if f.serial != self.last_serial => (
-                    f.width,
-                    f.height,
-                    f.depth.is_some(),
-                    f.ui.as_ref().map(|u| (u.width, u.height)),
-                    f.serial,
-                    f.fov_deg,
-                    f.head_driven,
-                    f.pose_seq,
-                ),
-                _ => return Ok(()),
+            // SAFETY: a plain call on a live fence.
+            let done = match &shared.copy_fence {
+                Some(f) if ready => f.GetCompletedValue(),
+                _ => u64::MAX,
+            };
+            match pick(&shared, self.last_serial, ready, done, force) {
+                Picked::Show(f, older) => {
+                    if older {
+                        self.stats.ready_older += 1;
+                    } else if force && f.fence_value > done {
+                        self.stats.ready_forced += 1;
+                    }
+                    (
+                        f.width,
+                        f.height,
+                        f.depth.is_some(),
+                        f.ui.as_ref().map(|u| (u.width, u.height)),
+                        f.serial,
+                        f.fov_deg,
+                        f.head_driven,
+                        f.pose_seq,
+                        f.stamp,
+                    )
+                }
+                Picked::NotYet => {
+                    self.stats.ready_waits += 1;
+                    return Ok(());
+                }
+                Picked::Nothing => return Ok(()),
             }
         };
         let around = match cfg.mode {
@@ -2230,7 +2842,7 @@ impl<'a> Session<'a> {
             self.cuts.foreign_since = None;
         } else if around && head_driven && fov_deg > 0.0 {
             let last = self.cuts.last_fov;
-            let foreign = last > 0.0 && (fov_deg - last).abs() > cuts::FOV_JUMP_DEG;
+            let foreign = cuts::foreign_fov(fov_deg, last, self.game_fov_deg);
             match (foreign, self.cuts.foreign_since) {
                 (true, None) => {
                     self.cuts.foreign_since = Some(now);
@@ -2321,6 +2933,10 @@ impl<'a> Session<'a> {
             self.stats.not_ready += 1;
             return Ok(());
         }
+        // (0.5.129) `move_between = "wait"`: one that cannot be moved yet.
+        if stereo && self.puts_off(cfg, stamp, pose_seq) {
+            return Ok(());
+        }
         let api = &self.rt.api;
         let mut handles: Vec<xr::Swapchain> =
             match (stereo, self.eyes.as_ref(), self.chain.as_ref()) {
@@ -2366,31 +2982,60 @@ impl<'a> Session<'a> {
         let mut other: Option<Frame> = None;
         let taken: Option<(Frame, ID3D12Fence, u64)> = {
             let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            // (0.5.116) The same choice as above (a newer one may have come since; when none is
+            // finished any more, the newest as before).
+            let done = match &shared.copy_fence {
+                Some(f) if ready => f.GetCompletedValue(),
+                _ => u64::MAX,
+            };
+            let chosen = match pick(&shared, self.last_serial, ready, done, force) {
+                Picked::Show(f, _) => Some(f.clone()),
+                _ => shared.latest.clone(),
+            };
             match (
                 shared.epoch == self.epoch,
-                shared.latest.clone(),
+                chosen,
                 shared.copy_fence.clone(),
             ) {
                 (true, Some(frame), Some(fence)) => {
                     shared.next_read += 1;
                     let value = shared.next_read;
                     shared.busy_until[frame.slot] = value;
+                    let keep = stereo && cfg.move_between != config::MoveBetween::Off;
+                    // (0.5.131) The one kept until now stays one picture longer.
+                    let older = shared.held[0]
+                        .filter(|s| keep && *s != frame.slot && self.between.wants_older(cfg));
+                    if let Some(slot) = older {
+                        shared.busy_until[slot] = value;
+                    }
+                    shared.held = [keep.then_some(frame.slot), older];
+                    self.between.older_slot = older;
                     // Alternate-eye stereo: the other eye's own last picture is read too.
                     if stereo && cfg.stereo_alternate && frame.eye != 0 {
-                        if let Some(o) = shared.other.clone().filter(|o| {
+                        // (0.5.51) Both eyes are shown with one shape.
+                        // (0.5.107: but for each eye's own view, shown as it was drawn.)
+                        // (0.5.119: and with one top, `view_top`, which is no such view.)
+                        // (Nor where each eye shows its own picture, with its own `lens`: as the view grows
+                        // or shrinks in a turn of the head, one made from the depth in between is a jump.)
+                        let each_own = cfg.stereo_alternate_pure
+                            && (frame.shift[0] != 0.0 || !(cfg.own_other_eye || cfg.puredark));
+                        // (`other_of`: of the picture taken, which is often the one before the newest.)
+                        let own = shared.other_of(frame.serial).cloned().filter(|o| {
                             o.slot != frame.slot
                                 && (o.fov_deg - frame.fov_deg).abs() < cuts::FOV_JUMP_DEG
-                                // (0.5.51) Both eyes are shown with one shape.
-                                // (0.5.107: but for each eye's own view, shown as it was drawn.)
-                                && ((o.aspect - frame.aspect).abs() < 0.001
-                                    || cfg.stereo_alternate_pure && frame.shift != [0.0; 2])
+                                && cuts::beside(
+                                    (o.aspect, o.shift),
+                                    (frame.aspect, frame.shift),
+                                    each_own,
+                                )
                                 // (0.5.104) At a cut of a scene the other eye's is of the shot
                                 // before: that eye's is made from this one instead.
                                 && !(shm::scene()
                                     && o.cam
                                         .zip(frame.cam)
                                         .is_some_and(|(a, b)| !crate::cam::same_shot(&a, &b)))
-                        }) {
+                        });
+                        if let Some(o) = own {
                             shared.busy_until[o.slot] = value;
                             other = Some(o);
                         }
@@ -2413,7 +3058,8 @@ impl<'a> Session<'a> {
                 self.game_fov_deg.max(GAME_FOV_MIN)
             };
             let tan = math::fov_tangents(fov_deg, f.aspect, cfg.fov_horizontal, 1.0);
-            f.cam.map(|c| (c, tan))
+            // (0.5.119) Not for the last pictures without the top, as they open.
+            f.cam.filter(|_| f.shift[1] == 0.0).map(|c| (c, tan))
         });
         let look = UiLook {
             markers,
@@ -2424,14 +3070,24 @@ impl<'a> Session<'a> {
             // (0.5.31) Not in the game's menu or map: the place chosen on the map is there. Nor with
             // the weapon wheel open (0.5.49): what is chosen is written in its middle.
             // Nor with the markers, whose ring is there (0.5.95: also while they fade).
-            hide_center: if cfg.ui_hide_reticle
+            // Nor at a vehicle's lock or wires, whose own picture is there.
+            hide_center: if (cfg.ui_hide_reticle || self.marks.aims())
+                && !cfg
+                    .ui_games
+                    .middle_stays(shm::minigame(), self.marks.aims())
                 && !markers
                 && !shm::game_paused()
                 && !crate::pad::weapon_wheel()
                 // (0.5.104) Nor in a scene: there is no crosshair, and a title may be there.
                 && !shm::scene()
             {
-                cfg.ui_reticle_size
+                // While the phone aims: the app's own aimer too, in the same place and larger. What the
+                // app writes round it stays.
+                if self.marks.aims() {
+                    cfg.ui_reticle_size.max(crate::marks::AIM_HOLE)
+                } else {
+                    cfg.ui_reticle_size
+                }
             } else {
                 0.0
             },
@@ -2442,6 +3098,18 @@ impl<'a> Session<'a> {
         // (0.5.12) Pure alternate eyes: which pictures went to which eye, for their poses.
         let mut pure_pair: Option<(usize, u32)> = None;
         let mut lens = taken.as_ref().map(|(f, _, _)| [Lens::of(f); 2]);
+        // (0.5.125) `move_between`: one that comes later than they usually do is moved on at once.
+        let moved = match &taken {
+            Some((frame, fence, _)) => self.start_between(cfg, stereo, frame, fence),
+            None => None,
+        };
+        if let Some((frame, _, _)) = &taken {
+            let asked = shm::game_state().is_some_and(|g| g.flags & shm::GAME_FADE != 0);
+            self.cover();
+            self.renderer
+                .set_dim(self.blink.picture(frame.cam, asked, Instant::now()));
+            self.renderer.set_sharpen(cfg.sharpen);
+        }
         let drawn = match &taken {
             // (A frame that came without its depth in between is drawn the same for both eyes.)
             Some((frame, fence, value)) if stereo => {
@@ -2466,9 +3134,12 @@ impl<'a> Session<'a> {
                         }
                     }
                 }
+                let at = moved.as_ref().map(|(_, at)| *at);
+                let rings = self.rings_for(cfg, frame, at);
+                self.renderer.set_rings(rings);
                 let r = self.renderer.draw_stereo(
                     [indices[0], indices[1]],
-                    frame,
+                    moved.as_ref().map_or(frame, |(m, _)| m),
                     other.as_ref(),
                     &how,
                     ui_index,
@@ -2545,6 +3216,10 @@ impl<'a> Session<'a> {
             if old < 1000 {
                 let a = &mut self.stats.age;
                 *a = [a[0] + 1, a[1] + old, a[2].max(old)];
+                let age_ms = u64::from(old) as f32 * crate::pace::interval_ns() as f32 / 1e6;
+                self.turn_wide.shown(age_ms, Instant::now());
+                self.lead
+                    .shown(frame.pose_seq, frame.serial, age_ms, Instant::now());
                 shm::publish_age((u64::from(old) * crate::pace::interval_ns() / 1000) as u32);
             }
         }
@@ -2569,8 +3244,9 @@ impl<'a> Session<'a> {
             }
         }
         self.turns = frame.eye != 0;
+        self.top_seen(&cfg, &frame);
         self.shown = Some(Shown {
-            pose,
+            pose: moved.map(|(_, at)| at).or(pose),
             fov_deg: frame.fov_deg,
             width: frame.width,
             height: frame.height,
@@ -2579,6 +3255,7 @@ impl<'a> Session<'a> {
             stereo,
             eye_poses,
             pose_seq: frame.pose_seq,
+            rings_in: stereo && self.renderer.rings_in(),
             scope: scope.and_then(|_| self.marks.scope(frame.pose_seq, frame.fov_deg)),
         });
         if ui_drawn {
@@ -2622,6 +3299,7 @@ impl<'a> Session<'a> {
             (api.wait_frame)(self.handle, std::ptr::null(), &mut state),
         )?;
         let waited = asked.elapsed();
+        timed(&mut self.stats.loop_wait, waited);
         crate::pace::set_period(state.predicted_display_period.as_nanos());
         check(
             "xrBeginFrame",
@@ -2633,6 +3311,10 @@ impl<'a> Session<'a> {
         let now = Instant::now();
         if let Some(t) = self.cuts.last_wait.replace(now) {
             let gap = now.duration_since(t);
+            let period = state.predicted_display_period.as_nanos();
+            if period > 0 && gap.as_nanos() as i64 > period + period / 2 {
+                self.stats.loop_long += 1;
+            }
             if gap > cuts::WAIT_GAP {
                 cut!(
                     self.cuts,
@@ -2682,6 +3364,29 @@ impl<'a> Session<'a> {
         if let Some(e) = eyes {
             self.ipd = e.ipd;
         }
+        // `head_lead`: the head when the picture drawn from this pose is seen, and in this headset frame itself, with
+        // the speed of its turn. Asked for with the setting off too, for the log.
+        let far = self
+            .lead
+            .ahead_ms(cfg.predict_ms, now)
+            .filter(|_| head.is_some())
+            .and_then(|ms| {
+                let at = xr::Time::from_nanos(time.as_nanos() + (f64::from(ms) * 1e6) as i64);
+                let (h, _) = self.locate_head(at).ok()?;
+                Some((h?.q, ms))
+            });
+        let here = head.and_then(|_| {
+            self.locate_turning(time)
+                .or_else(|_| self.locate_head(time).map(|(h, placed)| (h, placed, None)))
+                .ok()
+        });
+        self.lead.frame(crate::headlead::Told {
+            at_ns: time.as_nanos(),
+            near: head.map(|h| (h.q, cfg.predict_ms)),
+            far,
+            here: here.and_then(|(h, placed, _)| h.map(|h| (h.q, placed.then_some(h.p)))),
+            vel: here.and_then(|(_, _, turns)| turns),
+        });
         self.publish(&cfg, head, placed, eyes, ahead);
         // (0.5.18) `aim_eye`: while aiming the parallax goes to the other eye over 120 ms (idea from
         // larp-vr's aiming eye, GPL-3.0, github.com/egaliTechnology/larp-vr, vrstereo.hlsl).
@@ -2689,7 +3394,8 @@ impl<'a> Session<'a> {
             let target = if cfg.aim_eye != 0 && crate::pad::aiming() {
                 cfg.aim_eye.signum() as f32
             } else {
-                0.0
+                // (`clean_eye`: the same all the time.)
+                cfg.clean_eye.signum() as f32
             };
             let dt = self
                 .aim_at
@@ -2698,11 +3404,15 @@ impl<'a> Session<'a> {
             self.aim_at = Some(now);
             let step = dt / 0.12;
             self.aim_shift += (target - self.aim_shift).clamp(-step, step);
+            self.held
+                .step(dt, cfg.stereo_held, crate::pad::gun(), crate::pad::aiming());
         }
         self.hotkeys(&cfg);
         let cfg = config::get();
         let touch = self.read_controllers(&cfg)?;
-        self.publish_hands(touch, ahead);
+        self.publish_hands(&cfg, touch, time, ahead);
+        self.read_gaze(&cfg, ahead);
+        self.line_up(ahead);
 
         capture::WANT_FRAMES.store(render, Ordering::Relaxed);
         let around = match cfg.mode {
@@ -2716,16 +3426,29 @@ impl<'a> Session<'a> {
         self.marks.look();
         let began = Instant::now();
         if render {
+            let before = self.stats.pictures;
+            self.wait_step(&cfg);
             self.take_picture(&cfg)?;
+            if cfg.move_between != config::MoveBetween::Off && self.stats.pictures == before {
+                self.draw_between(&cfg)?;
+            }
+        }
+        if let Some(s) = self.shown.filter(|_| around) {
+            let interval_ms = crate::pace::interval_ns() as f32 / 1e6;
+            let drawn_for = s.pose.map(|p| p.p);
+            self.lead
+                .seen(s.pose_seq, drawn_for, self.last_head_seq, interval_ms);
         }
         self.cuts.picture_took = began.elapsed();
+        timed(&mut self.stats.loop_picture, self.cuts.picture_took);
 
         // (0.5.42) The rings for the picture shown now.
         let rings: Vec<crate::marks::Mark> = match self.shown {
             Some(s) if self.vr && !shm::game_paused() => self
                 .marks
                 .of(s.pose_seq)
-                .filter(|m| m.kind & 0xff < crate::marks::SCOPE)
+                .filter(|m| m.kind & 0xff != crate::marks::SCOPE)
+                .filter(|m| !(s.rings_in && crate::marks::in_picture(m)))
                 .collect(),
             _ => Vec::new(),
         };
@@ -2734,6 +3457,7 @@ impl<'a> Session<'a> {
         }
         let scope_quads: [xr::CompositionLayerQuad; 2];
         let ring_quads: Vec<xr::CompositionLayerQuad>;
+        let dot_ahead: xr::CompositionLayerQuad;
         let mut layers: Vec<*const xr::CompositionLayerBaseHeader> = Vec::new();
         let views;
         let projection;
@@ -2949,45 +3673,91 @@ impl<'a> Session<'a> {
             || layers
                 .first()
                 .is_some_and(|l| (**l).ty == xr::StructureType::COMPOSITION_LAYER_PROJECTION);
-        // (0.5.42) The rings, over the picture and under the interface. They breathe a little.
-        if let Some(chain) = self.marks_chain.filter(|_| around_shown) {
-            let head = self.head.unwrap_or(Pose::IDENTITY).p;
-            let breath = 1.0 + 0.10 * (self.started.elapsed().as_secs_f32() * 5.0).sin();
-            let side = crate::marks::SIDE as i32;
-            ring_quads = rings
-                .iter()
-                .map(|m| {
-                    // The ring takes three quarters of its picture.
-                    let wide = 2.0 * m.radius / 0.75 * if m.kind == 0 { breath } else { 1.0 };
-                    xr::CompositionLayerQuad {
-                        ty: xr::StructureType::COMPOSITION_LAYER_QUAD,
-                        next: std::ptr::null(),
-                        layer_flags: xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA,
-                        space: self.local,
-                        eye_visibility: xr::EyeVisibility::BOTH,
-                        sub_image: xr::SwapchainSubImage {
-                            swapchain: chain,
-                            image_rect: xr::Rect2Di {
-                                offset: xr::Offset2Di {
-                                    x: if m.kind == 0 { 0 } else { side },
-                                    y: 0,
-                                },
-                                extent: xr::Extent2Di {
-                                    width: side,
-                                    height: side,
-                                },
-                            },
-                            image_array_index: 0,
-                        },
-                        pose: to_xr(Pose {
-                            q: crate::marks::facing(m.at, head),
-                            p: m.at,
-                        }),
-                        size: xr::Extent2Df {
-                            width: wide,
-                            height: wide,
-                        },
+        // (0.5.42) The rings, over the picture and under the interface, unless they are in it.
+        let (from, depth) = {
+            // What the phone points at and the gun's dot, as deep as the eyes' pictures show it.
+            let from = self.shown.and_then(|s| s.pose).or(self.head);
+            let from = from.unwrap_or(Pose::IDENTITY);
+            let apart = self.shown.is_some_and(|s| s.stereo);
+            // (How near things are held back in that picture, as in `stereo_of`. Two pictures of the game's own are not.)
+            let held = self
+                .shown
+                .filter(|s| s.stereo && s.eye_poses.is_none() && s.aspect > 0.0)
+                .map(|s| {
+                    let fov_deg = if s.fov_deg >= GAME_FOV_MIN * 0.5 {
+                        s.fov_deg
+                    } else {
+                        self.game_fov_deg.max(GAME_FOV_MIN)
+                    };
+                    let (_, most, knee) = cfg.depth_in_use();
+                    crate::marks::Held {
+                        most: most * s.width as f32 / (s.height.max(1) as f32 * s.aspect),
+                        knee,
+                        th: math::fov_tangents(fov_deg, s.aspect, cfg.fov_horizontal, 1.0).0,
                     }
+                });
+            let depth = crate::marks::Depth {
+                ipd: self.ipd,
+                strength: if apart { cfg.depth_in_use().0 } else { 0.0 },
+                side: if apart { self.aim_shift } else { 0.0 },
+                held,
+            };
+            let ring = self
+                .shown
+                .filter(|_| self.vr && !shm::game_paused())
+                .and_then(|s| {
+                    let m = self.marks.of(s.pose_seq).find(crate::marks::is_ring)?;
+                    let age = self.marks.age(s.pose_seq);
+                    Some(crate::marks::Told::of(
+                        &m,
+                        (from.q, from.p),
+                        depth,
+                        s.rings_in,
+                        age,
+                    ))
+                });
+            if let Some(last) = self.ring_ends.step(ring) {
+                let last: Vec<String> = last.iter().flatten().map(|t| t.to_string()).collect();
+                log!(
+                    "headset: a ring is over; {} marks are left as a layer; its last pictures (right, up, ahead of the head): {}",
+                    rings.len(),
+                    last.join(" | ")
+                );
+            }
+            (from, depth)
+        };
+        if let Some(chain) = self.marks_chain.filter(|_| around_shown) {
+            let breath = self.breath();
+            let aim = crate::marks::aim_quads(&rings, (from.q, from.p), depth);
+            let quads = crate::marks::ring_quads(&rings, (from.q, from.p), depth, breath);
+            ring_quads = quads
+                .into_iter()
+                .chain(aim)
+                .map(|m| xr::CompositionLayerQuad {
+                    ty: xr::StructureType::COMPOSITION_LAYER_QUAD,
+                    next: std::ptr::null(),
+                    layer_flags: xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA,
+                    space: self.local,
+                    eye_visibility: xr::EyeVisibility::BOTH,
+                    sub_image: xr::SwapchainSubImage {
+                        swapchain: chain,
+                        image_rect: xr::Rect2Di {
+                            offset: xr::Offset2Di {
+                                x: m.tile[0],
+                                y: m.tile[1],
+                            },
+                            extent: xr::Extent2Di {
+                                width: m.tile[2],
+                                height: m.tile[3],
+                            },
+                        },
+                        image_array_index: 0,
+                    },
+                    pose: to_xr(Pose { q: m.q, p: m.p }),
+                    size: xr::Extent2Df {
+                        width: m.size[0],
+                        height: m.size[1],
+                    },
                 })
                 .collect();
             layers.extend(
@@ -3009,9 +3779,13 @@ impl<'a> Session<'a> {
                     .map_or(0.0, |t| now.duration_since(t).as_secs_f32());
                 self.ui_placed_at = Some(now);
                 let head = self.head.unwrap_or(Pose::IDENTITY);
-                let dir =
+                let look = math::look_of(head.q);
+                let dir = if cfg.ui_follow_deg <= 0.0 && cfg.ui_calm > 0.0 {
+                    self.ui_follow.calmed(look, cfg.ui_calm, dt)
+                } else {
                     self.ui_follow
-                        .step(math::look_of(head.q), cfg.ui_follow_deg.to_radians(), dt);
+                        .step(look, cfg.ui_follow_deg.to_radians(), dt)
+                };
                 let pose = math::panel_pose(head.p, dir, cfg.ui_distance, cfg.ui_height);
                 let aspect = self.ui_shape;
                 panel = xr::CompositionLayerQuad {
@@ -3033,7 +3807,12 @@ impl<'a> Session<'a> {
                 let over = self
                     .ui_of
                     .filter(|_| self.ui_markers && !in_scope)
-                    .and_then(|s| s.pose.map(|p| (p, tangents(&s.lens[0]))));
+                    .and_then(|s| {
+                        let (tan, up) = (tangents(&s.lens[0]), s.lens[0].shift[1]);
+                        // (0.5.119) The last pictures without the top, as the markers open: the
+                        // middle of what they show is lower than the head's.
+                        s.pose.map(|p| (math::raised(p, up * tan.1), tan))
+                    });
                 if let Some((drawn, tan)) = over {
                     let quad =
                         |(at, size): (Pose, [f32; 2]), px: [i32; 4]| xr::CompositionLayerQuad {
@@ -3086,7 +3865,21 @@ impl<'a> Session<'a> {
                 } else {
                     // (`ui_dash`) In a vehicle the radar is on the dash: a part of the same
                     // picture, fixed in the cabin, and the panel is what is above it and beside it.
-                    let on_dash = (cfg.ui_dash && pad::in_vehicle())
+                    // (`ui_games`) Not at its wires: what the game draws for them may reach into that
+                    // corner.
+                    let whole = cfg.ui_games.corner_stays(shm::minigame());
+                    if whole != self.games_shown {
+                        self.games_shown = whole;
+                        crate::log!(
+                            "hud: the interface is {} (ui_games)",
+                            if whole {
+                                "whole: a vehicle's lock, key or wires"
+                            } else {
+                                "cut for the crosshair and the radar again"
+                            }
+                        );
+                    }
+                    let on_dash = (cfg.ui_dash && !whole && pad::in_vehicle())
                         .then(crate::seat::read)
                         .flatten()
                         .and_then(|s| {
@@ -3233,6 +4026,41 @@ impl<'a> Session<'a> {
                 d.as_millis()
             );
         }
+        // The dot to look at, over everything else, where the head's forward is (`line_up`).
+        if let Some(chain) = self.marks_chain.filter(|_| self.gaze.lining.is_some()) {
+            use crate::lineup::{DOT_AWAY, DOT_WIDE};
+            let tile = crate::marks::tile(crate::marks::DOT | 100 << 8);
+            dot_ahead = xr::CompositionLayerQuad {
+                ty: xr::StructureType::COMPOSITION_LAYER_QUAD,
+                next: std::ptr::null(),
+                layer_flags: xr::CompositionLayerFlags::BLEND_TEXTURE_SOURCE_ALPHA,
+                space: self.view,
+                eye_visibility: xr::EyeVisibility::BOTH,
+                sub_image: xr::SwapchainSubImage {
+                    swapchain: chain,
+                    image_rect: xr::Rect2Di {
+                        offset: xr::Offset2Di {
+                            x: tile[0],
+                            y: tile[1],
+                        },
+                        extent: xr::Extent2Di {
+                            width: tile[2],
+                            height: tile[3],
+                        },
+                    },
+                    image_array_index: 0,
+                },
+                pose: to_xr(Pose {
+                    p: [0.0, 0.0, -DOT_AWAY],
+                    ..Pose::IDENTITY
+                }),
+                size: xr::Extent2Df {
+                    width: DOT_AWAY * DOT_WIDE,
+                    height: DOT_AWAY * DOT_WIDE,
+                },
+            };
+            layers.push((&dot_ahead as *const xr::CompositionLayerQuad).cast());
+        }
         let end = xr::FrameEndInfo {
             ty: xr::StructureType::FRAME_END_INFO,
             next: std::ptr::null(),
@@ -3245,7 +4073,9 @@ impl<'a> Session<'a> {
                 layers.as_ptr()
             },
         };
+        let ending = Instant::now();
         check("xrEndFrame", (api.end_frame)(self.handle, &end))?;
+        timed(&mut self.stats.loop_end, ending.elapsed());
         self.report(&cfg);
         Ok(())
     }
@@ -3308,19 +4138,65 @@ impl<'a> Session<'a> {
                 let all = (copies - s.copies).max(1);
                 let f = shm::game_frame();
                 log!(
-                    "stats: pose tags: {:.1}/s by the frame the game built (mod's viewport hook), the rest of {:.1} copied/s by delay_frames; last frame {} pose {} fov {:.1}",
+                    "stats: pose tags: {:.1}/s by the frame the game built (mod's viewport hook), the rest of {:.1} copied/s by delay_frames; last frame {} pose {} fov {:.1}{}",
                     n as f32 / secs,
                     all as f32 / secs,
                     f.map_or(0, |f| f.count),
                     f.map_or(0, |f| f.seq),
-                    f.map_or(0.0, |f| f.fov_deg)
+                    f.map_or(0.0, |f| f.fov_deg),
+                    // The mod turns the camera with the head but stamps no frame: each picture's
+                    // pose is a guess, and the picture shakes as the head turns.
+                    if n == 0
+                        && shm::game_state()
+                            .is_some_and(|g| g.flags & shm::GAME_HEAD_DRIVEN != 0)
+                    {
+                        " | NO FRAME CARRIES ITS HEAD POSE: the mod's viewport hook is not in (see `vr lead: viewport hook` in vivr.log): the picture may shake as the head turns"
+                    } else {
+                        ""
+                    }
                 );
+                // (0.5.116) Under the headset's refresh, this says where the frames were lost.
+                let ms = |t: [u64; 2]| {
+                    (
+                        t[0] as f32 / 1000.0 / s.frames.max(1) as f32,
+                        t[1] as f32 / 1000.0,
+                    )
+                };
+                let (wait, picture, end) = (ms(s.loop_wait), ms(s.loop_picture), ms(s.loop_end));
+                log!(
+                    "stats: headset loop: {:.1} ms waiting for the headset (most {:.1}), {:.1} ms on the game's picture (most {:.1}), {:.1} ms ending the frame (most {:.1}); {} of {} frames came late",
+                    wait.0,
+                    wait.1,
+                    picture.0,
+                    picture.1,
+                    end.0,
+                    end.1,
+                    s.loop_long,
+                    s.frames
+                );
+                if cfg.ready_pictures {
+                    log!(
+                        "stats: ready_pictures: {} headset frames kept the last picture while the card finished the new one; {} pictures shown were the one before the newest; {} taken unfinished",
+                        s.ready_waits,
+                        s.ready_older,
+                        s.ready_forced
+                    );
+                }
                 log!(
                     "stats: head pose to headset: {:.1} headset frames on average, {} at most ({} pictures)",
                     s.age[1] as f32 / s.age[0].max(1) as f32,
                     s.age[2],
                     s.age[0]
                 );
+                if let Some(head) = self.lead.note(cfg.head_lead) {
+                    log!("stats: head_lead {:?}: {head}", cfg.head_lead);
+                }
+                if let Some(asked) = self.lead.note_asked() {
+                    log!("stats: head_lead: {asked}");
+                }
+                if let Some(hands) = self.steady.note() {
+                    log!("stats: hand_steady {}: {hands}", cfg.hand_steady);
+                }
                 if cfg.stereo_alternate || s.alternate_pictures > 0 {
                     log!(
                         "stats: alternate eyes {}: {:.1} pictures/s drawn for one eye, {:.1}/s with the other eye's own last picture for its gaps, {:.1}/s pure (each eye its own picture); last frame's eye {}",
@@ -3347,11 +4223,52 @@ impl<'a> Session<'a> {
             if cfg.dlss_center > 0.0 {
                 let b = crate::center::BOX.load(Ordering::Relaxed);
                 let [l, t, r, d] = [48, 32, 16, 0].map(|k| b >> k & 0xFFFF);
-                log!(
-                    "stats: dlss_center: {:.1} pictures/s with the box, {} begun anew; last box {l},{t} to {r},{d} of the game's picture",
-                    crate::center::MADE.swap(0, Ordering::Relaxed) as f32 / secs,
-                    crate::center::ANEW.swap(0, Ordering::Relaxed)
-                );
+                let made = crate::center::MADE.swap(0, Ordering::Relaxed) as f32 / secs;
+                let anew = crate::center::ANEW.swap(0, Ordering::Relaxed);
+                let blind = crate::center::NO_CAMERA.swap(0, Ordering::Relaxed);
+                if b == 0 {
+                    // (It follows the eyes: where it is is not for the log.)
+                    log!(
+                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew, {blind} without a camera"
+                    );
+                } else {
+                    log!(
+                        "stats: dlss_center: {made:.1} pictures/s with the box, {anew} begun anew, {blind} without a camera; last box {l},{t} to {r},{d} of the game's picture"
+                    );
+                }
+                use crate::gaze::{ASKED, JUMPS, OLD_US, STEPS, TIMED, VALID};
+                let [asked, valid, old, timed, steps, jumps] =
+                    [&ASKED, &VALID, &OLD_US, &TIMED, &STEPS, &JUMPS]
+                        .map(|n| n.swap(0, Ordering::Relaxed) as f32);
+                let (steps, jumps) = (steps / secs, jumps / secs);
+                let take = |n: &AtomicU64| n.swap(0, Ordering::Relaxed);
+                let looked = take(&crate::gaze::LOOKED);
+                let [six, fifteen] = [0, 1]
+                    .map(|i| 100.0 * take(&crate::gaze::ASIDE[i]) as f32 / looked.max(1) as f32);
+                let [six_usual, fifteen_usual] = [0, 1]
+                    .map(|i| 100.0 * take(&crate::gaze::ABOUT[i]) as f32 / looked.max(1) as f32);
+                // (In the order of `gaze::Why`.)
+                let [camera, away, pose, old_gaze, off, busy] =
+                    [0, 1, 2, 3, 4, 5].map(|i| take(&crate::gaze::NOT[i]));
+                if cfg.dlss_center_follow == config::CenterFollow::Ahead {
+                    log!("stats: dlss_center_follow ahead: the box took {steps:.1} steps/s and {jumps:.2} jumps/s, {anew} begun anew");
+                }
+                if cfg.dlss_center_follow == config::CenterFollow::Eyes {
+                    log!(
+                        "stats: dlss_center_follow eyes: gaze valid {:.0} % of the time, {:.0} ms old when its frame is shown ({timed} timed); the box took {steps:.1} steps/s and {jumps:.2} jumps/s, {anew} begun anew",
+                        100.0 * valid / asked.max(1.0),
+                        old / timed.max(1.0) / 1000.0
+                    );
+                    log!(
+                        "stats: dlss_center_lost {:?}: {} pictures made whole for want of a gaze, {} changes to that or back",
+                        cfg.dlss_center_lost,
+                        take(&crate::gaze::WHOLE),
+                        take(&crate::gaze::CHANGES)
+                    );
+                    log!(
+                        "stats: dlss_center_follow eyes: {looked} pictures with a gaze on them, {six:.0} % of those with it over 6 degrees from straight ahead of the head and {fifteen:.0} % over 15, {six_usual:.0} % over 6 from its own average and {fifteen_usual:.0} % over 15; without: {camera} no camera, {away} game's menu or a cutscene, {pose} no head pose, {old_gaze} gaze too old, {off} off the picture, {busy} busy"
+                    );
+                }
             }
             if cfg.dlss_timing {
                 let n = crate::center::TIMED.swap(0, Ordering::Relaxed);
@@ -3362,12 +4279,61 @@ impl<'a> Session<'a> {
                     cfg.dlss_center
                 );
             }
-            if self.square != 0.0 {
+            if cfg.times_card() {
+                let between = self.between.report(cfg.move_between, secs);
+                // (0.5.117) What this DLL takes from the card, which the game fills.
+                let (n, draw, draw_least) = crate::cardtime::DRAWS.take();
+                let (copies, copy, copy_least) = crate::cardtime::COPIES.take();
+                let (depths, depth, depth_least) = crate::cardtime::DEPTHS.take();
+                let drawn: f64 = draw.iter().sum();
+                let all = n as f64 * drawn + copies as f64 * copy[0] + depths as f64 * depth[0];
                 log!(
-                    "stats: view shape: {:.3}, wider in a turn of the head {} times so far; last picture {:.3}",
+                    "stats: host_timing: for each game picture the card took {:.2} ms on the headset's draws ({:.2} stereo_smooth, {:.2} the rest before the eyes, {:.2} the two eyes, {:.2} the interface; least {:.2}; {n} measured), {:.2} ms copying it (least {:.2}; {copies}) and {:.2} ms copying its depth (least {:.2}; {depths}): {:.1} ms of the card in each second, {:.3} ms for each headset frame; a headset frame without a new picture {between}",
+                    drawn,
+                    draw[0],
+                    draw[1],
+                    draw[2],
+                    draw[3],
+                    draw_least,
+                    copy[0],
+                    copy_least,
+                    depth[0],
+                    depth_least,
+                    all / f64::from(secs),
+                    all / f64::from(s.frames.max(1))
+                );
+            }
+            if cfg.stereo_steady > 0.0 || cfg.stereo_whole > 0 {
+                let joined = crate::render::STEADIED.swap(0, Ordering::Relaxed);
+                let anew = crate::render::STARTED_ANEW.swap(0, Ordering::Relaxed);
+                log!(
+                    "stats: stereo_steady {}, stereo_whole {}: the moves of {joined} pictures joined to those before, {anew} begun anew",
+                    cfg.stereo_steady,
+                    cfg.stereo_whole
+                );
+            }
+            if self.square != 0.0 {
+                let [all, wide] = std::mem::take(&mut self.turn_wide.frames);
+                log!(
+                    "stats: view shape: {:.3}, wider in a turn of the head {} times so far, {:.0} % of the time, for {:.0} ms of the turn; last picture {:.3}",
                     self.square,
                     self.turn_wide.times,
+                    100.0 * wide as f32 / all.max(1) as f32,
+                    self.turn_wide.ahead_ms(cfg.square_turn_ms),
                     self.shown.as_ref().map_or(0.0, |s| s.aspect)
+                );
+            }
+            if cfg.view_top < 1.0 {
+                log!(
+                    "stats: view_top {}: {}; last picture: shift {:.3}, {:.1} degrees high",
+                    cfg.view_top,
+                    match (self.top_asked, self.top_refused == Some(cfg.view_top)) {
+                        (_, true) => "not in use (the mod does not do it)",
+                        (Some(_), _) => "in use",
+                        _ => "not in use now",
+                    },
+                    self.shown.as_ref().map_or(0.0, |s| s.lens[0].shift[1]),
+                    self.shown.as_ref().map_or(0.0, |s| s.fov_deg)
                 );
             }
             if cfg.puredark || cfg.own_other_eye {
@@ -3406,8 +4372,9 @@ impl<'a> Session<'a> {
                 .map(|n| n.swap(0, Ordering::Relaxed))
                 .collect();
             log!(
-                "stats: upscalings known by their view with the game 0/1/2/3+ frames ahead: {}/{}/{}/{}; not known {}",
-                ahead[0], ahead[1], ahead[2], ahead[3], ahead[4]
+                "stats: upscalings known by their view with the game 0/1/2/3+ frames ahead: {}/{}/{}/{}; not known {}{}",
+                ahead[0], ahead[1], ahead[2], ahead[3], ahead[4],
+                crate::depth::view_line(ahead[4], crate::depth::VIEW_OFF.load(Ordering::Relaxed))
             );
             log!(
                 "stats: hitches: {} noted; pictures of another camera covered {}; pictures without depth skipped {}",
@@ -3470,6 +4437,7 @@ impl Drop for Session<'_> {
                 .take()
                 .into_iter()
                 .flatten()
+                .chain(self.gaze.space.take())
                 .chain([self.view, self.local])
             {
                 if space.into_raw() != 0 {

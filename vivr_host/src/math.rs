@@ -108,6 +108,20 @@ pub(crate) fn square_aspect(side: f32, tv: f32, margin: f32, widest: f32) -> Opt
         .then_some(aspect.max(0.75))
 }
 
+/// (0.5.119) The widest shape a view without its top may be asked in (it is lower, and so wider for its
+/// height than 16:9 may be), for [`square_aspect`]: what is left of it is what `asked_shape` asks.
+pub(crate) const WIDEST_CUT: f32 = 2.6;
+
+/// (0.5.119) `view_top`: a view with the tangent `full` up and down, of which only the part `top` is
+/// drawn above the middle. Its tangent up, and that of half its height. `None`: all of it is drawn.
+pub(crate) fn cut_top(full: f32, top: f32) -> Option<(f32, f32)> {
+    if !(top < 1.0 && full > 0.3 && full.is_finite()) {
+        return None;
+    }
+    let up = full * top.max(0.4);
+    Some((up, (up + full) * 0.5))
+}
+
 /// (0.5.107) What an eye sees, as tangents: out to its own side, towards the nose, up and down. The
 /// other eye's is the same in the mirror.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -193,6 +207,25 @@ pub(crate) fn covers((th, tv): (f32, f32), shift: [f32; 2]) -> [f32; 4] {
 /// (0.5.54) The shape as it is asked of the mod. vivr takes them up to 2.6 (viewport.rs), and 16:9 is
 /// how it is told to leave the game's own: one that is really wanted goes a little over it (with a
 /// picture that is not 16:9 the game's own would be narrower).
+/// (0.5.116) `stereo_car_far`: the title's inverted depths (`near / z` for something `z` metres
+/// away) of half of `far` metres and of `far`: nearer than the first everything keeps its depth,
+/// farther than the second nothing has any. (0, 0) when `far` is 0 (off) or not past the near
+/// plane.
+pub(crate) fn flat_depths(near: f32, far: f32) -> (f32, f32) {
+    if !(near > 0.0 && far > 2.0 * near) {
+        return (0.0, 0.0);
+    }
+    (2.0 * near / far, near / far)
+}
+
+/// The title's inverted depth of something `far` metres away (at most 1; 0 without a near plane).
+pub(crate) fn depth_at(near: f32, far: f32) -> f32 {
+    if !(near > 0.0 && far > 0.0) {
+        return 0.0;
+    }
+    (near / far).min(1.0)
+}
+
 pub(crate) fn asked_shape(shape: f32) -> f32 {
     const NONE: f32 = 16.0 / 9.0;
     if (shape - NONE).abs() < 0.02 {
@@ -275,6 +308,9 @@ pub(crate) fn angle_diff(a: f32, b: f32) -> f32 {
     d
 }
 
+/// [`LazyFollow::calmed`]: 1.5 degrees.
+const CALM_NEAR: f32 = 0.026;
+
 /// A panel that floats in front of the head without being stuck to it: it keeps its direction
 /// (heading, pitch) until the head looks more than `follow` radians away from it, then glides
 /// back in front (`dt`: seconds since the last call). `follow` 0: always in front.
@@ -285,6 +321,29 @@ pub(crate) struct LazyFollow {
 }
 
 impl LazyFollow {
+    /// (`ui_calm`, with `ui_follow_deg` 0) In front of the head, without its tremble: the panel comes after it
+    /// in about `calm` seconds while it is less than [`CALM_NEAR`] away, and the faster the farther it is, so
+    /// that a real turn of the head takes it along. Only the panel: the view itself is never smoothed.
+    pub(crate) fn calmed(&mut self, head: (f32, f32), calm: f32, dt: f32) -> (f32, f32) {
+        self.gliding = false;
+        let (yaw, pitch) = self.dir.unwrap_or(head);
+        let (dy, dp) = (angle_diff(head.0, yaw), head.1 - pitch);
+        let after = calm / (1.0 + dy.hypot(dp) / CALM_NEAR);
+        let k = if after > 1e-4 {
+            1.0 - (-dt.clamp(0.0, 0.2) / after).exp()
+        } else {
+            1.0
+        };
+        let out = (yaw + dy * k, pitch + dp * k);
+        let out = if out.0.is_finite() && out.1.is_finite() {
+            out
+        } else {
+            head
+        };
+        self.dir = Some(out);
+        out
+    }
+
     pub(crate) fn step(&mut self, head: (f32, f32), follow: f32, dt: f32) -> (f32, f32) {
         let Some((yaw, pitch)) = self.dir else {
             self.dir = Some(head);
@@ -501,6 +560,19 @@ pub(crate) fn piece(pose: Pose, size: [f32; 2], part: [f32; 4]) -> (Pose, [f32; 
     )
 }
 
+/// (0.5.119) `head` with its place so much higher that the markers (`MARKERS_FAR` away) are seen up by the
+/// tangent `up`: for a view that is off the middle by that. 0: `head` itself.
+pub(crate) fn raised(head: Pose, up: f32) -> Pose {
+    if up == 0.0 {
+        return head;
+    }
+    let by = rotate(head.q, [0.0, up * MARKERS_FAR, 0.0]);
+    Pose {
+        q: head.q,
+        p: [0, 1, 2].map(|k| head.p[k] + by[k]),
+    }
+}
+
 /// The markers over their places, and what is written about one beside the middle: middle and size
 /// of each. `head`: the pose the game drew them with, for a view of the tangents `tan` to a side and
 /// up. The panel is `panel` tangents wide.
@@ -606,6 +678,35 @@ mod tests {
         }
         assert!(EyeView::of([0.0; 4], [0.0; 4]).is_none());
         assert!(EyeView::of([f32::NAN; 4], [f32::NAN; 4]).is_none());
+    }
+
+    #[test]
+    fn only_the_top_is_cut() {
+        // (A Steam Frame at `fov_margin` 0.92 and `square_margin` 1.05.)
+        let (full, side) = (50.4f32.to_radians().tan(), 1.671f32);
+        assert_eq!(cut_top(full, 1.0), None);
+        assert_eq!(cut_top(full, f32::NAN), None);
+        for top in [0.4f32, 0.5, 0.6, 0.7, 0.8, 0.9, 0.99] {
+            let (up, tv) = cut_top(full, top).unwrap();
+            assert!((up - full * top).abs() < 1e-6 && tv < full);
+            // What the mod reads from the four angles: as high, as wide, and its shift.
+            let shape = asked_shape(square_aspect(side, tv, 1.05, WIDEST_CUT).unwrap());
+            let shift = [0.0, (up - full) / (up + full)];
+            let [l, r, u, d] = covers((tv * shape, tv), shift).map(f32::tan);
+            assert!((u - up).abs() < 1e-5 && (d + full).abs() < 1e-5, "{top}");
+            assert!(r >= side * 1.05 - 1e-4 && (l + r).abs() < 1e-5, "{top}");
+            // Wide in a turn: still no wider than is asked, and the same up and down.
+            let wide = asked_shape(70f32.to_radians().tan() / tv);
+            // (At the very least of the top, a shape of 2.5 is a little narrower than that.)
+            let least = if top < 0.5 { 64.0f32 } else { 65.0 };
+            assert!(wide <= 2.5 && wide * tv > least.to_radians().tan(), "{top}");
+            // (`square_margin` at its least.) No narrower than the mod draws (0.7), and never wider than
+            // asked but for that.
+            let narrow = square_aspect(side, tv, 0.5, WIDEST_CUT).unwrap();
+            assert!((narrow - (side * 0.5 / tv).max(0.75)).abs() < 1e-6, "{top}");
+            // The mod draws from 60 to 120 degrees.
+            assert!((60.0..120.0).contains(&(2.0 * tv.atan().to_degrees())));
+        }
     }
 
     #[test]
@@ -883,6 +984,53 @@ mod tests {
             d = f.step((0.6, 0.0), 0.35, 0.011);
         }
         assert!((d.0 - 0.6).abs() < 0.03 && !f.gliding, "{d:?}");
+    }
+
+    #[test]
+    fn a_calm_panel_leaves_the_tremble_out_and_keeps_up_with_a_turn() {
+        for (calm, trembles, behind_deg) in [(0.15, 0.4, 5.0f32), (0.35, 0.2, 8.0)] {
+            // A head that trembles by 0.2 degrees, 8 times a second, at 90 pictures a second.
+            let mut f = LazyFollow::default();
+            let small = 0.2f32.to_radians();
+            let (mut low, mut high) = (f32::MAX, f32::MIN);
+            for i in 0..360 {
+                let t = i as f32 / 90.0;
+                let at = small * (std::f32::consts::TAU * 8.0 * t).sin();
+                let d = f.calmed((at, 0.0), calm, 1.0 / 90.0);
+                if i > 180 {
+                    (low, high) = (low.min(d.0), high.max(d.0));
+                }
+            }
+            assert!(
+                high - low < 2.0 * small * trembles,
+                "{calm}: {}",
+                high - low
+            );
+            // A turn of 100 degrees a second, across the back (+-180 degrees).
+            let mut f = LazyFollow::default();
+            let mut most = 0.0f32;
+            for i in 0..270 {
+                let at = 100f32.to_radians() * i as f32 / 90.0;
+                let d = f.calmed((angle_diff(at, 0.0), 0.0), calm, 1.0 / 90.0);
+                most = most.max(angle_diff(at, d.0).abs());
+            }
+            assert!(
+                most < behind_deg.to_radians(),
+                "{calm}: {}",
+                most.to_degrees()
+            );
+            // The head still again: in front of it within a second.
+            let stop = angle_diff(100f32.to_radians() * 269.0 / 90.0, 0.0);
+            let mut d = (0.0, 0.0);
+            for _ in 0..90 {
+                d = f.calmed((stop, 0.0), calm, 1.0 / 90.0);
+            }
+            assert!(angle_diff(stop, d.0).abs() < 0.3f32.to_radians());
+        }
+        // Off: the head's own way, and nothing bad is kept.
+        let mut f = LazyFollow::default();
+        f.calmed((0.0, 0.0), 0.0, 0.011);
+        assert_eq!(f.calmed((0.3, 0.1), 0.0, 0.011), (0.3, 0.1));
     }
 
     #[test]

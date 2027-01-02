@@ -1,0 +1,26 @@
+[package]
+name = "practice_xr"
+description = "A simulated OpenXR runtime for practice runs of the GTA VI VR mod without a headset. A tool for developers: never shipped."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+name = "practice_xr"
+crate-type = ["cdylib"]
+
+[dependencies]
+openxr-sys = "0.14.0"
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D12",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+] }
+
+[profile.release]
+opt-level = 2
+debug = false

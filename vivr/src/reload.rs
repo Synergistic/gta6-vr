@@ -50,7 +50,8 @@ pub fn set_on(on: bool) {
 
 /// Whether the hand reloads (`reload_hand`).
 pub fn is_on() -> bool {
-    ON.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs.)
+    crate::control::gesture(ON.load(Ordering::Relaxed))
 }
 
 /// The game says "menu open" as well while its own scope is up (a sniper rifle aimed, 0.9.186):
@@ -171,7 +172,6 @@ pub fn start(g: &Game<'_>) {
         }
         let _ = crate::throw::tick(g);
         let _ = crate::grab::tick(g);
-        let _ = crate::food::tick(g);
         Ok(Flow::Continue)
     });
     g.every(100, |g| {
@@ -326,10 +326,15 @@ fn step(g: &Game<'_>) -> Result<()> {
         viper::log!("vr reload: the test left 2 rounds in the clip of {hash:#010x}: {clip} -> {now} ({r:?})");
         clip = now;
     }
-    let wanted = crate::twohand::take_reloads();
+    // (With the trigger held the host has it first, action.rs: else a few rounds would go off.)
+    let wanted = if crate::action::rounds_wait(viper_rt::sys::now_us()) {
+        0
+    } else {
+        crate::twohand::take_reloads()
+    };
     if wanted > 0 {
         match w {
-            Some(w) if ON.load(Ordering::Relaxed) => {
+            Some(w) if is_on() => {
                 // What has no magazine takes its rounds one by one.
                 let one = crate::action::loose_on()
                     && crate::arsenal::of(hash)
@@ -376,6 +381,16 @@ fn step(g: &Game<'_>) -> Result<()> {
     let spare = w.is_none_or(|w| me.ammo(w).map_or(true, |all| all > clip));
     crate::magazine::look(hash, clip, spare, calm);
     LAST_CLIP.store(if hash == 0 { u32::MAX } else { clip }, Ordering::Relaxed);
+    crate::firstshot::set_ready(crate::firstshot::ready(hash, clip));
+    // (For the log only, when it has a line to write: what the game itself says is in the hand.)
+    let kind = |kind: u32| {
+        let mut a = Args::new();
+        a.handle(me.handle().ok()?).u32(kind);
+        // SAFETY: (Handle, i32 kinds) -> bool, as viper's `is_armed` asks it with every kind.
+        Some(unsafe { raw::call(&cmd::IS_PED_ARMED, &a, 1) }.bool())
+    };
+    // SAFETY: the home thread; the live player's ped.
+    unsafe { crate::firstshot::tick(me.address(), hash, clip, kind) };
     Ok(())
 }
 
@@ -436,11 +451,12 @@ pub fn note() -> alloc::string::String {
         + &crate::handback::note()
         + &crate::spread::note()
         + &crate::recoil::note()
+        + &crate::bodysize::note()
+        + &crate::jumps::note()
         + &crate::throw::note()
         + &crate::grab::note()
         + &crate::door::note()
         + &crate::guide::note()
-        + &crate::food::note()
         + &crate::gate::note()
 }
 

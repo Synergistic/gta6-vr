@@ -22,9 +22,13 @@ pub(crate) const POSE_MAGIC: u32 = 0x3150_5256; // "VRP1"
 pub(crate) const POSE_SIZE: usize = 128;
 pub(crate) const GAME_MAGIC: u32 = 0x3147_5256; // "VRG1"
 pub(crate) const GAME_SIZE: usize = 64;
+/// What this host writes as VRG1's version (the mod asks only for what that says it knows).
+/// (4 was a trial's, since taken back: bits 10 to 12 at offset 56.)
+pub(crate) const GAME_VERSION: u32 = 15;
 
 pub(crate) const HANDS_MAGIC: u32 = 0x3148_5256; // "VRH1"
 pub(crate) const HANDS_SIZE: usize = 128;
+pub(crate) const HANDS_VERSION: u32 = 2;
 /// VRH1 flags of one hand (the right hand's are shifted left by 8).
 pub(crate) const HAND_ORIENTATION: u32 = 1;
 pub(crate) const HAND_POSITION: u32 = 1 << 1;
@@ -56,6 +60,8 @@ pub(crate) const BTN_MENU: u32 = 1 << 3;
 /// The left hand's word only: the direction pad of a controller that has one (Steam Frame), for
 /// the mod's menu. Up, down, left, right are bits 4 to 7, in the order of the pad's own bits.
 pub(crate) const BTN_DPAD_SHIFT: u32 = 4;
+/// The right hand's word only: its bumper, the game's RB (Steam Frame; the mod's log of WAiNK's scans).
+pub(crate) const BTN_RB: u32 = 1 << 4;
 pub(crate) const TOUCH_FACE1: u32 = 1 << 8;
 pub(crate) const TOUCH_FACE2: u32 = 1 << 9;
 pub(crate) const TOUCH_STICK: u32 = 1 << 10;
@@ -70,17 +76,33 @@ pub(crate) const FLAG_FOV: u32 = 1 << 3;
 pub(crate) const GAME_HEAD_DRIVEN: u32 = 1;
 /// The mod asks for the aim (the pad's left trigger): on foot, the stick to a side or back.
 pub(crate) const GAME_STRAFE: u32 = 1 << 1;
-/// The mod turns the view in steps (snap turn): the game gets `turn_rx` as the right stick's
-/// sideways push instead of the stick's own.
+/// The mod turns the view itself (snap turn; `turn_rate`, mod 0.9.223): the game gets `turn_rx` as
+/// the right stick's sideways push instead of the stick's own.
 pub(crate) const GAME_SNAP: u32 = 1 << 2;
 /// (Bits 3 and 4: the holsters, holster.rs.) Mod 0.9.87: VR is on, the player is on foot (not in
 /// a vehicle) and the mod's menu is closed: the controllers' left stick walks where the left hand
 /// points (`move_dir = hand`).
 pub(crate) const GAME_ON_FOOT: u32 = 1 << 5;
+/// VRG1 flag (vivr's car.rs `start_fade`): the mod puts the view somewhere else at once, now or just before:
+/// the first picture from there comes up from the dark (blink.rs).
+pub(crate) const GAME_FADE: u32 = 1 << 6;
 /// VRG1 flag (mod 0.9.107, roomstep.rs): the player walked in the room; the game's left stick is
 /// to be the push at offsets 44 (x, right) and 48 (y, ahead), i32, while the controllers' own
 /// left stick is at rest.
 pub(crate) const GAME_ROOM_STEP: u32 = 1 << 7;
+/// VRG1 version 2 (vivr's padwalk.rs, Gamepad mode): with this at offset 48 and `GAME_ROOM_STEP`
+/// clear, offset 44 is an angle (f32, radians, to the left positive) by which the left stick the
+/// game sees is turned. (Every flag bit and every other offset has an owner; the mod never asks
+/// for a room step and a turn at once.)
+pub(crate) const WALK_TAG: u32 = 0x4B4C_4157; // "WALK"
+/// VRG1 version 11 (vivr's keyhand.rs, `key_by_hand`): with this at offset 48 and `GAME_ROOM_STEP` clear,
+/// offset 44 is the push of the right stick that the game is to see (two i16: x to the right in the low half,
+/// y up in the high half): a car's key is copied with the phone in the player's own hand.
+pub(crate) const KEY_TAG: u32 = 0x5359_454B; // "KEYS"
+/// VRG1 version 12 (vivr's wires.rs, `wires_by_hand`): with this at offset 48 and `GAME_ROOM_STEP` clear, offset 44
+/// is the push of the right stick as with [`KEY_TAG`], and the left stick's is the same with its x turned round:
+/// the two wires of a hotwire are held together by hand.
+pub(crate) const WIRE_TAG: u32 = 0x4552_4957; // "WIRE"
 /// VRG1 flag (mod 0.9.127, car.rs): VR is on, the player sits in a vehicle and the mod's menu is
 /// closed: the controllers drive with the left stick, the right hand aims and shoots (pad.rs).
 pub(crate) const GAME_IN_VEHICLE: u32 = 1 << 8;
@@ -139,13 +161,131 @@ pub(crate) fn game_menu_beat() -> u32 {
 }
 /// VRG1 offset 56 (vivr 0.9.161): 1 while the game's menu or map is open; read without the
 /// sequence lock (one u32). An older mod leaves it 0.
+/// The word in bits: bit 0 is the pause, and nothing else is read. Bits 8 and 9 are kept free:
+/// a mod of the days of VRG1 version 3 (its `wheel_horn`, since dropped) asks for the horn
+/// there of a host that writes version 3 or later, as this one still does. They are left alone.
 const GAME_PAUSED: usize = 56;
+const PAUSED_BIT: u32 = 1;
+/// (VRG1 version 5) The mod's own menu is there and opens by the pad, with VR on or not: a hold of
+/// the Menu button is its. An older mod leaves it 0.
+pub(crate) const LISTENS_BIT: u32 = 1 << 13;
+
+/// (The same word; no change of the layout: an older mod leaves them 0, an older host does not look.)
+/// On foot, a gun is in the hand; and the eye is at its sights.
+const GUN_BIT: u32 = 1 << 14;
+const SIGHTS_BIT: u32 = 1 << 15;
+/// (VRG1 version 6, the same word) The engine of the vehicle the player sits in does not run. An older mod
+/// leaves it 0.
+const ENGINE_OFF_BIT: u32 = 1 << 16;
+/// (VRG1 version 7, the same word) The player is at a vehicle's lock or wires, or copies its key
+/// with the phone (vivr's minigame.rs).
+/// An older mod leaves it 0.
+const MINIGAME_BIT: u32 = 1 << 17;
+/// (VRG1 version 8, the same word) One press of B is asked for, each time this begins: the game wants a
+/// crouch for a B that came as the phone went away (vivr's phoneleave.rs). An older mod leaves it 0.
+pub(crate) const STAND_UP_BIT: u32 = 1 << 18;
+/// (VRG1 version 9, the same word) Only the direction pad, A, B and what closes it are the mod's menu's
+/// while it is open: the game has the rest of the pad (the mod's `menu_walk`). Says nothing while it is closed. An older mod leaves it 0.
+pub(crate) const MENU_WALKS_BIT: u32 = 1 << 19;
+/// (VRG1 version 10, the same word) On foot, a gun with rounds in it is in the hand that aims, and a small
+/// pull of the right trigger is to be a full one (the mod's `first_shot_fast`). An older mod leaves it 0.
+pub(crate) const LIGHT_PULL_BIT: u32 = 1 << 20;
+
+/// (VRG1 version 13, the same word) The picture is to be black for as long as this stays (the mod's
+/// `veh_out_dark`): blink.rs makes it, and believes it only while the mod's calls go on. An older mod leaves
+/// it 0.
+pub(crate) const DARK_BIT: u32 = 1 << 21;
+/// (VRG1 version 14, the same word) Changes with each shot of the player's (padmap.rs `Tap`). An older mod
+/// leaves it 0.
+pub(crate) const SHOT_BIT: u32 = 1 << 22;
+/// (VRG1 version 15, the same word) One press of Y, the game's button for getting into a vehicle, is asked for
+/// each time this begins (the mod's `grab_by_hand`). An older mod leaves it 0.
+pub(crate) const ENTER_BIT: u32 = 1 << 23;
+
+/// What the mod says of the gun in the player's hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Gun {
+    pub held: bool,
+    pub at_eye: bool,
+}
+
+fn gun_in(word: u32) -> Gun {
+    Gun {
+        held: word & GUN_BIT != 0,
+        at_eye: word & GUN_BIT != 0 && word & SIGHTS_BIT != 0,
+    }
+}
+
+pub(crate) fn gun() -> Gun {
+    gun_in(game_word())
+}
+
+fn game_word() -> u32 {
+    let g = GAME.load(Ordering::Acquire);
+    if g == 0 {
+        return 0;
+    }
+    // SAFETY: our own mapping of GAME_SIZE (64) bytes.
+    unsafe { std::ptr::read_volatile((g + GAME_PAUSED) as *const u32) }
+}
+
+/// In a vehicle the left stick steers nothing yet: it is the hotwire's ([`ENGINE_OFF_BIT`]).
+pub(crate) fn engine_off() -> bool {
+    game_word() & ENGINE_OFF_BIT != 0
+}
+
+/// The player opens a vehicle's lock, or is at its wires: the interface is that small game's.
+pub(crate) fn minigame() -> bool {
+    game_word() & MINIGAME_BIT != 0
+}
+
+/// The mod asks for one press of B ([`STAND_UP_BIT`]).
+pub(crate) fn stand_up() -> bool {
+    game_word() & STAND_UP_BIT != 0
+}
+
+/// The mod asks for one press of Y ([`ENTER_BIT`]).
+pub(crate) fn enter() -> bool {
+    game_word() & ENTER_BIT != 0
+}
+
+/// The mod's menu, while it is open, leaves the game the rest of the pad ([`MENU_WALKS_BIT`]).
+pub(crate) fn menu_walks() -> bool {
+    game_word() & MENU_WALKS_BIT != 0
+}
+
+/// The mod asks for a full pull from a small one ([`LIGHT_PULL_BIT`]).
+pub(crate) fn light_pull() -> bool {
+    game_word() & LIGHT_PULL_BIT != 0
+}
+
+/// Another one with each shot of the player's ([`SHOT_BIT`]).
+pub(crate) fn shot_odd() -> bool {
+    game_word() & SHOT_BIT != 0
+}
+
+/// The mod wants the picture black now ([`DARK_BIT`]), and the count of its calls, which goes on for as
+/// long as it means it. Not in the game's menu.
+pub(crate) fn dark() -> (bool, u32) {
+    let word = game_word();
+    let calls = game_state().map_or(0, |g| g.calls);
+    (word & DARK_BIT != 0 && !paused_in(word), calls)
+}
+
+/// The pause in that word: its bit 0 alone (the bits kept free are never the pause).
+fn paused_in(word: u32) -> bool {
+    word & PAUSED_BIT != 0
+}
 
 pub(crate) fn game_paused() -> bool {
-    let g = GAME.load(Ordering::Acquire);
-    // SAFETY: our own mapping of GAME_SIZE (64) bytes.
-    g != 0 && unsafe { std::ptr::read_volatile((g + GAME_PAUSED) as *const u32) } == 1
+    paused_in(game_word())
 }
+
+/// The mod's menu listens to the pad ([`LISTENS_BIT`]).
+pub(crate) fn menu_listens() -> bool {
+    game_word() & LISTENS_BIT != 0
+}
+
 static HANDS: AtomicUsize = AtomicUsize::new(0);
 
 unsafe fn map(name: windows::core::PCWSTR, size: usize) -> usize {
@@ -181,7 +321,9 @@ pub(crate) fn create() -> bool {
         if GAME.load(Ordering::Acquire) == 0 {
             let g = map(w!("Local\\ViperVrGame"), GAME_SIZE);
             if g != 0 {
-                wr32(g, 4, 1);
+                // 2: the left stick is turned for the mod (`WALK_TAG`); 3: bits 8 and 9 at
+                // offset 56 were the horn's for a while, and are no longer read; 5: its bit 13.
+                wr32(g, 4, GAME_VERSION);
                 wr32(g, 0, GAME_MAGIC);
                 GAME.store(g, Ordering::Release);
             }
@@ -190,7 +332,7 @@ pub(crate) fn create() -> bool {
         if !crate::marks::has_block() {
             let m = map(w!("Local\\VivrMarks1"), crate::marks::SIZE);
             if m != 0 {
-                wr32(m, 4, 2); // 2: kind 2, a scope, is shown (0.5.47)
+                wr32(m, 4, 7); // 2: kind 2, a scope, is shown (0.5.47); 3: kinds 3 to 5, the phone's aim; 4: kind 6, the gun's dot; 5: kind 7, a wire; 6: six marks, kind 9, a hand, and kind 10, a car that cannot be scanned yet; 7: how much there is of a ring, and a wire that a hand has
                 wr32(m, 0, crate::marks::MAGIC);
                 crate::marks::set_block(m);
             }
@@ -204,11 +346,21 @@ pub(crate) fn create() -> bool {
                 crate::seat::set_block(s);
             }
         }
+        // Where the steering wheel is, for the mod (rimsee.rs): an extra too.
+        if !crate::rimsee::has_block() {
+            let r = map(w!("Local\\VivrRim1"), crate::rimsee::SIZE);
+            if r != 0 {
+                wr32(r, 4, crate::rimsee::VERSION);
+                wr32(r, 0, crate::rimsee::MAGIC);
+                crate::rimsee::set_block(r);
+            }
+        }
         // The hands' block is an extra: the head works without it.
         if HANDS.load(Ordering::Acquire) == 0 {
             let h = map(w!("Local\\ViperVrHands"), HANDS_SIZE);
             if h != 0 {
-                wr32(h, 4, 1);
+                // 2: the host times the Menu button's hold and tells it (`padmap::NAV_HELD`).
+                wr32(h, 4, HANDS_VERSION);
                 wr32(h, 0, HANDS_MAGIC);
                 HANDS.store(h, Ordering::Release);
             }
@@ -219,6 +371,31 @@ pub(crate) fn create() -> bool {
 
 unsafe fn wr32(base: usize, off: usize, v: u32) {
     std::ptr::write_volatile((base + off) as *mut u32, v);
+}
+
+/// A VRG1 block of the test's own in place of the shared one (which a running game would see).
+#[cfg(test)]
+pub(crate) fn game_block_for_test(on: bool) {
+    static BLOCK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let b = *BLOCK.get_or_init(|| Box::leak(Box::new([0u64; GAME_SIZE / 8])).as_ptr() as usize);
+    if on {
+        // What the last test had the mod say is not said in this one: the flags, the push or turn of the
+        // left stick, the eye, the word at 56. (The two counts stay: one that changes is a sign of life.)
+        for off in [12, 44, 48, 52, 56] {
+            // SAFETY: the block above.
+            unsafe { wr32(b, off, 0) };
+        }
+    }
+    GAME.store(if on { b } else { 0 }, Ordering::Release);
+}
+
+/// Writes one field of that block.
+#[cfg(test)]
+pub(crate) fn put_game_for_test(off: usize, v: u32) {
+    let g = GAME.load(Ordering::Acquire);
+    assert!(g != 0 && off + 4 <= GAME_SIZE);
+    // SAFETY: the block of `game_block_for_test`.
+    unsafe { wr32(g, off, v) };
 }
 
 unsafe fn rd32(base: usize, off: usize) -> u32 {
@@ -377,7 +554,12 @@ pub(crate) fn publish_hands(
         wr32(
             p,
             12,
-            (hands[0].flags & 0xFF) | ((hands[1].flags & 0xFF) << 8) | stick | left | pressed,
+            (hands[0].flags & 0xFF)
+                | ((hands[1].flags & 0xFF) << 8)
+                | stick
+                | left
+                | pressed
+                | PAD_NAV.load(Ordering::Relaxed),
         );
         let [sx, sy] = right_stick.unwrap_or([0.0; 2]);
         wr32(p, 112, sx.to_bits());
@@ -405,8 +587,41 @@ pub(crate) fn publish_hands(
     }
 }
 
+/// VRH1 flags, bits 22 to 31 (`padmap::NAV_*`): what a real pad does in the mod's menu, as last
+/// told (the left stick or the direction pad, A, B, both sticks pressed), and what opens it.
+static PAD_NAV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Tells the mod what a real pad does in its menu (`padmap::NAV_*` bits). The XR thread, every
+/// headset frame, with or without controllers: written when it changes, and again on every frame
+/// while anything is held, so that the mod (which only believes a block that goes on changing)
+/// never keeps a button the host stopped telling.
+pub(crate) fn set_pad_nav(nav: u32) {
+    let nav = nav & crate::padmap::NAV_MASK;
+    let was = PAD_NAV.swap(nav, Ordering::Relaxed);
+    if nav == 0 && was == 0 {
+        return;
+    }
+    let p = HANDS.load(Ordering::Acquire);
+    if p == 0 {
+        return;
+    }
+    // SAFETY: as in `publish_hands` (the same writer thread); only the flags' own bits change.
+    unsafe {
+        let mut seq = rd32(p, 8).wrapping_add(1) | 1;
+        if seq == u32::MAX {
+            seq = 1;
+        }
+        wr32(p, 8, seq);
+        fence(Ordering::SeqCst);
+        wr32(p, 12, (rd32(p, 12) & !crate::padmap::NAV_MASK) | nav);
+        fence(Ordering::SeqCst);
+        wr32(p, 8, seq.wrapping_add(1));
+    }
+}
+
 /// Marks the hands as gone (no controllers, or the headset went away).
 pub(crate) fn unpublish_hands() {
+    PAD_NAV.store(0, Ordering::Relaxed);
     let p = HANDS.load(Ordering::Acquire);
     if p == 0 {
         return;
@@ -435,6 +650,25 @@ pub(crate) struct GameState {
     pub turn_rx: i16,
     /// With `GAME_ROOM_STEP`: the left stick the game is to see (x right, y ahead).
     pub step: [i16; 2],
+    /// With `WALK_TAG`: the angle to turn the left stick by (radians, to the left positive).
+    pub walk_turn: Option<f32>,
+    /// With `KEY_TAG`: the right stick the game is to see (x right, y up).
+    pub key: Option<[i16; 2]>,
+    /// With `WIRE_TAG`: the same, and the left stick is its mirror.
+    pub wires: Option<[i16; 2]>,
+}
+
+/// The right stick's push in offsets 44 and 48, if that is what they hold under `tag`.
+fn push_under(tag: u32, flags: u32, at44: u32, at48: u32) -> Option<[i16; 2]> {
+    (flags & GAME_ROOM_STEP == 0 && at48 == tag)
+        .then(|| [at44 as i16, (at44 >> 16) as i16].map(|v| v.max(-32767)))
+}
+
+/// The angle for the left stick in offsets 44 and 48, if that is what they hold.
+fn walk_turn(flags: u32, at44: u32, at48: u32) -> Option<f32> {
+    (flags & GAME_ROOM_STEP == 0 && at48 == WALK_TAG)
+        .then(|| f32::from_bits(at44))
+        .filter(|d| d.is_finite())
 }
 
 /// What the mod's viewport hook says about the newest frame the game built its camera for
@@ -502,16 +736,20 @@ pub(crate) fn game_state() -> Option<GameState> {
                 continue;
             }
             fence(Ordering::SeqCst);
+            let (flags, at44, at48) = (rd32(g, 12), rd32(g, 44), rd32(g, 48));
             let st = GameState {
-                flags: rd32(g, 12),
+                flags,
                 applied_seq: rd32(g, 16),
                 calls: rd32(g, 20),
                 fov_deg: f32::from_bits(rd32(g, 24)),
                 turn_rx: (rd32(g, 28) as i32).clamp(-32767, 32767) as i16,
                 step: [
-                    (rd32(g, 44) as i32).clamp(-32767, 32767) as i16,
-                    (rd32(g, 48) as i32).clamp(-32767, 32767) as i16,
+                    (at44 as i32).clamp(-32767, 32767) as i16,
+                    (at48 as i32).clamp(-32767, 32767) as i16,
                 ],
+                walk_turn: walk_turn(flags, at44, at48),
+                key: push_under(KEY_TAG, flags, at44, at48),
+                wires: push_under(WIRE_TAG, flags, at44, at48),
             };
             fence(Ordering::SeqCst);
             if rd32(g, 8) == s1 {
@@ -520,4 +758,45 @@ pub(crate) fn game_state() -> Option<GameState> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Offset 56: the pause is bit 0 alone, also from a mod that still asks for the horn in
+    /// bits 8 and 9 (this host says version 3 or later, so such a mod writes them).
+    #[test]
+    fn the_pause_is_bit_0_whatever_an_older_mod_writes_beside_it() {
+        assert!(!paused_in(0) && paused_in(1));
+        for word in [0x100, 0x200, 0x300] {
+            assert!(!paused_in(word) && paused_in(word | 1), "{word:#x}");
+        }
+        assert!(!paused_in(LISTENS_BIT) && LISTENS_BIT & 0x1F00 == 0);
+        // The gun's bits are nothing else's, and no eye is at the sights of no gun.
+        assert_eq!(
+            (GUN_BIT
+                | SIGHTS_BIT
+                | ENGINE_OFF_BIT
+                | MINIGAME_BIT
+                | STAND_UP_BIT
+                | LIGHT_PULL_BIT
+                | SHOT_BIT
+                | ENTER_BIT
+                | DARK_BIT)
+                & (LISTENS_BIT | PAUSED_BIT | 0x1F00),
+            0
+        );
+        let gun = |held, at_eye| Gun { held, at_eye };
+        assert_eq!(gun_in(LISTENS_BIT | PAUSED_BIT | 0x1F00), gun(false, false));
+        assert_eq!(gun_in(GUN_BIT), gun(true, false));
+        assert_eq!(gun_in(GUN_BIT | SIGHTS_BIT), gun(true, true));
+        assert_eq!(gun_in(SIGHTS_BIT), gun(false, false));
+        assert_eq!(gun_in(ENGINE_OFF_BIT | MINIGAME_BIT), gun(false, false));
+        assert_eq!((GAME_VERSION, HANDS_VERSION), (15, 2));
+        // No hand has the bit that tells of the hold.
+        let hand = HAND_ORIENTATION | HAND_POSITION | HAND_TRACKED;
+        assert_eq!(hand & crate::padmap::NAV_MASK, 0);
+        assert_eq!((hand << 8) & crate::padmap::NAV_MASK, 0);
+    }
 }

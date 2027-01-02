@@ -27,9 +27,10 @@ Key modules: `vivr/src/lib.rs` (entry, settings, keys table at the top), `head.r
 the head bone), `pose.rs` (arms after the animation, shots from the gun, aim dot), `strafe.rs` and
 `sidestep.rs` (walking sideways/backwards), `relay.rs` (detours that survive hot reload),
 `lead.rs` + `eyes.rs` (camera leads the body), `body.rs` + `roomstep.rs` (crouch, lean, room
-steps), `fingers.rs`, `twohand.rs`, `holster.rs`, `reload.rs`, `barrels.rs` (break-action shotguns), `blade.rs` (melee), `adjust.rs` (each weapon in the hand), `recoil.rs`, `snap.rs`, `car.rs`,
+steps), `handsonly.rs` + `strands.rs` (what of the body is drawn; its hair), `onlyhands.rs` (hands alone at a locked door), `wires.rs` (a hotwire's wires in the hands), `fingers.rs`, `holds.rs` (how the left hand lies on what it holds), `twohand.rs`, `holster.rs`, `reload.rs`, `barrels.rs` (break-action shotguns), `blade.rs` (melee), `touch.rs` (hands at other people), `adjust.rs` (each weapon in the hand), `recoil.rs`, `snap.rs`, `rate.rs` (smooth turn), `car.rs`,
 `postfx.rs` + `sharp.rs` (picture settings), `vrmenu.rs` (in-game VR menu, VIper's menu movie in
-`assets/`); `force.rs`, `probe.rs`, `watch.rs`, `scan.rs`, `camfind.rs`, `viewport.rs` are research
+`assets/`);
+`phoneapp.rs` (that menu on the game's phone: `phonetile.rs`, `handset.rs`, `phonepage.rs`, `phoneui.rs`, `phonehooks.rs`; `docs/PHONE_APP.md`), `phonewatch.rs`; `force.rs`, `probe.rs`, `watch.rs`, `scan.rs`, `camfind.rs`, `viewport.rs` are research
 experiments behind developer keys.
 Host: `hooks.rs`, `capture.rs`, `xr.rs`, `render.rs`, `xr_input.rs` + `padmap.rs` + `pad.rs`, `shm.rs`, `depth.rs` + `dump.rs` (stereo), `eyedlss.rs` (a DLSS per eye), `center.rs` (DLSS on a box in the middle), `holster.rs`, `larpui.rs` (UI panel, needs a patched larp).
 

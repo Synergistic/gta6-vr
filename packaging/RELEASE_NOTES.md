@@ -1,21 +1,37 @@
-**Alpha version of a VR mod for GTA VI on the larp emulator (or its fork VODKA), for Meta Quest 3 with Virtual Desktop.**
+**GTA VI VR for the Steam Frame: an alpha VR mod for GTA VI on the larp family of emulators (larp, VODKA, Vodka Continued), for a Valve Steam Frame with Steam Link and SteamVR.** It builds on the original mod, [vilaherba-design/gta6-vr](https://github.com/vilaherba-design/gta6-vr), from its release 0.9.209, and is not the official mod.
 Mod 0.9.209 · host 0.5.115 · HUD 0.2.4 · launcher 0.3.2 · game build 1.0.2.1 only.
+
+> **About these notes.** Everything under "The original mod's release notes" below is the original mod's history, kept as it was written, for a Quest 3 with Virtual Desktop. Its tests, its "tell us" links and its issue numbers are the original project's. Its menu paths and its controls are those of each version: the VR menu has been reorganised since, and the Steam Frame controllers have a layout of their own. To play, follow the play guide (`GUIDE.html` in the zip, `docs/GUIDE.md` in the source), not the old entries. Report this project's problems in this project's repository, not in the original's.
 
 ### Install
 
-**VODKA or vodka-continued, the easy way:** unzip the whole folder anywhere, connect the headset, open `GTA6-VR.exe`, choose the 3D and press Play. Delete any older `vivr` files from VODKA's own `mods` folder first. The program is not signed, so Windows may warn you the first time.
+You need a Valve Steam Frame with its controllers, connected to the PC with Steam Link, and SteamVR set as the OpenXR runtime (in SteamVR's settings).
+
+**VODKA or Vodka Continued, with the launcher:** unzip the whole folder anywhere, put the headset on and connect it with Steam Link, open `GTA6-VR.exe`, choose the 3D and press Play. Delete any older `vivr` files from VODKA's own `mods` folder first. The program is not signed, so Windows may warn you the first time.
 
 **By hand** (larp, or VODKA without the launcher):
 
-1. Download `gta6-vr-v0.9.209.zip` below.
-2. Copy everything in its `mods` folder into `<larp folder>\bin\mods\` (create it if needed). With VODKA: into the `mods` folder beside `vodka.exe` or `vodka-continued.exe`.
-3. Frame generation **off**, HDR **off** (on VODKA and vodka-continued the mod now does this by itself, see below).
-4. Connect the headset with Virtual Desktop **before** starting the game, then start the game as usual.
-5. In game, NumLock on: **Numpad0** VR on/off, **Numpad5** recenter, **Ctrl+Alt+M** (or both thumbsticks held in) VR menu. The first time: VR menu > Body > Calibrate.
+1. Download the `gta6-vr-<version>.zip` below, or build the three DLLs from the source as the README says.
+2. Copy everything in its `mods` folder into `<larp folder>\bin\mods\` (create it if needed). With VODKA: into the `mods` folder beside `vodka.exe` or `vodka-continued.exe`. If an older copy of the mod is there, replace all three DLLs: they have to match each other.
+3. Frame generation **off**, HDR **off** (on VODKA and Vodka Continued the mod turns HDR off by itself).
+4. Put the headset on and connect it with Steam Link **before** starting the game, then start the game as usual.
+5. In game, hold **both sticks in for half a second** for the VR menu: choose "VR on", look straight ahead and choose "Recenter". The first time: VR menu > Body > Calibrate. On the keyboard, NumLock on: **Numpad0** VR on/off, **Numpad5** recenter, **Ctrl+Alt+M** VR menu.
 
-**Upgrading from 0.9.128 or older:** the files are now called `vivr*`. Delete the old `viper_vr.dll`, `viper_vr_hud.dll` and `viper_vr_host.dll` from `bin\mods\` (otherwise the mod runs twice). To keep your settings, rename your `viper_vr*.toml` files to `vivr*.toml` and the folder `<game>\mods\viper_vr\` to `vivr\`.
+**Coming from the original mod 0.9.128 or older:** the files are now called `vivr*`. Delete the old `viper_vr.dll`, `viper_vr_hud.dll` and `viper_vr_host.dll` from `bin\mods\` (otherwise the mod runs twice). To keep your settings, rename your `viper_vr*.toml` files to `vivr*.toml` and the folder `<game>\mods\viper_vr\` to `vivr\`.
 
-Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Controls and settings: [play guide](https://github.com/vilaherba-design/gta6-vr/blob/main/docs/GUIDE.md).
+Uninstall: delete those files. Full steps in `INSTALL.txt` inside the zip. Controls and settings: the play guide, `GUIDE.html` in the zip (`docs/GUIDE.md` in the source; `GUIA.html` in Spanish).
+
+### In this project
+
+What this project adds to the original's 0.9.209. The README says what each does, and under "Status" what has been played in a headset and what has only been built.
+
+- **Steam Frame controllers** as the game's Xbox pad, button for button, with the grips as your hands (`frame_controller`, on).
+- **VR menu** reorganised: a "Sharp and smooth" page (frame lock, room at the sides), Game > Vehicles (seat height), Game > "Exit game", Picture > Advanced. The direction pad moves it.
+- **Body shown** (`body_shown`): how much of the character you see; it stays dressed.
+- **Radar on the dash** in a vehicle (`ui_dash`, off).
+- **Test settings, off:** `ready_pictures`, `queue_high`, `stereo_car_far`.
+
+### The original mod's release notes
 
 > **How this was tested:** in the game on vodka-continued with an RTX 4090, mostly with a **simulated headset**. Play on a real Quest 3 has only just begun, and nothing new in 0.9.209 has been confirmed on one yet. If something looks wrong in yours, please [tell us](https://github.com/vilaherba-design/gta6-vr/issues/new/choose).
 

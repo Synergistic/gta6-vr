@@ -116,12 +116,12 @@ pub fn not_open(now_us: u64) -> Option<alloc::string::String> {
     let f = v as u32;
     let mut why = alloc::string::String::new();
     for (bit, what) in [
-        (1 << 3, " a holster, food or a thing by the hand;"),
+        (1 << 3, " a holster or a thing by the hand;"),
         (1 << 8, " in a vehicle;"),
         (1 << 10, " the phone;"),
         (1 << 12, " using something;"),
         (1 << 15, " the parachute;"),
-        (1 << 28, " at the belt or the pocket;"),
+        (1 << 28, " at the belt;"),
     ] {
         if f & bit != 0 {
             why.push_str(what);

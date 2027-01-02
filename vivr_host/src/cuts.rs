@@ -25,6 +25,14 @@ pub(crate) const POSE_FAR_DEG: f32 = 40.0;
 pub(crate) const POSE_FAR_M: f32 = 0.30;
 /// The game's field of view changing by more than this between two pictures (degrees).
 pub(crate) const FOV_JUMP_DEG: f32 = 5.0;
+/// (0.5.119) Within this of the field of view asked for (degrees) a picture is of the view that was asked.
+pub(crate) const SAME_FOV_DEG: f32 = 0.5;
+
+/// Whether a picture is of another camera of the game: its field of view is far from the `last` one's (0:
+/// none yet), and (0.5.119) is not the one `asked` for now (it is then our view that changed).
+pub(crate) fn foreign_fov(fov: f32, last: f32, asked: f32) -> bool {
+    last > 0.0 && (fov - last).abs() > FOV_JUMP_DEG && (fov - asked).abs() > SAME_FOV_DEG
+}
 /// For how long pictures of another camera (another field of view) are left out before they
 /// are taken as a real change of the VR camera's field of view.
 pub(crate) const FOREIGN_HOLD: Duration = Duration::from_millis(700);
@@ -159,9 +167,73 @@ macro_rules! cut {
     };
 }
 
+/// (0.5.116) Which picture the headset thread shows next (`ready_pictures`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Pick {
+    /// The newest one.
+    Newest,
+    /// The one the newest replaced: the card has finished it, and not the newest.
+    Before,
+    /// A new one is there, but the card has finished neither.
+    NotYet,
+    /// Nothing newer than the one shown.
+    Nothing,
+}
+
+/// The picture to show after the one with the serial `last`, of the `newest` and the one `before`
+/// it (each: its serial, and the value the present side's fence has once its copy is done).
+/// `ready`: only one whose copy the card has finished (`done`: where that fence is); `force`: the
+/// newest all the same. Without `ready`: the newest, as it always was.
+pub(crate) fn pick(
+    newest: Option<(u64, u64)>,
+    before: Option<(u64, u64)>,
+    last: u64,
+    ready: bool,
+    done: u64,
+    force: bool,
+) -> Pick {
+    let Some((serial, fence)) = newest.filter(|n| n.0 != last) else {
+        return Pick::Nothing;
+    };
+    if !ready || force || fence <= done {
+        return Pick::Newest;
+    }
+    match before {
+        // (Never back to a picture from before the one shown.)
+        Some((s, f)) if s > last && s < serial && f <= done => Pick::Before,
+        _ => Pick::NotYet,
+    }
+}
+
+/// Alternate-eye stereo: whether the other eye's own picture can be shown beside this one, by the shapes
+/// of their views (each: `Frame::aspect`, `Frame::shift`). `each_own`: each eye is shown with the
+/// view its picture was drawn with; otherwise both are shown with one shape.
+pub(crate) fn beside(a: (f32, [f32; 2]), b: (f32, [f32; 2]), each_own: bool) -> bool {
+    each_own || (a.0 - b.0).abs() < 0.001 && (a.1[1] - b.1[1]).abs() < 0.001
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_eyes_have_one_shape_or_each_its_own() {
+        let (square, wide) = ((1.301, [0.0, -0.25]), (1.991, [0.0, -0.25]));
+        assert!(beside(square, square, false) && !beside(square, wide, false));
+        // (As the view grows in a turn of the head: the other eye's is still as it was.)
+        assert!(beside(square, wide, true));
+        // With the top and without it (`view_top`).
+        assert!(!beside(square, (1.301, [0.0, 0.0]), false));
+    }
+
+    #[test]
+    fn our_own_view_that_changed_is_no_other_camera() {
+        // The game's own camera (50) is, a small change is not, nor the first picture.
+        assert!(foreign_fov(50.0, 100.8, 100.8) && foreign_fov(50.0, 94.8, 94.8));
+        assert!(!foreign_fov(97.0, 100.8, 100.8) && !foreign_fov(50.0, 0.0, 100.8));
+        // `view_top` from 1 to 0.6 and back.
+        assert!(!foreign_fov(88.0, 100.8, 88.0) && !foreign_fov(100.8, 88.0, 100.8));
+    }
 
     #[test]
     fn a_run_reports_its_length_when_it_ends() {
@@ -215,5 +287,27 @@ mod tests {
         let q = [0.0, h.sin(), 0.0, h.cos()];
         assert!((angle_deg(id, q) - 90.0).abs() < 0.1);
         assert!((distance([0.0; 3], [3.0, 4.0, 0.0]) - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_picture_shown_next() {
+        // (serial, fence value); the card has finished the copies up to `done`.
+        let (a, b) = (Some((10, 100)), Some((11, 101)));
+        // As it always was: the newest, finished or not; nothing when it is the one shown.
+        assert_eq!(pick(b, a, 10, false, 0, false), Pick::Newest);
+        assert_eq!(pick(b, a, 11, false, 0, false), Pick::Nothing);
+        assert_eq!(pick(None, None, 0, true, 0, false), Pick::Nothing);
+        // Ready pictures: the newest once the card has finished it.
+        assert_eq!(pick(b, a, 10, true, 101, false), Pick::Newest);
+        assert_eq!(pick(b, a, 10, true, 100, false), Pick::NotYet);
+        // The one before it, when that one is finished and was not shown yet.
+        assert_eq!(pick(b, a, 9, true, 100, false), Pick::Before);
+        assert_eq!(pick(b, a, 9, true, 99, false), Pick::NotYet);
+        // Never back: with the newest shown, the one before it is not new.
+        assert_eq!(pick(b, a, 11, true, 200, false), Pick::Nothing);
+        // No picture for too long: the newest, unfinished as it is.
+        assert_eq!(pick(b, a, 10, true, 0, true), Pick::Newest);
+        // A lost device completes every fence at once.
+        assert_eq!(pick(b, None, 10, true, u64::MAX, false), Pick::Newest);
     }
 }

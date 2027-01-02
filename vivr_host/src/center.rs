@@ -15,7 +15,8 @@
 //! Both are DLSSs of the kind the game runs (Super Resolution or Ray Reconstruction), made here like
 //! the second one of `eyedlss.rs`: the engine is not changed. With `dlss_per_eye` each eye has its own two;
 //! without it both eyes share them and the box is where it suits both. On the flat screen, in
-//! menus, and after anything unexpected the game's own DLSS makes the whole picture.
+//! menus, and after anything unexpected the game's own DLSS makes the whole picture; also while a box that
+//! follows the eyes is told nothing of them (`dlss_center_lost`, `gaze::Away`).
 //!
 //! The idea (DLSS on a box in the middle, a cheaper pass round it, a faded seam, a box that stays put
 //! until it is well off) is from larp-vr's CheekyFoveated DLSS (GPL-3.0, github.com/egaliTechnology/larp-vr,
@@ -34,15 +35,20 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 use crate::cam::Cam;
 use crate::capture::transition;
+use crate::config::{CenterFollow, CenterLost};
 use crate::depth::{depth_view_format, mem_ok, method, ngx_resource};
 use crate::eyedlss::{self, succeeded, EvaluateFn, READABLE, RETIRE_AFTER};
+use crate::gaze::Why;
 use crate::shm::GameFrame;
-use crate::{cam, config, log, render};
+use crate::{cam, config, gaze, log, math, render, shm};
 
 /// For the log: pictures made with the box, and begun anew; the box as last used, in the game's
 /// picture (left, top, right, bottom, 16 bits each).
 pub(crate) static MADE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ANEW: AtomicU64 = AtomicU64::new(0);
+/// Pictures whose camera is not known: made as if the view were not off the middle, with the box where it was.
+pub(crate) static NO_CAMERA: AtomicU64 = AtomicU64::new(0);
+/// (0 while it follows the eyes: that would tell where they look.)
 pub(crate) static BOX: AtomicU64 = AtomicU64::new(0);
 /// Upscalings measured, and their time on the card together (ns).
 pub(crate) static TIMED: AtomicU64 = AtomicU64::new(0);
@@ -139,6 +145,130 @@ fn hold(held: &mut Option<[f32; 2]>, now: [f32; 2]) -> ([f32; 2], bool) {
     }
 }
 
+/// Pictures in which the box comes in over the edges after a jump to where it mostly was not.
+const SOFT: u32 = 3;
+
+/// The longest step of a box that follows something (the game's pixels): half of the seam, so that the
+/// strip that is new to the box is always faded. `fast` (`dlss_center_follow_fast`): nearly all of the seam;
+/// the strip is still inside it, its inner part less faded.
+fn longest(sizes: &Sizes, fast: bool) -> [f32; 2] {
+    let seam = sizes.made[0].min(sizes.made[1]) as f32 * FADE;
+    let part = if fast { 0.9 } else { 0.5 };
+    [0, 1].map(|i| seam * part * sizes.render[i] as f32 / sizes.out[i] as f32)
+}
+
+/// (0.5.121) The middle of a box that follows what is straight ahead, or the eyes. Without the frame's camera
+/// it stays where it is; (0.5.132) also while the eyes are not seen, unless `dlss_center_lost` has it go back.
+fn follow(
+    side: &mut Side,
+    cfg: &config::Config,
+    sizes: &Sizes,
+    cam: Option<&Cam>,
+    alone: bool,
+) -> [f32; 2] {
+    if let Some(from) = side.held.take() {
+        side.follow.at = Some(from);
+    }
+    let following = cfg.dlss_center_follow == CenterFollow::Eyes;
+    let Some(c) = cam else {
+        if following {
+            gaze::count(Err(Why::NoCamera));
+        }
+        return side.follow.at.unwrap_or([0.5; 2]);
+    };
+    let now = std::time::Instant::now();
+    let ahead = ahead(c.shift, alone);
+    let look = if !following {
+        None
+    } else if shm::game_paused() || shm::scene() {
+        gaze::count(Err(Why::Away));
+        None
+    } else {
+        let look = gaze::look(c.pose_seq, now).and_then(|l| {
+            let l = l.lined_up(cfg.dlss_center_eyes_offset);
+            // As the headset shows the picture (`xr.rs`).
+            let aspect = crate::capture::view_aspect(c.aspect, sizes.out[0], sizes.out[1]);
+            let half = math::fov_tangents(c.fov_deg, aspect, cfg.fov_horizontal, cfg.image_scale);
+            let shift = [if alone { c.shift[0] } else { 0.0 }, c.shift[1]];
+            let at = gaze::place(l.dir, half, shift).ok_or(Why::Off)?;
+            Ok((at, l))
+        });
+        gaze::count(look.and_then(|(at, l)| {
+            let on = at.iter().all(|v| (0.0..=1.0).contains(v));
+            on.then(|| l.aside()).ok_or(Why::Off)
+        }));
+        look.ok()
+    };
+    if look.is_some() {
+        side.away.seen = Some(now);
+    } else if following && cfg.dlss_center_lost != CenterLost::Ahead && side.away.seen.is_some() {
+        return side.follow.at.unwrap_or(ahead);
+    }
+    let fast = is_fast(cfg);
+    let landed = fast && look.is_some_and(|(_, l)| l.landed);
+    let look = look.map(|(at, l)| (at, l.settled));
+    let most = longest(sizes, fast);
+    let part = |n: [f32; 2]| [0, 1].map(|i| n[i] / sizes.render[i] as f32);
+    let half = part(sizes.given.map(|n| n as f32 * 0.5));
+    side.follow.go(look, landed, ahead, half, part(most), now)
+}
+
+/// The box goes after the eyes with less delay.
+fn is_fast(cfg: &config::Config) -> bool {
+    cfg.dlss_center_follow_fast && cfg.dlss_center_follow == CenterFollow::Eyes
+}
+
+/// The camera of the frame being upscaled.
+fn camera_of(count: u32) -> Option<Cam> {
+    let cam = cam::lookup(count).filter(Cam::sane);
+    if cam.is_none() {
+        NO_CAMERA.fetch_add(1, Ordering::Relaxed);
+    }
+    cam
+}
+
+/// What the move of a box that follows something means for its picture, now that it begins at `from`:
+/// what to add to the motion in it (the game's pixels), how strongly it goes over the edges, and whether
+/// its DLSS begins anew. `anew`: it does already; `fast`: as in `longest`.
+fn carry(
+    side: &mut Side,
+    from: [u32; 2],
+    follows: bool,
+    sizes: &Sizes,
+    anew: bool,
+    fast: bool,
+) -> ([i32; 2], f32, bool) {
+    let (mut by, mut moved) = ([0i32; 2], false);
+    let before = side.last.replace(from);
+    if !follows {
+        side.soft = 0;
+    } else if let Some(before) = before.filter(|_| !anew) {
+        by = gaze::carried(before, from);
+        let gone = by.map(|n| n.unsigned_abs() as f32);
+        let most = longest(sizes, fast);
+        let beyond = |part: f32| (0..2).any(|i| gone[i] > part * sizes.given[i] as f32);
+        // (A step may be longer by what `whole` looks around for.)
+        if (0..2).any(|i| gone[i] > most[i] + 2.0 * SEARCH as f32) {
+            gaze::JUMPS.fetch_add(1, Ordering::Relaxed);
+        } else if by != [0; 2] {
+            gaze::STEPS.fetch_add(1, Ordering::Relaxed);
+        }
+        // Where the box was not, its DLSS knows nothing yet: with much of that it comes in softly.
+        if beyond(0.5) {
+            side.soft = SOFT;
+        }
+        if beyond(0.999) {
+            (by, moved) = ([0; 2], true);
+        }
+    }
+    let mut strength = 1.0;
+    if side.soft > 0 {
+        strength = 1.0 - side.soft as f32 / (SOFT + 1) as f32;
+        side.soft -= 1;
+    }
+    (by, strength, moved)
+}
+
 /// All the sizes that the DLSSs and the textures depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Sizes {
@@ -173,6 +303,20 @@ fn sizes(render: [u32; 2], out: [u32; 2], part: f32, edges: f32) -> Option<Sizes
 
 /// The pixel taken of every two by two, by turns.
 const PICKS: [[u32; 2]; 4] = [[0, 0], [1, 1], [1, 0], [0, 1]];
+
+/// The one of them to take in picture number `turn`. Of those four by turns each place inside the small
+/// picture's pixel comes up again and again and others never do: the engine's offsets are nearly the same again
+/// after four pictures, and the dots by which the game thins out hair, leaves and cables after eight. With
+/// `thin` (`dlss_center_thin`) the order shifts by one after four pictures and after eight, so that in 32 pictures
+/// each pixel meets every offset and all eight patterns of dots.
+fn picked(turn: usize, thin: bool) -> [u32; 2] {
+    let n = if thin {
+        turn + turn / 4 + turn / 8
+    } else {
+        turn
+    };
+    PICKS[n % PICKS.len()]
+}
 
 /// The offset inside the pixel for the picture made of the pixels `pick`. (A point is drawn at its
 /// place plus the offset, as `eyedlss.rs` found on the game's own pictures: the pixel taken has its
@@ -211,6 +355,44 @@ fn clip_of(m: &[f32; 16], cam: Option<&Cam>, from: [f32; 2], to: [f32; 2]) -> Op
         }
     }
     Some(o)
+}
+
+/// (0.5.119) The engine's view-to-clip matrix in place of its own while this is there: the engine makes it
+/// from the angle and the picture's size, without the shift of a view that is off the middle.
+pub(crate) struct Clip {
+    map: Map,
+    old: usize,
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        // SAFETY: the engine's map, which outlives its call to the upscaling (`told`).
+        unsafe {
+            self.map.set(c"ViewToClipMatrix", Value::Pointer(self.old));
+        }
+    }
+}
+
+/// Tells Ray Reconstruction that the view drawn with `cam` is off the middle up or down (`view_top`).
+/// `None`: it is not, or there is no such matrix, and nothing was changed.
+///
+/// # Safety
+/// `params` is the map of an upscaling being asked for. The map points at `new` while what is given
+/// lives: it goes before that call is over, and before `new`.
+pub(crate) unsafe fn told(params: *const c_void, cam: &Cam, new: &mut [f32; 16]) -> Option<Clip> {
+    if cam.shift[1] == 0.0 {
+        return None;
+    }
+    let map = state().map(params)?;
+    let old = map.at(POINTER, c"ViewToClipMatrix");
+    // (Floats: at any place that four divides.)
+    if old == 0 || old % 4 != 0 || !crate::depth::mem_ok(old & !7, 72, false) {
+        return None;
+    }
+    let m = std::ptr::read_unaligned(old as *const [f32; 16]);
+    *new = clip_of(&m, Some(cam), [0.0; 2], [1.0; 2]).filter(|n| *n != m)?;
+    map.set(c"ViewToClipMatrix", Value::Pointer(new.as_ptr() as usize));
+    Some(Clip { map, old })
 }
 
 /// NGX's parameter map with its methods looked up once (their slots are explained in `depth.rs`).
@@ -411,6 +593,9 @@ const INPUTS: [Input; 10] = [
     ),
 ];
 const ALWAYS: usize = 3;
+/// The colour's and the motion's place among them.
+const COLOR: usize = 0;
+const MOTION: usize = 2;
 
 /// The format to read (or write) a texture of `format` with.
 fn typed(format: DXGI_FORMAT) -> DXGI_FORMAT {
@@ -438,15 +623,32 @@ struct Two {
     middle: usize,
 }
 
-#[derive(Default)]
 struct Side {
     two: Option<Two>,
     held: Option<[f32; 2]>,
+    /// (0.5.121) The same for a box that follows something (`dlss_center_follow`).
+    follow: gaze::Follow,
+    /// (0.5.132) Whether the eyes are seen, for that one.
+    away: gaze::Away,
+    /// Where the box began in the last picture, in the game's pixels.
+    last: Option<[u32; 2]>,
+    /// Pictures left in which the box comes in over the edges (`SOFT`).
+    soft: u32,
     /// Pictures made, for the pixel of the four.
     turn: usize,
     /// The game's own DLSS, or this one, has missed pictures since it last ran.
     own_stale: bool,
     stale: bool,
+}
+
+impl Side {
+    /// Whose picture this was: a DLSS that did not run has missed it, and begins anew when it comes again.
+    fn made(&mut self, shows: gaze::Shows) {
+        self.own_stale = !shows.whole && !shows.other;
+        if shows.whole && !shows.other {
+            self.stale = true;
+        }
+    }
 }
 
 struct State {
@@ -472,6 +674,8 @@ struct State {
     said: Option<Sizes>,
     /// The reasons already told (`Refusal`, a bit each).
     told: u32,
+    /// The same for `can_be_thin`.
+    no_thin: bool,
 }
 
 // SAFETY: the Direct3D objects in it are free-threaded, and all of it is behind a mutex.
@@ -482,6 +686,10 @@ const FRESH: State = State {
         Side {
             two: None,
             held: None,
+            follow: gaze::Follow::NEW,
+            away: gaze::Away::NEW,
+            last: None,
+            soft: 0,
             turn: 0,
             own_stale: false,
             stale: false,
@@ -489,6 +697,10 @@ const FRESH: State = State {
         Side {
             two: None,
             held: None,
+            follow: gaze::Follow::NEW,
+            away: gaze::Away::NEW,
+            last: None,
+            soft: 0,
             turn: 0,
             own_stale: false,
             stale: false,
@@ -508,6 +720,7 @@ const FRESH: State = State {
     retired: Vec::new(),
     said: None,
     told: 0,
+    no_thin: false,
 };
 
 static STATE: Mutex<State> = Mutex::new(FRESH);
@@ -642,29 +855,30 @@ impl State {
         let done = match (frame, picture.feature) {
             (Some(_), None) if on => {
                 self.refuse(Refusal::NotSeenMade);
-                Ok(false)
+                Ok(None)
             }
             (Some(f), Some(feature)) if on && self.wait == 0 => self.make(
                 &config::get(),
                 orig,
                 list,
+                handle,
                 &map,
                 callback,
                 picture,
                 f,
                 feature,
             ),
-            _ => Ok(false),
+            _ => Ok(None),
         };
         let side = picture.side.min(1);
         match done {
-            Ok(true) => {
+            Ok(Some((shows, result))) => {
                 UNFIT.store(false, Ordering::Relaxed);
-                self.sides[side].own_stale = true;
+                self.sides[side].made(shows);
                 BUSY.store(true, Ordering::Relaxed);
-                return Some(NGX_SUCCESS);
+                return Some(result);
             }
-            Ok(false) => {}
+            Ok(None) => {}
             Err(why) => {
                 FAILED.store(true, Ordering::Relaxed);
                 self.put_away();
@@ -674,6 +888,7 @@ impl State {
         }
         for s in &mut self.sides {
             s.stale = true;
+            s.away.warm = 0;
         }
         if !picture.alone {
             // (There is only the one DLSS of the game's now.)
@@ -735,6 +950,8 @@ impl State {
     fn put_away(&mut self) {
         for side in &mut self.sides {
             side.held = None;
+            side.follow = gaze::Follow::NEW;
+            (side.away.whole, side.away.warm) = (false, 0);
             if let Some(two) = side.two.take() {
                 self.retired.push((two.edges, RETIRE_AFTER));
                 self.retired.push((two.middle, RETIRE_AFTER));
@@ -758,19 +975,21 @@ impl State {
         }
     }
 
-    /// `Ok(false)`: not for this picture. `Err`: not in this run.
+    /// Who made the picture, and what NGX says of it. `Ok(None)`: not for this picture. `Err`: not in this run.
+    /// `handle`: the DLSS the engine asked for.
     #[allow(clippy::too_many_arguments)]
     unsafe fn make(
         &mut self,
         cfg: &config::Config,
         orig: EvaluateFn,
         list: *mut c_void,
+        handle: *const c_void,
         map: &Map,
         callback: *const c_void,
         picture: Picture,
         frame: GameFrame,
         feature: i32,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<(gaze::Shows, u32)>, String> {
         let (Some(color), Some(output)) = (map.texture(c"Color"), map.texture(c"Output")) else {
             return Err("DLSS was given no picture or nowhere to put it".into());
         };
@@ -783,13 +1002,13 @@ impl State {
         let sizes = sizes(render, out, cfg.dlss_center, cfg.dlss_center_edges);
         let Some(sizes) = sizes else {
             self.refuse(Refusal::Size);
-            return Ok(false);
+            return Ok(None);
         };
         let given = match self.fit(map) {
             Ok(m) => m,
             Err(why) => {
                 self.refuse(why);
-                return Ok(false);
+                return Ok(None);
             }
         };
         let od = output.GetDesc();
@@ -827,7 +1046,7 @@ impl State {
             self.gpu = Some(Gpu::new(device.ok_or("the picture has no device")?)?);
         }
         let Some(gpu) = self.gpu.as_mut() else {
-            return Ok(false);
+            return Ok(None);
         };
         gpu.ensure(&sizes)?;
 
@@ -888,31 +1107,101 @@ impl State {
             );
         }
 
-        let cam = cam::lookup(frame.count).filter(Cam::sane);
-        let (middle, moved) = {
-            let held = &mut self.sides[side].held;
-            match &cam {
-                Some(c) => hold(held, ahead(c.shift, picture.alone)),
-                None => (held.unwrap_or([0.5; 2]), false),
+        let cam = camera_of(frame.count);
+        let (middle, moved) = if cfg.dlss_center_follow == CenterFollow::Off {
+            let s = &mut self.sides[side];
+            // (From where it was left.)
+            if let Some(at) = std::mem::replace(&mut s.follow, gaze::Follow::NEW).at {
+                s.held = Some(at);
             }
+            match &cam {
+                Some(c) => hold(&mut s.held, ahead(c.shift, picture.alone)),
+                None => (s.held.unwrap_or([0.5; 2]), false),
+            }
+        } else {
+            let s = &mut self.sides[side];
+            (follow(s, cfg, &sizes, cam.as_ref(), picture.alone), false)
         };
         let [x, y] = [0, 1].map(|i| span(render[i], out[i], middle[i], cfg.dlss_center));
         BOX.store(
-            [x.from, y.from, x.from + x.len, y.from + y.len]
-                .iter()
-                .fold(0, |a, v| (a << 16) | u64::from(*v & 0xFFFF)),
+            if cfg.dlss_center_follow == CenterFollow::Eyes {
+                0
+            } else {
+                [x.from, y.from, x.from + x.len, y.from + y.len]
+                    .iter()
+                    .fold(0, |a, v| (a << 16) | u64::from(*v & 0xFFFF))
+            },
             Ordering::Relaxed,
         );
+        // (0.5.132) Who makes this picture. (With `dlss_per_eye` the game's one DLSS is not for both eyes: there the
+        // box only stays where it was.)
+        let may = cfg.dlss_center_follow == CenterFollow::Eyes
+            && cfg.dlss_center_lost == CenterLost::Whole
+            && !picture.alone;
+        let s = &mut self.sides[side];
+        let (was, ready) = (s.away.whole, s.soft == 0);
+        let shows = s.away.step(may, ready, std::time::Instant::now());
+        if shows.whole != was {
+            gaze::CHANGES.fetch_add(1, Ordering::Relaxed);
+        }
+        if shows.whole {
+            gaze::WHOLE.fetch_add(1, Ordering::Relaxed);
+        }
+        // The game's own DLSS, as the engine asked for it, but told of a view off the middle (as `told` does) and
+        // to begin anew when it has missed pictures.
+        let own_anew = s.own_stale;
+        let own_clip = match (&given, &cam) {
+            (Some(m), Some(c)) if c.shift[1] != 0.0 => clip_of(m, Some(c), [0.0; 2], [1.0; 2]),
+            _ => None,
+        };
+        let own = || {
+            let mut e = Edits::new(map);
+            if let Some(m) = &own_clip {
+                e.set(c"ViewToClipMatrix", Value::Pointer(m.as_ptr() as usize));
+            }
+            if own_anew {
+                e.set(c"Reset", Value::I32(1));
+            }
+            orig(list, handle, map.params, callback)
+        };
+        if shows.whole && !shows.other {
+            return Ok(Some((shows, own())));
+        }
+        if shows.other && !shows.whole {
+            let r = own();
+            if !succeeded(r) {
+                return Err(format!("the game's own DLSS failed beside it ({r:#x})"));
+            }
+            // (What it made is written over below.)
+            glist.ResourceBarrier(&[written(&output)]);
+        }
         let (edges_dlss, middle_dlss) = match &self.sides[side].two {
             Some(t) => (t.edges, t.middle),
-            None => return Ok(false),
+            None => return Ok(None),
         };
-        let pick = PICKS[self.sides[side].turn % PICKS.len()];
+        let thin = cfg.dlss_center_thin && self.can_be_thin(map, feature);
+        let pick = picked(self.sides[side].turn, thin);
         self.sides[side].turn = self.sides[side].turn.wrapping_add(1);
         let anew = std::mem::take(&mut self.sides[side].stale);
+        // (0.5.121) A box that follows something keeps what its DLSS has: the motion inside it is told with the
+        // box's own movement in it.
+        let follows = cfg.dlss_center_follow != CenterFollow::Off;
+        let fast = is_fast(cfg);
+        let (by, strength, apart) = carry(
+            &mut self.sides[side],
+            [x.from, y.from],
+            follows,
+            &sizes,
+            anew,
+            fast,
+        );
+        let moved = moved || apart;
         if anew || moved {
             ANEW.fetch_add(1, Ordering::Relaxed);
         }
+        let scale =
+            [c"MV.Scale.X", c"MV.Scale.Y"].map(|n| map.f32(n).filter(|v| *v != 0.0).unwrap_or(1.0));
+        let add = [0, 1].map(|i| by[i] as f32 / scale[i]);
 
         // The engine's camera, as each of the two pictures shows it.
         let part = |from: [u32; 2], len: [u32; 2]| {
@@ -930,9 +1219,9 @@ impl State {
         let box_clip = part([x.from, y.from], [x.len, y.len]);
 
         let Some(gpu) = self.gpu.as_mut() else {
-            return Ok(false);
+            return Ok(None);
         };
-        let has = gpu.pick(&glist, map, pick)?;
+        let has = gpu.pick(&glist, map, pick, [x.from, y.from], add, thin)?;
         let run = |what: &str, handle: usize| {
             let r = orig(list, handle as *const c_void, map.params, callback);
             if succeeded(r) {
@@ -971,16 +1260,49 @@ impl State {
             let mut e = Edits::new(map);
             common(&mut e, &box_clip, anew || moved);
             e.set(c"Output", Value::Resource(gpu.middle.as_raw() as usize));
-            for i in &INPUTS {
-                e.set(i.base[0], Value::U32(x.from));
-                e.set(i.base[1], Value::U32(y.from));
+            // (0.5.120) Cut out into textures of its own, not told as a part of the game's (the names in
+            // `Input::base`): Ray Reconstruction then goes wrong past the pixels of the whole texture that
+            // the part would have at its corner. A seam was there, and the box shook as the head moved.
+            for (k, i) in INPUTS.iter().enumerate() {
+                let near = if has[k] {
+                    gpu.near[k].as_raw() as usize
+                } else {
+                    0
+                };
+                e.set(i.name, Value::Resource(near));
             }
             dims(&mut e, sizes.given);
             run("middle", middle_dlss)?;
         }
-        gpu.join(&glist, &output, &sizes, x, y, cfg.dlss_center_show)?;
+        if shows.whole {
+            // (The next picture writes them again, and nothing has read them.)
+            glist.ResourceBarrier(&[written(&gpu.edges), written(&gpu.middle)]);
+            return Ok(Some((shows, own())));
+        }
+        gpu.join(
+            &glist,
+            &output,
+            &sizes,
+            [x, y],
+            strength,
+            cfg.dlss_center_show,
+        )?;
         MADE.fetch_add(1, Ordering::Relaxed);
-        Ok(true)
+        Ok(Some((shows, NGX_SUCCESS)))
+    }
+
+    /// (`dlss_center_thin`) Whether the depth is the card's own with 1 at the near plane, which tells the near from
+    /// the far. If not, said once, and the edges are made as without the setting.
+    unsafe fn can_be_thin(&mut self, map: &Map, feature: i32) -> bool {
+        const RAY_RECONSTRUCTION: i32 = 13;
+        let flags = map.get::<i32>(I32, CREATE_FLAGS).unwrap_or(0);
+        // (0: a depth in metres. Not asked for of the other kind of DLSS.)
+        let metres = feature == RAY_RECONSTRUCTION && map.u32(c"DLSS.Use.HW.Depth") == Some(0);
+        let can = flags & eyedlss::FLAG_DEPTH_INVERTED != 0 && !metres;
+        if !can && !std::mem::replace(&mut self.no_thin, true) {
+            log!("dlss_center_thin: not used, the depth is of another kind (DLSS made with flags {flags:#x})");
+        }
+        can
     }
 
     /// Whether what DLSS is given is what this knows how to split, and the view-to-clip matrix in it (Ray
@@ -1096,12 +1418,106 @@ unsafe fn make_one(
 // --- On the card ----------------------------------------------------------------------------------------------
 
 const PICK: &str = r#"
-cbuffer C : register(b0) { uint2 size; uint2 pick; };
+cbuffer C : register(b0) { uint2 size; uint2 pick; uint step; float2 add; };
 Texture2D<float4> from : register(t0);
 RWTexture2D<float4> to : register(u0);
 [numthreads(8, 8, 1)]
 void cs(uint3 id : SV_DispatchThreadID) {
-    if (all(id.xy < size)) to[id.xy] = from.Load(int3(id.xy * 2 + pick, 0));
+    if (any(id.xy >= size)) return;
+    float4 o = from.Load(int3(id.xy * step + pick, 0));
+    // (The motion, for a box that has moved.)
+    if (any(add != 0.0)) o.xy += add;
+    to[id.xy] = o;
+}
+"#;
+
+/// (`dlss_center_thin`) Which of the game's pixels the edges get, once for each of the small picture's pixels: in the low
+/// four bits 0 for the one at `pick`, else 1 to 9 for one of the nine around and with it; and 16 if the colour is
+/// the mean of those.
+///
+/// A wire a pixel wide is missed by one pixel in four half of the time, and with the background's motion there
+/// DLSS lets go of what it had of it. So where one of the nine is of something thin the colour is the mean, and where it
+/// is one of the small pixel's own four, depth, motion and all else but the colour are that one's, all of them. (Of the
+/// own four only: with the nine the motion would reach a pixel farther into the background beside it.)
+/// Thin: along the row or the column something farther away lies on BOTH sides of it, with at most two pixels of it
+/// in between. The outline of a hand, the wheel or a wall has that on one side only. And not where anything else
+/// as near or nearer is among the nine: nothing is taken, or mixed, across the outline of a big thing.
+///
+/// Farther: nine tenths of the depth, which goes by one over the distance, so about a tenth farther away.
+const CHOOSE: &str = r#"
+cbuffer C : register(b0) { uint2 size; uint2 pick; uint2 whole; };
+Texture2D<float4> depth : register(t0);
+RWTexture2D<uint> choice : register(u0);
+static const float FAR = 0.9;
+static float d[49];
+bool thin(uint i, uint by) {
+    float far = d[i] * FAR;
+    bool a = d[i - by] < far, b = d[i + by] < far;
+    return (a && b) || (a && d[i + 2 * by] < far) || (b && d[i - 2 * by] < far);
+}
+[numthreads(8, 8, 1)]
+void cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    int2 p = int2(id.xy * 2 + pick), last = int2(whole) - 1;
+    uint x, y, k;
+    float least = 1e9, most = 0.0;
+    [unroll] for (k = 0; k < 9; k++) {
+        int2 o = int2(k % 3, k / 3) - 1;
+        float v = depth.Load(int3(clamp(p + o, 0, last), 0)).x;
+        d[(o.y + 3) * 7 + o.x + 3] = v;
+        least = min(least, v);
+        most = max(most, v);
+    }
+    uint found = 0;
+    // (Most of the picture: one surface.)
+    [branch] if (least < most * FAR) {
+        [unroll] for (y = 0; y < 7; y++) [unroll] for (x = 0; x < 7; x++) {
+            bool known = x >= 2 && x <= 4 && y >= 2 && y <= 4;
+            if (!known) d[y * 7 + x] = depth.Load(int3(clamp(p + int2(x, y) - 3, 0, last), 0)).x;
+        }
+        float best = 0.0, own = 0.0, big = 0.0;
+        // (From the middle one on, so that of equals it stays the one.)
+        static const uint ORDER[9] = { 4, 1, 3, 5, 7, 0, 2, 6, 8 };
+        [unroll] for (k = 0; k < 9; k++) {
+            uint n = ORDER[k], i = (n / 3 + 2) * 7 + n % 3 + 2;
+            if (thin(i, 1) || thin(i, 7)) {
+                best = max(best, d[i]);
+                int2 o = int2(n % 3, n / 3) - 1 + int2(pick);
+                if (all(o >= 0) && all(o <= 1) && d[i] > own) { own = d[i]; found = n + 1; }
+            } else {
+                big = max(big, d[i]);
+            }
+        }
+        found = big >= best * FAR ? 0 : found + 16;
+    }
+    choice[id.xy] = found;
+}
+"#;
+
+/// One of every four pixels, as `CHOOSE` has it. The mean is of the nine around the pixel at `pick`, by 1, 2, 1 in
+/// each direction: its middle is that pixel's own, so the offset DLSS is told (`low_jitter`) is right for it, and
+/// a wire gives the small picture as much as it gives the game's, wherever between its rows it lies.
+const PICK_THIN: &str = r#"
+cbuffer C : register(b0) { uint2 size; uint2 pick; uint2 whole; uint mean; };
+Texture2D<float4> from : register(t0);
+Texture2D<uint> choice : register(t1);
+RWTexture2D<float4> to : register(u0);
+[numthreads(8, 8, 1)]
+void cs(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= size)) return;
+    int2 p = int2(id.xy * 2 + pick), last = int2(whole) - 1;
+    uint found = choice.Load(int3(id.xy, 0));
+    float4 o = 0;
+    [branch] if (found >= 16 && mean != 0) {
+        [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) {
+            o += from.Load(int3(clamp(p + int2(x, y), 0, last), 0)) * ((2 - abs(x)) * (2 - abs(y)) / 16.0);
+        }
+    } else {
+        int n = int(found & 15) - 1;
+        if (mean == 0 && n >= 0) p = clamp(p + int2(n % 3, n / 3) - 1, 0, last);
+        o = from.Load(int3(p, 0));
+    }
+    to[id.xy] = o;
 }
 "#;
 
@@ -1114,7 +1530,7 @@ cbuffer C : register(b0) {
     float4 fade;       // pixels of the box faded in: left, top, right, bottom (0: at the picture's edge)
     float2 edges_size;
     uint show;
-    uint unused;
+    float strength;    // of the box over the edges (1: as it is)
 };
 Texture2D<float4> edges : register(t0);
 Texture2D<float4> middle : register(t1);
@@ -1158,7 +1574,7 @@ void cs(uint3 id : SV_DispatchThreadID) {
     if (all(in_box >= 0) && all(in_box < int2(box_size))) {
         float4 far = float4(float2(in_box) + 0.5, float2(box_size) - float2(in_box) - 0.5);
         float4 s = smoothstep(0.0, 1.0, saturate(far / max(fade, 1e-3)));
-        w = s.x * s.y * s.z * s.w;
+        w = s.x * s.y * s.z * s.w * strength;
     }
     float4 o = 0;
     [branch] if (w < 1.0) o = enlarged((float2(id.xy) + 0.5) * to_edges) * (1.0 - w);
@@ -1168,13 +1584,29 @@ void cs(uint3 id : SV_DispatchThreadID) {
 }
 "#;
 
+/// What was written to a texture is there before anything else is done with it.
+unsafe fn written(texture: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                // SAFETY: as in `capture::transition`.
+                pResource: std::mem::transmute_copy(texture),
+            }),
+        },
+    }
+}
+
 /// The part of the box's shorter side that is faded into the edges.
 const FADE: f32 = 0.08;
 
 /// Pictures whose descriptors are kept apart (lists recorded and not yet run).
 const SLOTS: usize = 8;
-/// Per picture: a pair for each input, then the edges, the middle and the made picture.
-const DESCS: usize = INPUTS.len() * 2 + 3;
+/// Per picture: two pairs for each input (the edges' and the box's), then the edges, the middle and the made picture.
+/// Then, for `dlss_center_thin`, the depth and the choice, and for each input itself, the choice and where it goes.
+const DESCS: usize = THIN + 2 + INPUTS.len() * 3;
+const THIN: usize = INPUTS.len() * 4 + 3;
 const UAV: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 
 #[repr(C)]
@@ -1187,7 +1619,7 @@ struct JoinConstants {
     fade: [f32; 4],
     edges_size: [f32; 2],
     show: u32,
-    unused: u32,
+    strength: f32,
 }
 const CONSTANTS: u32 = (size_of::<JoinConstants>() / 4) as u32;
 
@@ -1267,9 +1699,13 @@ impl Pass {
     }
 }
 
-/// The textures of one set of sizes: they rest readable (`low`) or written (the other two).
+/// The textures of one set of sizes: they rest readable (`low`, `near`) or written (the other two).
 struct Textures {
     low: Vec<ID3D12Resource>,
+    /// What DLSS is given, in the box alone.
+    near: Vec<ID3D12Resource>,
+    /// (`dlss_center_thin`) What `CHOOSE` found; it rests readable too.
+    choice: ID3D12Resource,
     edges: ID3D12Resource,
     middle: ID3D12Resource,
     sizes: Sizes,
@@ -1287,6 +1723,8 @@ struct Gpu {
     device: ID3D12Device,
     pick: Pass,
     join: Pass,
+    /// (`dlss_center_thin`) `CHOOSE` and `PICK_THIN`, made when first wanted.
+    thin: Option<[Pass; 2]>,
     heap: ID3D12DescriptorHeap,
     increment: usize,
     textures: Option<Textures>,
@@ -1313,6 +1751,7 @@ impl Gpu {
             device,
             pick,
             join,
+            thin: None,
             heap,
             increment,
             textures: None,
@@ -1371,6 +1810,11 @@ impl Gpu {
                 .iter()
                 .map(|i| make(sizes.low, i.format, READABLE))
                 .collect::<Result<Vec<_>, _>>()?,
+            near: INPUTS
+                .iter()
+                .map(|i| make(sizes.given, i.format, READABLE))
+                .collect::<Result<Vec<_>, _>>()?,
+            choice: make(sizes.low, DXGI_FORMAT_R8_UINT, READABLE)?,
             edges: make(sizes.edges, DXGI_FORMAT_R16G16B16A16_FLOAT, UAV)?,
             middle: make(sizes.made, DXGI_FORMAT_R16G16B16A16_FLOAT, UAV)?,
             sizes: *sizes,
@@ -1428,19 +1872,23 @@ impl Gpu {
         list.SetPipelineState(&pass.pso);
     }
 
-    /// One of every four pixels of each thing DLSS is given, into textures of ours. Which there were.
+    /// One of every four pixels of each thing DLSS is given, and all those of the box (from `at`), into
+    /// textures of ours; `add` to the motion in the box. Which there were. `thin`: `dlss_center_thin`, for the edges.
     unsafe fn pick(
         &mut self,
         list: &ID3D12GraphicsCommandList,
         map: &Map,
         pick: [u32; 2],
+        at: [u32; 2],
+        add: [f32; 2],
+        thin: bool,
     ) -> Result<[bool; INPUTS.len()], String> {
         self.next = self.next.wrapping_add(1);
-        let size = self.sizes.low;
+        if thin {
+            self.choose(list, map, pick)?;
+        }
         let mut has = [false; INPUTS.len()];
         self.bind(list, &self.pick);
-        let consts = [size[0], size[1], pick[0], pick[1]];
-        list.SetComputeRoot32BitConstants(1, 4, consts.as_ptr().cast(), 0);
         for (k, i) in INPUTS.iter().enumerate() {
             let Some(from) = map.texture(i.name) else {
                 if k < ALWAYS {
@@ -1449,21 +1897,111 @@ impl Gpu {
                 continue;
             };
             has[k] = true;
-            let to = &self.low[k];
-            self.read(k * 2, &from, typed(from.GetDesc().Format));
-            self.write(k * 2 + 1, to, i.format);
-            // (What DLSS is given is readable here, as it is about to read it.)
-            list.ResourceBarrier(&[transition(to, READABLE, UAV)]);
-            list.SetComputeRootDescriptorTable(0, self.table(k * 2));
-            list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-        }
-        // (All at once at the end: the passes may run side by side.)
-        for (k, to) in self.low.iter().enumerate() {
-            if has[k] {
-                list.ResourceBarrier(&[transition(to, UAV, READABLE)]);
+            let format = typed(from.GetDesc().Format);
+            for (n, (to, size, pick, step)) in [
+                (&self.low[k], self.sizes.low, pick, 2),
+                (&self.near[k], self.sizes.given, at, 1),
+            ]
+            .into_iter()
+            .enumerate()
+            .skip(usize::from(thin))
+            {
+                let d = k * 4 + n * 2;
+                self.read(d, &from, format);
+                self.write(d + 1, to, i.format);
+                // (What DLSS is given is readable here, as it is about to read it.)
+                list.ResourceBarrier(&[transition(to, READABLE, UAV)]);
+                let add = if (k, n) == (MOTION, 1) {
+                    add.map(f32::to_bits)
+                } else {
+                    [0; 2]
+                };
+                let consts = [size[0], size[1], pick[0], pick[1], step, add[0], add[1]];
+                list.SetComputeRoot32BitConstants(1, 7, consts.as_ptr().cast(), 0);
+                list.SetComputeRootDescriptorTable(0, self.table(d));
+                list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
             }
         }
+        if thin {
+            self.pick_thin(list, map, &has, pick);
+        }
+        // (All at once at the end: the passes may run side by side.)
+        for (k, _) in has.iter().enumerate().filter(|(_, h)| **h) {
+            list.ResourceBarrier(&[
+                transition(&self.low[k], UAV, READABLE),
+                transition(&self.near[k], UAV, READABLE),
+            ]);
+        }
         Ok(has)
+    }
+
+    /// (`dlss_center_thin`) Which pixels the edges get (`CHOOSE`).
+    unsafe fn choose(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        map: &Map,
+        pick: [u32; 2],
+    ) -> Result<(), String> {
+        if self.thin.is_none() {
+            let choose = Pass::new(&self.device, CHOOSE, 1)?;
+            self.thin = Some([choose, Pass::new(&self.device, PICK_THIN, 2)?]);
+        }
+        let depth = map.texture(c"Depth").ok_or("DLSS was given no depth")?;
+        self.read(THIN, &depth, typed(depth.GetDesc().Format));
+        self.write(THIN + 1, &self.choice, DXGI_FORMAT_R8_UINT);
+        if let Some([choose, _]) = &self.thin {
+            self.bind(list, choose);
+        }
+        list.ResourceBarrier(&[transition(&self.choice, READABLE, UAV)]);
+        self.thin_dispatch(list, THIN, pick, false);
+        list.ResourceBarrier(&[transition(&self.choice, UAV, READABLE)]);
+        Ok(())
+    }
+
+    /// The edges' pixels of every thing there is, by that choice. (They are left to be written to.)
+    unsafe fn pick_thin(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        map: &Map,
+        has: &[bool; INPUTS.len()],
+        pick: [u32; 2],
+    ) {
+        if let Some([_, pass]) = &self.thin {
+            self.bind(list, pass);
+        }
+        for (k, i) in INPUTS.iter().enumerate().filter(|(k, _)| has[*k]) {
+            let Some(from) = map.texture(i.name) else {
+                continue;
+            };
+            let d = THIN + 2 + k * 3;
+            self.read(d, &from, typed(from.GetDesc().Format));
+            self.read(d + 1, &self.choice, DXGI_FORMAT_R8_UINT);
+            self.write(d + 2, &self.low[k], i.format);
+            list.ResourceBarrier(&[transition(&self.low[k], READABLE, UAV)]);
+            self.thin_dispatch(list, d, pick, k == COLOR);
+        }
+    }
+
+    unsafe fn thin_dispatch(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        table: usize,
+        pick: [u32; 2],
+        mean: bool,
+    ) {
+        let (size, whole) = (self.sizes.low, self.sizes.render);
+        let consts = [
+            size[0],
+            size[1],
+            pick[0],
+            pick[1],
+            whole[0],
+            whole[1],
+            u32::from(mean),
+        ];
+        list.SetComputeRoot32BitConstants(1, 7, consts.as_ptr().cast(), 0);
+        list.SetComputeRootDescriptorTable(0, self.table(table));
+        list.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
     }
 
     /// The box over the edges, into the picture DLSS was to make (it can be written, as DLSS writes it).
@@ -1472,8 +2010,8 @@ impl Gpu {
         list: &ID3D12GraphicsCommandList,
         output: &ID3D12Resource,
         sizes: &Sizes,
-        x: Span,
-        y: Span,
+        [x, y]: [Span; 2],
+        strength: f32,
         show: bool,
     ) -> Result<(), String> {
         let fade = x.out_len.min(y.out_len) as f32 * FADE;
@@ -1495,9 +2033,9 @@ impl Gpu {
             ],
             edges_size: sizes.edges.map(|n| n as f32),
             show: u32::from(show),
-            unused: 0,
+            strength,
         };
-        let at = INPUTS.len() * 2;
+        let at = INPUTS.len() * 4;
         self.read(at, &self.edges, DXGI_FORMAT_R16G16B16A16_FLOAT);
         self.read(at + 1, &self.middle, DXGI_FORMAT_R16G16B16A16_FLOAT);
         self.write(at + 2, output, typed(output.GetDesc().Format));
@@ -1512,16 +2050,7 @@ impl Gpu {
         list.ResourceBarrier(&[
             transition(&self.edges, READABLE, UAV),
             transition(&self.middle, READABLE, UAV),
-            D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                    UAV: ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                        // SAFETY: as in `capture::transition`.
-                        pResource: std::mem::transmute_copy(output),
-                    }),
-                },
-            },
+            written(output),
         ]);
         Ok(())
     }

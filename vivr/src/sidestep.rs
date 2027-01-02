@@ -170,6 +170,14 @@ const MOTION_FORCED_STATE: usize = 0x16F0;
 const MOTION_RECEIVERS: usize = 0x6AA8;
 /// In the motion data: what [`FACING_RVA`] works on.
 const MOTION_FACING: usize = 0x14B0;
+/// The ped's posture: the one it is in, and the one it is to be in (u32 each: 0 standing, 1
+/// crouched, others). Read off the code: the crouch task (`TASK_CROUCH`, 0x044C_4C30) ends with the
+/// function at 0x00A0_0F00, `f(motion_data, posture, ms, ..)`, which compares with the second and
+/// writes it (0x0077_BC00); the same function gets 1 and 0 from some 50 places each.
+const MOTION_POSTURE: usize = 0x14;
+const MOTION_POSTURE_WANTED: usize = 0x18;
+/// A number over this is no posture (the code knows 0 to 5).
+const POSTURE_MOST: u32 = 5;
 const RECEIVERS: usize = 17;
 /// In a receiver: the node that won this frame (null until the tree was walked). In a node: the
 /// property's name, where its value comes from (the operand) and its priority.
@@ -630,6 +638,20 @@ pub unsafe fn start(want: Method) -> (String, bool) {
 unsafe fn motion_of(ped: usize) -> Option<usize> {
     let motion = crate::probe::part(ped, MOTION_KIND, MOTION_RECEIVERS + RECEIVERS * 8)?;
     (rd::<usize>(motion + MOTION_PED) & !0xF == ped).then_some(motion)
+}
+
+/// The posture `ped` is in, and the one it is to be in (0 standing, 1 crouched), by the game's own
+/// word. `None`: not where this build has it.
+///
+/// # Safety
+/// `ped` is a live ped.
+pub unsafe fn posture(ped: usize) -> Option<(u32, u32)> {
+    let m = motion_of(ped)?;
+    let p = (
+        rd::<u32>(m + MOTION_POSTURE),
+        rd::<u32>(m + MOTION_POSTURE_WANTED),
+    );
+    (p.0 <= POSTURE_MOST && p.1 <= POSTURE_MOST).then_some(p)
 }
 
 /// The detours count the answers for `ped` from now on (and change none by this alone).

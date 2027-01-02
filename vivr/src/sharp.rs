@@ -15,6 +15,8 @@ use core::cell::RefCell;
 
 use viper::{DataFile, DataFileKind, Game};
 
+use crate::phoneblack;
+
 /// The modifier's name: of this mod's own, so unloading the file takes out nothing of the game's.
 pub const NAME: &str = "vivr_headset_sharp";
 
@@ -93,7 +95,10 @@ pub fn keep(g: &Game<'_>, on: bool) {
         release(g);
         return;
     }
-    let Some(index) = ours(g) else { return };
+    let index = ours(g);
+    // (While the phone is out, ours stands for the phone's own look: phoneblack.rs.)
+    phoneblack::ours(index);
+    let Some(index) = index else { return };
     match g.timecycle_modifier_index() {
         Some(i) if i == index => {}
         None => {
@@ -120,6 +125,7 @@ pub fn keep(g: &Game<'_>, on: bool) {
 
 /// Clears ours, if it is the one in the slot.
 pub fn release(g: &Game<'_>) {
+    phoneblack::ours(None);
     let was = core::mem::replace(&mut S.0.borrow_mut().applied, false);
     if !was {
         return;

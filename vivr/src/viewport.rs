@@ -296,10 +296,27 @@ pub fn drawn_yaw() -> Option<f32> {
     Some(f32::from_bits(DRAWN_YAW.load(Ordering::Relaxed)))
 }
 static OFF_V: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// (doorway.rs) Where the camera is without the offset (world), while the picture is to be at that
+/// place plus the offset whatever the game had drawn by then: 0/1, and the place. The camera
+/// hangs on the character, which the animation of a vehicle's door moves by up to 7 cm between the
+/// hook's call and the picture; that shake would go on a view that does not follow it.
+static FROM_ON: AtomicU32 = AtomicU32::new(0);
+/// (ground.rs) `FROM_ON`: the place's height only; to a side and ahead it is the camera's as drawn.
+const FROM_HEIGHT: u32 = 2;
+static FROM_V: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static FROM_DONE: AtomicU32 = AtomicU32::new(0);
+/// A frame further than this (m) from there is another camera's: the offset as it is. And the
+/// most (m) the frame's place is moved with that.
+const FROM_MOST_M: f32 = 0.8;
+const FROM_MOVE_M: f32 = 2.8;
 static OFF_DONE: AtomicU64 = AtomicU64::new(0);
 static OFF_REFUSED: AtomicU64 = AtomicU64::new(0);
 /// The frame's place as the game made it (before any offset), f32 bits, and calls seen.
 static SEEN_AT: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// All that the same call then put on that place (f32 bits): the headset's offset, the arm of the
+/// view from behind, a scope, the eye's swing. The game says its camera where the frame was left,
+/// so what compares the two (lead.rs, `Verify`) must know of it.
+static SEEN_MOVED: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static SEEN_N: AtomicU64 = AtomicU64::new(0);
 /// The host's game block (VRG1, lib.rs) and the headset pose last applied to the camera
 /// (its seq, 0: none): each frame built here is stamped there for the host (agreed with the
@@ -426,6 +443,9 @@ pub struct Own {
     /// The headset's movement from there (world; [`set_offset`]), given with the rest so that a
     /// frame never has one call's place and another's turn.
     pub moved: [f32; 3],
+    /// The arm of the view from behind (world; [`set_arm`]), or nothing: given with the rest for
+    /// the same reason, and so that the wheel does not open on the first-person view.
+    pub arm: [f32; 3],
     /// What the frames' places are counted from (world, x and y; `lead::Verify`).
     pub origin: [f32; 2],
     /// Vertical field of view (degrees) and near plane (m).
@@ -435,7 +455,7 @@ pub struct Own {
     pub seq: u32,
 }
 
-const OWN_WORDS: usize = 20;
+const OWN_WORDS: usize = 23;
 const OWN_SLOTS: usize = 4;
 /// Written in turn by the per-call update (one writer: under `FRAME`), so that the game's render
 /// path never waits: `OWN_N` is the newest one's number, `OWN_PED` 0 while there is none.
@@ -467,6 +487,7 @@ pub fn set_own(own: Option<Own>) {
             .chain(&o.off)
             .chain(&o.origin)
             .chain(&o.moved)
+            .chain(&o.arm)
             .all(|v| v.is_finite())
             && (1.0..=170.0).contains(&o.fov)
             && (0.001..1.0).contains(&o.near)
@@ -479,6 +500,7 @@ pub fn set_own(own: Option<Own>) {
     let words = words
         .chain([&o.fov, &o.near])
         .chain(&o.moved)
+        .chain(&o.arm)
         .map(|v| v.to_bits());
     let slot = &OWN[n as usize % OWN_SLOTS];
     for (w, v) in slot.iter().zip(words.chain([o.seq])) {
@@ -510,10 +532,91 @@ fn own() -> Option<Own> {
             fov: f(14),
             near: f(15),
             moved: core::array::from_fn(|k| f(16 + k)),
-            seq: w[19],
+            arm: core::array::from_fn(|k| f(19 + k)),
+            seq: w[22],
         });
     }
     None
+}
+
+// --- The view from behind (third.rs) ---------------------------------------------------------------
+//
+// The script camera stays on the character and the view is taken out behind it here, on the
+// frame's place: the arm. It has its own way in, apart from the headset's movement ([`set_offset`],
+// under 2 m): it is metres long, and it must never go on a frame that is not our camera's.
+
+/// An arm longer than this (m) is not put on a frame: the settings' most (behind a vehicle, the
+/// longest), the driver's place from the vehicle's, the headset's movement and the eased height
+/// together stay under it (tested in third.rs).
+pub const ARM_MOST_M: f32 = 25.0;
+const ARM_SLOTS: usize = 4;
+/// The arm (world, f32 bits) and the vertical field of view (degrees) of the frames it is for,
+/// written in turn by the per-call update (one writer: under `FRAME`) so that no frame has half of
+/// one arm and half of the next (a snap turn takes it round the character at once). `ARM_N` is
+/// the newest one's number; `ARM_ON` 0 while there is none.
+static ARM: [[AtomicU32; 4]; ARM_SLOTS] = [const { [const { AtomicU32::new(0) }; 4] }; ARM_SLOTS];
+static ARM_N: AtomicU32 = AtomicU32::new(0);
+static ARM_ON: AtomicU32 = AtomicU32::new(0);
+/// Frames it was put on, and frames it was not: no camera's frame or another field of view.
+static ARM_DONE: AtomicU64 = AtomicU64::new(0);
+static ARM_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// The arm of the view from behind to put on the frame's place every call (world metres), for the
+/// frames of the vertical field of view `fov` (degrees: our camera's; a frame with another is a
+/// cut to a camera of the game's, left alone). `None`: no arm.
+pub fn set_arm(arm: Option<([f32; 3], f32)>) {
+    let Some((v, fov)) = arm.filter(|(v, fov)| v.iter().all(|x| x.is_finite()) && fov.is_finite())
+    else {
+        ARM_ON.store(0, Ordering::Release);
+        return;
+    };
+    let n = ARM_N.load(Ordering::Relaxed).wrapping_add(1);
+    let slot = &ARM[n as usize % ARM_SLOTS];
+    for (w, x) in slot.iter().zip(v.into_iter().chain([fov])) {
+        w.store(x.to_bits(), Ordering::Release);
+    }
+    ARM_N.store(n, Ordering::Release);
+    ARM_ON.store(1, Ordering::Release);
+}
+
+/// The arm as last given to [`set_arm`], and the field of view it is for.
+fn arm_now() -> Option<([f32; 3], f32)> {
+    for _ in 0..4 {
+        if ARM_ON.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let n = ARM_N.load(Ordering::Acquire);
+        let slot = &ARM[n as usize % ARM_SLOTS];
+        let w: [f32; 4] = core::array::from_fn(|k| f32::from_bits(slot[k].load(Ordering::Acquire)));
+        // Its slot is written again only after all the others.
+        if ARM_N.load(Ordering::Acquire).wrapping_sub(n) >= ARM_SLOTS as u32 - 1 {
+            continue;
+        }
+        return Some(([w[0], w[1], w[2]], w[3]));
+    }
+    None
+}
+
+/// The arm as last given to [`set_arm`] (nothing: none), for the view of the weapon wheel.
+pub fn arm() -> [f32; 3] {
+    arm_now().map_or([0.0; 3], |(v, _)| v)
+}
+
+/// Frames the arm was put on so far, and frames it was not.
+pub fn arm_counts() -> (u64, u64) {
+    (
+        ARM_DONE.load(Ordering::Relaxed),
+        ARM_REFUSED.load(Ordering::Relaxed),
+    )
+}
+
+/// The frame with the arm on it, if it is our camera's: a camera's frame, of the field of view
+/// `drawn` (degrees) the arm is for. `None`: left as it is.
+fn armed(m: [f32; 16], drawn: f32, arm: ([f32; 3], f32)) -> Option<[f32; 16]> {
+    let (v, fov) = arm;
+    // (A field of view that does not read is not ours either.)
+    let ours = (drawn - fov).abs() <= SHAPE_FOV_OFF;
+    ours.then(|| moved_by(m, v, ARM_MOST_M)).flatten()
 }
 
 /// The headset's movement as last given to [`set_offset`].
@@ -652,6 +755,8 @@ unsafe fn put_own(frame: usize) -> Option<u32> {
         }
     }
     let out = offset_by(out, o.moved).unwrap_or(out);
+    // (The view from behind, third.rs: its arm is longer than the headset's movement may be.)
+    let out = moved_by(out, o.arm, ARM_MOST_M).unwrap_or(out);
     core::ptr::write_unaligned(frame as *mut [f32; 16], out);
     lens(frame, o.fov, o.near);
     OWN_DONE.fetch_add(1, Ordering::Relaxed);
@@ -699,9 +804,253 @@ pub fn set_game_block(base: usize) {
 /// VRG1 offset 56 (0.9.161, host 0.5.31): 1 while the game's menu or map is open. The camera is
 /// not turned then, so it does not go with the flags: the mod's timer writes it, one u32 on its
 /// own. The host leaves the middle of the interface alone meanwhile (the map's mark is there).
-const GAME_PAUSED: usize = 56;
+/// Only bit 0 is the pause. Bits 8 and 9 are kept free: for a while (VRG1 version 3) they asked
+/// the host for the horn, and a host of those days still reads them. This mod writes them 0.
+pub const GAME_PAUSED: usize = 56;
+/// (VRG1 version 5) The mod's own menu is there and opens by the pad, with VR on or not (vrmenu.rs):
+/// the host keeps a hold of the Menu button from the game.
+const MENU_LISTENS: u32 = 1 << 13;
+
+/// (The same word; an older host does not look.) On foot, a gun is in the hand; and the eye is at its sights
+/// (scope.rs, `Sights`): the host's `stereo_held`.
+pub const GUN: u32 = 1 << 14;
+const AT_SIGHTS: u32 = 1 << 15;
+/// (VRG1 version 6, the same word) The engine of the vehicle the player sits in does not run: the left stick does
+/// not steer then (it is the hotwire's), and the host's `steer_calm` leaves it alone.
+const ENGINE_OFF: u32 = 1 << 16;
+/// (VRG1 version 7, the same word) The player is at a vehicle's lock or wires, or copies its key
+/// with the phone (minigame.rs): the host leaves the interface on its panel whole.
+const MINIGAME: u32 = 1 << 17;
+/// (VRG1 version 8, the same word) The game wants the player crouched for a B that the phone should have
+/// had (phoneleave.rs): the host gives it one press of B, each time this begins.
+const STAND_UP: u32 = 1 << 18;
+/// (VRG1 version 9, the same word) The mod's menu, while it is open, leaves the game the sticks and what
+/// else is not its (`menu_walk`). An older host does not look, and never says that there is a direction pad.
+const MENU_WALKS: u32 = 1 << 19;
+/// (VRG1 version 10, the same word) With the gun: it has rounds in it, and a small pull of the right trigger is
+/// to be a full one (`first_shot_fast`, firstshot.rs). An older host does not look.
+pub const LIGHT_PULL: u32 = 1 << 20;
+/// (VRG1 version 13, the same word) The picture is to be black, for as long as this stays (`veh_out_dark`,
+/// outdark.rs): the host darkens it and brings it back, each in its own time. An older host does not look.
+const DARK: u32 = 1 << 21;
+/// The version of VRG1 from which a host does.
+pub const DARK_HOST: u32 = 13;
+/// (VRG1 version 14, the same word) Changes with each shot of the player's: a tap of the trigger that the host
+/// holds for the game until its shot (`first_shot_fast`) ends there. An older host does not look.
+const SHOT: u32 = 1 << 22;
+/// (VRG1 version 15, the same word) The game's button for getting into a vehicle is asked for, once each time
+/// this begins (`grab_by_hand`, carhandle.rs). An older host does not look.
+const ENTER: u32 = 1 << 23;
+/// The version of VRG1 from which a host does.
+pub const ENTER_HOST: u32 = 15;
+/// The bit stays this long (us): a few of the game's looks at the pad.
+const ENTER_US: u64 = 250_000;
+static ENTER_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn enter_bit(now_us: u64, at_us: u64) -> u32 {
+    if at_us != 0 && now_us.saturating_sub(at_us) <= ENTER_US {
+        ENTER
+    } else {
+        0
+    }
+}
+
+/// One press of the button for getting in, from the host.
+pub fn press_enter(now_us: u64) {
+    ENTER_AT.store(now_us.max(1), Ordering::Relaxed);
+    tell_paused();
+}
+
+/// The home thread, every few ms: takes the bit away again.
+pub fn enter_over(now_us: u64) {
+    let at = ENTER_AT.load(Ordering::Relaxed);
+    if at != 0 && enter_bit(now_us, at) == 0 {
+        ENTER_AT.store(0, Ordering::Relaxed);
+        tell_paused();
+    }
+}
+
+/// Not asked for again for this long (us), it is over: the mod's calls have stopped.
+const DARK_STALE_US: u64 = 300_000;
+
+/// When it was last asked for (us; 0: it is not).
+static DARK_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn dark_bit(now_us: u64, at_us: u64) -> u32 {
+    if at_us != 0 && now_us.saturating_sub(at_us) <= DARK_STALE_US {
+        DARK
+    } else {
+        0
+    }
+}
+
+/// Each hook call: whether the picture is to be black.
+pub fn set_dark(on: bool, now_us: u64) {
+    let now = if on { now_us.max(1) } else { 0 };
+    if (DARK_AT.swap(now, Ordering::Relaxed) != 0) != on {
+        tell_paused();
+    }
+}
+
+static SHOT_ODD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Each hook call: the player's shots so far.
+pub fn set_shots(shots: u32) {
+    let odd = shots & 1 != 0;
+    if SHOT_ODD.swap(odd, Ordering::Relaxed) != odd {
+        tell_paused();
+    }
+}
+
+/// What was told of the gun is no longer true this long after (us): the arms are somebody else's now.
+const GUN_STALE_US: u64 = 200_000;
+
+/// When the gun was last told (us; 0: none is held), and whether the eye is at its sights.
+static GUN_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static AT_EYE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+fn gun_bits(now_us: u64, at_us: u64, at_eye: bool) -> u32 {
+    if at_us == 0 || now_us.saturating_sub(at_us) > GUN_STALE_US {
+        0
+    } else if at_eye {
+        GUN | AT_SIGHTS
+    } else {
+        GUN
+    }
+}
+
+/// Each call that poses the arms: whether a gun is in the hand, and the eye at its sights.
+pub fn set_gun(now_us: u64, held: bool, at_eye: bool) {
+    let now = if held { now_us.max(1) } else { 0 };
+    let was = GUN_AT.swap(now, Ordering::Relaxed);
+    let eye_was = AT_EYE.swap(at_eye, Ordering::Relaxed);
+    if gun_bits(now_us, was, eye_was) != gun_bits(now_us, now, at_eye) {
+        tell_paused();
+    }
+}
 
 static PAUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+static LISTENS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+static NO_ENGINE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The timer's word on the engine of the player's vehicle.
+pub fn set_engine(on: bool) {
+    if NO_ENGINE.swap(!on, Ordering::Relaxed) == on {
+        tell_paused();
+    }
+}
+
+static AT_MINIGAME: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The player is at a vehicle's lock or wires, or no longer (minigame.rs).
+pub fn set_minigame(on: bool) {
+    if AT_MINIGAME.swap(on, Ordering::Relaxed) != on {
+        tell_paused();
+    }
+}
+
+static LIGHT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A small pull of the trigger is to be a full one while the gun is held, or no longer (firstshot.rs).
+pub fn set_light_pull(on: bool) {
+    if LIGHT.swap(on, Ordering::Relaxed) != on {
+        tell_paused();
+    }
+}
+
+/// Whether the host is asked for that now.
+pub fn light_pull() -> bool {
+    paused_word() & LIGHT_PULL != 0
+}
+
+static STANDS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The host is asked for a press of B, or no longer (phoneleave.rs).
+pub fn set_stand_up(on: bool) {
+    if STANDS.swap(on, Ordering::Relaxed) != on {
+        tell_paused();
+    }
+}
+
+static WALKS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// While the mod's menu is open the game has the rest of the pad, or not (vrmenu.rs writes the word, and
+/// leaves it as it is when the menu closes: it says nothing then).
+pub fn set_menu_walks(on: bool) {
+    WALKS.store(on, Ordering::Relaxed);
+}
+
+/// What offset 56 is to say now.
+pub fn paused_word() -> u32 {
+    let listens = if LISTENS.load(Ordering::Relaxed) {
+        MENU_LISTENS
+    } else {
+        0
+    };
+    // (The mod's menu looks at this word all the time, and so an old gun goes.)
+    let gun = gun_bits(
+        viper_rt::sys::now_us(),
+        GUN_AT.load(Ordering::Relaxed),
+        AT_EYE.load(Ordering::Relaxed),
+    );
+    let light = if gun != 0 && LIGHT.load(Ordering::Relaxed) {
+        LIGHT_PULL
+    } else {
+        0
+    };
+    let engine = if NO_ENGINE.load(Ordering::Relaxed) {
+        ENGINE_OFF
+    } else {
+        0
+    };
+    let minigame = if AT_MINIGAME.load(Ordering::Relaxed) {
+        MINIGAME
+    } else {
+        0
+    };
+    let stand = if STANDS.load(Ordering::Relaxed) {
+        STAND_UP
+    } else {
+        0
+    };
+    let walks = if WALKS.load(Ordering::Relaxed) {
+        MENU_WALKS
+    } else {
+        0
+    };
+    u32::from(PAUSED.load(Ordering::Relaxed))
+        | listens
+        | gun
+        | light
+        | engine
+        | minigame
+        | stand
+        | walks
+        | dark_bit(viper_rt::sys::now_us(), DARK_AT.load(Ordering::Relaxed))
+        | enter_bit(viper_rt::sys::now_us(), ENTER_AT.load(Ordering::Relaxed))
+        | if SHOT_ODD.load(Ordering::Relaxed) {
+            SHOT
+        } else {
+            0
+        }
+}
+
+/// The mod's menu opens by the pad from now on, or does not (vrmenu.rs, which also writes the
+/// word: this module knows the block only once VR has looked for it).
+pub fn set_menu_listens(on: bool) {
+    LISTENS.store(on, Ordering::Relaxed);
+}
+
+fn tell_paused() {
+    let word = paused_word();
+    let base = GAME_BLOCK.load(Ordering::Acquire);
+    if base != 0 {
+        // SAFETY: inside the host's block (64 bytes), mapped for the life of the process.
+        unsafe { core::ptr::write_volatile((base + GAME_PAUSED) as *mut u32, word) }
+    }
+}
 
 /// The game's menu or map is open (a rifle's scope is not taken for it).
 pub fn paused() -> bool {
@@ -710,11 +1059,7 @@ pub fn paused() -> bool {
 
 pub fn set_paused(paused: bool) {
     PAUSED.store(paused, Ordering::Relaxed);
-    let base = GAME_BLOCK.load(Ordering::Acquire);
-    if base != 0 {
-        // SAFETY: inside the host's block (64 bytes), mapped for the life of the process.
-        unsafe { core::ptr::write_volatile((base + GAME_PAUSED) as *mut u32, u32::from(paused)) }
-    }
+    tell_paused();
 }
 
 /// The headset pose the camera was last turned with (0: none).
@@ -836,7 +1181,22 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         if OFF_ON.load(Ordering::Acquire) != 0 && !external && own.is_none() {
             let v: [f32; 3] =
                 core::array::from_fn(|k| f32::from_bits(OFF_V[k].load(Ordering::Relaxed)));
-            match offset_by(m, v) {
+            let way = FROM_ON.load(Ordering::Acquire);
+            let held = (way != 0)
+                .then(|| {
+                    let from =
+                        core::array::from_fn(|k| f32::from_bits(FROM_V[k].load(Ordering::Relaxed)));
+                    if way == FROM_HEIGHT {
+                        height_of(m, from)
+                    } else {
+                        from
+                    }
+                })
+                .and_then(|from| held_by(m, from, v));
+            if held.is_some() {
+                FROM_DONE.fetch_add(1, Ordering::Relaxed);
+            }
+            match held.or_else(|| offset_by(m, v)) {
                 Some(out) => {
                     // SAFETY: as above; only the place (m[12..15]) changes.
                     core::ptr::write_unaligned(frame as *mut [f32; 16], out);
@@ -844,6 +1204,24 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
                 }
                 None => {
                     OFF_REFUSED.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        // The view from behind (third.rs): the arm, on our camera's frames only. (With the weapon
+        // wheel open it came with the view itself, `put_own`.)
+        if !external && own.is_none() {
+            if let Some(arm) = arm_now() {
+                // SAFETY: as above; only the place (m[12..15]) changes.
+                let m = core::ptr::read_unaligned(frame as *const [f32; 16]);
+                let drawn = f32::from_bits(DRAWN_FOV.load(Ordering::Relaxed));
+                match armed(m, drawn, arm) {
+                    Some(out) => {
+                        core::ptr::write_unaligned(frame as *mut [f32; 16], out);
+                        ARM_DONE.fetch_add(1, Ordering::Relaxed);
+                    }
+                    None => {
+                        ARM_REFUSED.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -892,6 +1270,15 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         } else {
             global_cam(delta);
         }
+        // For the check of the frames (`seen_moved`); a view of our own is not checked.
+        for (w, v) in SEEN_MOVED.iter().zip(delta) {
+            let v = if own.is_none() && v.is_finite() {
+                v
+            } else {
+                0.0
+            };
+            w.store(v.to_bits(), Ordering::Relaxed);
+        }
         // 0.9.143: the camera as drawn, for the host (same count as this frame's stamp).
         // (0.9.190) Its shape: narrower than the picture only on the headset's own view, and when
         // the host can be told.
@@ -900,6 +1287,10 @@ unsafe extern "system" fn making_viewport(viewport: usize, frame: usize) {
         // (0.9.203) And only what this eye sees (lens.rs).
         let shift = crate::lens::put(viewport, eye, aspect != 0.0);
         let count = STAMPS.load(Ordering::Relaxed);
+        // (`veh_eye_wheel`, eyewheel.rs) Where it was drawn from, for the host's look at the wheel.
+        if own.is_none() && !external && !scoped {
+            crate::eyewheel::frame(count, delta);
+        }
         publish_cam(frame, eye, seq, count, aspect, shift);
     }
     IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
@@ -1069,8 +1460,35 @@ fn basis_ok(m: &[f32; 16]) -> bool {
 /// The matrix with its place moved by `v` (world metres), if it reads as a camera frame and `v`
 /// is small (under 2 m).
 fn offset_by(m: [f32; 16], v: [f32; 3]) -> Option<[f32; 16]> {
+    moved_by(m, v, 2.0)
+}
+
+/// The matrix with its place at `from` plus `v` (world), if it was near `from`. (The frame counts
+/// its places from a whole tile of the map: `same_tile`.)
+fn held_by(m: [f32; 16], from: [f32; 3], v: [f32; 3]) -> Option<[f32; 16]> {
+    let from = [
+        same_tile(from[0], m[12]),
+        same_tile(from[1], m[13]),
+        from[2],
+    ];
+    let d: [f32; 3] = core::array::from_fn(|k| from[k] - m[12 + k]);
+    let far = libm::sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if far.is_nan() || far > FROM_MOST_M {
+        return None;
+    }
+    moved_by(m, core::array::from_fn(|k| v[k] + d[k]), FROM_MOVE_M)
+}
+
+/// The place of the frame `m`, but for its height: that of `from`.
+fn height_of(m: [f32; 16], from: [f32; 3]) -> [f32; 3] {
+    [m[12], m[13], from[2]]
+}
+
+/// The matrix with its place moved by `v` (world metres), if it reads as a camera frame and `v`
+/// is no longer than `most`.
+fn moved_by(m: [f32; 16], v: [f32; 3], most: f32) -> Option<[f32; 16]> {
     let len = libm::sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-    if !basis_ok(&m) || !len.is_finite() || len > 2.0 {
+    if !basis_ok(&m) || !len.is_finite() || len > most {
         return None;
     }
     let mut out = m;
@@ -1112,6 +1530,7 @@ pub fn set_scope(by: Option<[f32; 3]>) {
 
 /// The headset's movement to put on the frame's place every call (world metres), or `None`.
 pub fn set_offset(v: Option<[f32; 3]>) {
+    FROM_ON.store(0, Ordering::Release);
     match v {
         Some(v) if v.iter().all(|x| x.is_finite()) => {
             for (w, x) in OFF_V.iter().zip(v) {
@@ -1123,11 +1542,40 @@ pub fn set_offset(v: Option<[f32; 3]>) {
     }
 }
 
+/// For the log: the pictures held at their place so far.
+pub fn held() -> u32 {
+    FROM_DONE.load(Ordering::Relaxed)
+}
+
+/// After [`set_offset`], for this call: the offset counts from `from` (world), see `FROM_ON`.
+pub fn set_offset_from(from: [f32; 3]) {
+    if from.iter().all(|x| x.is_finite()) {
+        for (w, x) in FROM_V.iter().zip(from) {
+            w.store(x.to_bits(), Ordering::Relaxed);
+        }
+        FROM_ON.store(1, Ordering::Release);
+    }
+}
+
+/// After [`set_offset`], for this call: the offset's height counts from `z` (world), the rest of it
+/// from where the camera is drawn.
+pub fn set_offset_height(z: f32) {
+    if z.is_finite() {
+        FROM_V[2].store(z.to_bits(), Ordering::Relaxed);
+        FROM_ON.store(FROM_HEIGHT, Ordering::Release);
+    }
+}
+
 /// The frame's place as the game last made it (before the offset), and the calls seen so far.
 pub fn seen() -> (Option<[f32; 3]>, u64) {
     let n = SEEN_N.load(Ordering::Relaxed);
     let at: [f32; 3] = core::array::from_fn(|k| f32::from_bits(SEEN_AT[k].load(Ordering::Relaxed)));
     ((n > 0 && at.iter().all(|v| v.is_finite())).then_some(at), n)
+}
+
+/// What the newest frame's place was moved by after the game made it (world, m): see `SEEN_MOVED`.
+pub fn seen_moved() -> [f32; 3] {
+    core::array::from_fn(|k| f32::from_bits(SEEN_MOVED[k].load(Ordering::Relaxed)))
 }
 
 pub fn offset_note() -> String {
@@ -1388,6 +1836,7 @@ pub fn take_dump() -> Option<String> {
 pub fn unload() {
     TEST.store(TEST_OFF, Ordering::Relaxed);
     OFF_ON.store(0, Ordering::Release);
+    ARM_ON.store(0, Ordering::Release);
     set_own(None);
     global_cam([0.0; 3]);
     crate::synced::unload();
@@ -1422,6 +1871,26 @@ mod tests {
         m[14] = 30.0;
         m[15] = 1.0;
         m
+    }
+
+    #[test]
+    fn a_gun_is_told_while_it_is_held() {
+        assert_eq!(gun_bits(5_000_000, 0, true), 0);
+        assert_eq!(gun_bits(5_000_000, 4_950_000, false), GUN);
+        assert_eq!(gun_bits(5_000_000, 4_950_000, true), GUN | AT_SIGHTS);
+        assert_eq!(gun_bits(5_000_000, 4_700_000, true), 0);
+        assert_eq!((GUN | AT_SIGHTS) & (MENU_LISTENS | 0x1F01), 0);
+        let others =
+            ENGINE_OFF | MINIGAME | STAND_UP | MENU_WALKS | MENU_LISTENS | DARK | SHOT | 0x1F01;
+        assert_eq!(LIGHT_PULL & (GUN | AT_SIGHTS | others), 0);
+        assert_eq!(ENTER & (GUN | AT_SIGHTS | LIGHT_PULL | others), 0);
+    }
+
+    #[test]
+    fn the_press_for_getting_in_ends_by_itself() {
+        assert_eq!(enter_bit(5_000_000, 0), 0);
+        assert_eq!(enter_bit(5_000_000, 4_900_000), ENTER);
+        assert_eq!(enter_bit(5_000_000, 4_700_000), 0);
     }
 
     #[test]
@@ -1460,6 +1929,7 @@ mod tests {
             axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             off: [0.1, 0.2, 0.7],
             moved: [0.3, 0.0, -0.2],
+            arm: [0.3, -2.5, 0.35],
             origin: [4096.0, -8192.0],
             fov: 99.0,
             near: 0.05,
@@ -1560,6 +2030,42 @@ mod tests {
     }
 
     #[test]
+    fn the_arm_goes_only_on_our_cameras_frames() {
+        let m = ident();
+        // Longer than the headset's movement may be, and only the place changes.
+        let arm = ([0.3, -2.5, 0.35], 99.0);
+        assert!(offset_by(m, arm.0).is_none());
+        let out = armed(m, 99.2, arm).unwrap();
+        assert_eq!(&out[..12], &m[..12]);
+        assert!((out[12] - 10.3).abs() < 1e-5 && (out[13] - 17.5).abs() < 1e-5);
+        assert!((out[14] - 30.35).abs() < 1e-4);
+        // A cut to a camera of the game's (another field of view, or one that does not read).
+        assert!(armed(m, 50.0, arm).is_none());
+        assert!(armed(m, f32::NAN, arm).is_none());
+        // No camera's frame; an arm that is too long.
+        let mut bad = m;
+        bad[0] = 2.0;
+        assert!(armed(bad, 99.0, arm).is_none());
+        assert!(armed(m, 99.0, ([0.0, -ARM_MOST_M - 0.1, 0.0], 99.0)).is_none());
+    }
+
+    #[test]
+    fn the_arm_is_read_as_it_was_given() {
+        for k in 0..9 {
+            let v = [k as f32, -2.5, 0.35];
+            set_arm(Some((v, 99.0)));
+            assert_eq!(arm_now(), Some((v, 99.0)));
+            assert_eq!(arm(), v);
+        }
+        // An arm with a number that is none is no arm.
+        set_arm(Some(([f32::NAN, 0.0, 0.0], 99.0)));
+        assert_eq!(arm_now(), None);
+        set_arm(Some(([1.0, 0.0, 0.0], 99.0)));
+        set_arm(None);
+        assert_eq!(arm(), [0.0; 3]);
+    }
+
+    #[test]
     fn a_frame_that_is_not_a_basis_is_left_alone() {
         let mut m = ident();
         m[0] = 2.0;
@@ -1609,5 +2115,33 @@ mod tests {
         assert_eq!(0x50 + 0x38, ORIG_SLOT);
         assert_eq!(&CODE[0x1e..0x21], &[0x48, 0x8B, 0x05]);
         assert_eq!(&CODE[0x4a..0x4c], &[0xFF, 0x25]);
+    }
+
+    #[test]
+    fn a_held_place_does_not_go_with_the_camera() {
+        let mut m = [0.0f32; 16];
+        (m[0], m[5], m[10], m[15]) = (1.0, 1.0, 1.0, 1.0);
+        let from = [10.0, 20.0, 5.0];
+        for x in [-0.07f32, 0.0, 0.05] {
+            (m[12], m[13], m[14]) = (from[0] + x, from[1] - x, from[2]);
+            let out = held_by(m, from, [0.5, 0.0, -0.2]).unwrap();
+            assert!((out[12] - 10.5).abs() < 1e-4 && (out[13] - 20.0).abs() < 1e-4);
+            assert!((out[14] - 4.8).abs() < 1e-4);
+        }
+        // Its height alone: to a side and ahead it goes with the camera.
+        (m[12], m[13], m[14]) = (10.3, 19.8, 5.2);
+        let out = held_by(m, height_of(m, from), [0.5, 0.0, -0.2]).unwrap();
+        assert!((out[12] - 10.8).abs() < 1e-4 && (out[13] - 19.8).abs() < 1e-4);
+        assert!((out[14] - 4.8).abs() < 1e-4);
+        m[14] = from[2];
+        // Counted from another tile.
+        (m[12], m[13]) = (from[0] + 0.03 - 64.0, from[1] + 32.0);
+        let out = held_by(m, from, [0.5, 0.0, 0.0]).unwrap();
+        assert!((out[12] + 53.5).abs() < 1e-4 && (out[13] - 52.0).abs() < 1e-4);
+        // Another camera's frame, or no number: not touched here.
+        m[12] = 12.0;
+        assert!(held_by(m, from, [0.0; 3]).is_none());
+        m[12] = f32::NAN;
+        assert!(held_by(m, from, [0.0; 3]).is_none());
     }
 }

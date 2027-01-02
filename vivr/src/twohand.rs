@@ -793,7 +793,12 @@ pub fn set_mode(mode: u32) {
 }
 
 pub fn mode() -> u32 {
-    MODE.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs.)
+    if crate::control::gesture(true) {
+        MODE.load(Ordering::Relaxed)
+    } else {
+        OFF
+    }
 }
 
 /// The palm's offsets from the wrist (the mod's `hand_back`, `hand_depth`).
@@ -957,7 +962,6 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
                     && !holds
                     && from_gun > CLEAR_M
                     && !elsewhere
-                    && !crate::food::busy(now_us)
                     && (waist || low && !crate::grab::near(0) && !crate::grab::holds(0));
                 k.belt = (belt, belt && waist);
                 // Told: a closed grip that had its time and took none, with room in the gun.
@@ -968,12 +972,13 @@ pub fn arrange_player(now_us: u64, hands: [Option<Hand>; 2], gun: Option<Gun>) {
                 {
                     k.told += 1;
                     line = Some(format!(
-                        "vr magazine: the left grip closed and took none: the wrist {:.2} m below the eyes (waist {waist}, a holster {elsewhere}), {from_gun:.2} m from the gun, {:.2} m below it, food {}",
-                        crate::holster::left_down(), off.dot(l.below), crate::food::busy(now_us)
+                        "vr magazine: the left grip closed and took none: the wrist {:.2} m below the eyes (waist {waist}, a holster {elsewhere}), {from_gun:.2} m from the gun, {:.2} m below it",
+                        crate::holster::left_down(), off.dot(l.below)
                     ));
                 }
                 let far = if shut { f32::INFINITY } else { (palm - mag_place(&l)).length() };
                 if k.mag.step(now_us, hash, wants, belt, far) {
+                    action::loaded_by_hand(hash, now_us);
                     RELOADS.fetch_add(1, Ordering::Relaxed);
                 }
                 let fetched = k.mag.carried;

@@ -1555,6 +1555,36 @@ fn trace_put(
     TRACE_COUNT.store(n.wrapping_add(1), Ordering::Release);
 }
 
+/// (`crouch_free`, stance.rs) The crouch button was let go of: the next pose gives the kept stance up.
+static GIVE_UP: AtomicBool = AtomicBool::new(false);
+/// ... and the body stays the game's this long (us) after the last call that says so.
+const GIVE_UP_US: u64 = 700_000;
+
+/// The game is about to change the stance (each call while that is so, `first` at the first one): the
+/// body is the game's at once. Held in the kept stance it went on standing through the game's own
+/// crouch until the pelvis had been 18 cm lower for [`STANCE_US`] (run 47: the picture came down
+/// 0.7 s after the button, or 2 s, or the next press took the crouch back before it was seen).
+pub fn stance_soon(first: bool, now_us: u64) {
+    if first {
+        GIVE_UP.store(true, Ordering::Relaxed);
+    }
+    PAUSE_UNTIL.fetch_max(now_us + GIVE_UP_US, Ordering::Relaxed);
+}
+
+/// (standing.rs) From the hook: the character is on foot (else any pose may be a stance, as in a seat),
+/// and when it was last getting out of a vehicle (us): for a while after that only a pose that has come
+/// to rest is one.
+static ON_FOOT: AtomicBool = AtomicBool::new(false);
+static CHANGED_US: AtomicU64 = AtomicU64::new(0);
+const CHANGED_FOR_US: u64 = 1_500_000;
+
+pub fn set_ground(on_foot: bool, getting_out: bool, now_us: u64) {
+    ON_FOOT.store(on_foot, Ordering::Relaxed);
+    if getting_out {
+        CHANGED_US.store(now_us.max(1), Ordering::Relaxed);
+    }
+}
+
 /// What goes into the frame (only while [`BUSY`] is held): every bone whose local this module
 /// changed since the body began to follow.
 #[derive(Clone, Copy)]
@@ -1632,6 +1662,8 @@ struct Follow {
     kept: bool,
     head: Vec3,
     pelvis: Xform,
+    /// (standing.rs) For how long the pose has been still.
+    calm: crate::standing::Calm,
     /// Whether the body follows now; its first pose; when it last stopped.
     on: bool,
     start: bool,
@@ -1679,6 +1711,7 @@ impl Follow {
         kept: false,
         head: ZERO,
         pelvis: Xform::IDENTITY,
+        calm: crate::standing::Calm::NEW,
         on: false,
         start: false,
         ended_us: 0,
@@ -2278,6 +2311,15 @@ static SEATED: AtomicBool = AtomicBool::new(false);
 /// From the hook, with the lean: whether the body is held in the seat ([`SEATED`]).
 pub fn set_seated(on: bool) {
     SEATED.store(on, Ordering::Relaxed);
+}
+
+/// (`veh_trunk_back`) Held in the seat with the trunk leaned back: only the spine bends, the
+/// hips stay on the seat (nothing of the head's height is taken off the whole body).
+static SEAT_FLAT: AtomicBool = AtomicBool::new(false);
+
+/// From the hook, with [`set_seated`]: whether the hips stay where the game has them.
+pub fn set_seat_flat(on: bool) {
+    SEAT_FLAT.store(on, Ordering::Relaxed);
 }
 
 /// The right hand's bone, from pose.rs (`u32::MAX`: not known).
@@ -2917,6 +2959,11 @@ pub unsafe fn pose_body(skel: usize, buf: usize, n: u32, now_us: u64) {
     st.last_us = now_us;
     let mut stop_now =
         GAVE_UP.load(Ordering::Relaxed) || now_us < PAUSE_UNTIL.load(Ordering::Relaxed);
+    // (`stance_soon`) The kept stance is no longer true: the eye point gets the game's own head.
+    if GIVE_UP.swap(false, Ordering::Relaxed) && !SEATED.load(Ordering::Relaxed) {
+        st.kept = false;
+        HEAD_KEPT.store(false, Ordering::Relaxed);
+    }
     let doing = FEED_DO.load(Ordering::Relaxed);
     let since_touch = now_us.saturating_sub(LAST_TOUCH_US.load(Ordering::Relaxed));
     // No value of this module can be in this pose.
@@ -2924,12 +2971,21 @@ pub unsafe fn pose_body(skel: usize, buf: usize, n: u32, now_us: u64) {
     let posed_head = rd_x(object(head)).t;
     // (sq5) How far up this pose has to go to be the game's own (a root write is near).
     let posed_dz = root_dz(lowest_foot(|b| rd_x(object(b)).t, primary), now_us);
+    // (standing.rs) On foot a body on its way up is no stance: held in it, it never stood up. (One that
+    // lies is looked at below: then the stance from before is no longer true.)
+    let posed_pelvis = rd_x(object(pelvis)).t;
+    let calm = st.calm.step(posed_head, posed_pelvis, now_us);
+    let changed = CHANGED_US.load(Ordering::Relaxed);
+    let changing = changed != 0 && now_us.saturating_sub(changed) < CHANGED_FOR_US;
+    let fits = !ON_FOOT.load(Ordering::Relaxed)
+        || crate::standing::fits(posed_head, posed_pelvis, calm, changing)
+        || !upright(posed_head, posed_pelvis);
     if !st.on {
         // (0.9.111) With the speed given, the stance is the pose of a ped that has stood still
         // for a moment, not one in the middle of a stride (the body was held in it afterwards);
         // with none kept yet, any.
         let settled = !speed_given || !st.kept || stood_us.is_some_and(|t| t >= STAND_US);
-        if clean && settled && posed_head.is_finite() {
+        if clean && settled && fits && posed_head.is_finite() {
             // The game's own pose: its stance, when it stands or crouches. Lying or falling
             // there is none (and the one from before is no longer true).
             let p = rd_x(object(pelvis));
@@ -3680,7 +3736,7 @@ pub unsafe fn pose_body(skel: usize, buf: usize, n: u32, now_us: u64) {
         st.head + st.applied + st.bias
     };
     let goal = if goal.is_finite() { goal } else { base[head].t };
-    let (lo, hi) = if done {
+    let (lo, hi) = if done || (seated && SEAT_FLAT.load(Ordering::Relaxed)) {
         (0.0, 0.0)
     } else {
         let (lo, hi) = drop_room(st.pelvis.t.z, base[pelvis].t.z);
@@ -4877,6 +4933,61 @@ fn bone_note() -> String {
         s.push_str(" none yet");
     }
     s
+}
+
+#[cfg(test)]
+mod seat_tests {
+    use super::*;
+
+    /// (`veh_trunk_back`) Seated, the head goes back by what is asked over the spine alone: the
+    /// lowest spine joint and the hips stay where the seat has them, and nothing goes down.
+    #[test]
+    fn a_seated_trunk_leans_back_and_the_hips_stay() {
+        let leg = |side: f32| Leg {
+            hip: Vec3::new(0.10 * side, 0.0, 0.0),
+            knee: Vec3::new(0.12 * side, 0.42, 0.05),
+            foot: Vec3::new(0.12 * side, 0.70, -0.30),
+        };
+        let j = Joints {
+            spine: [
+                Vec3::new(0.0, 0.0, 0.10),
+                Vec3::new(0.0, 0.0, 0.22),
+                Vec3::new(0.0, 0.01, 0.34),
+                Vec3::new(0.0, 0.01, 0.46),
+                ZERO,
+                ZERO,
+            ],
+            n_spine: 4,
+            head: Vec3::new(0.0, 0.03, 0.66),
+            legs: [Some(leg(-1.0)), Some(leg(1.0))],
+        };
+        for back in [0.10, 0.15, 0.25] {
+            let goal = Vec3::new(j.head.x, j.head.y - back, j.head.z);
+            let p = plan_with(&j, goal, 0.0, 0.0, 0.0);
+            assert!((p.head.y - goal.y).abs() < 0.02, "{back}: {:?}", p.head);
+            assert!(p.head.x.abs() < 0.005, "{back}: {:?}", p.head);
+            // (An arc: a little lower, never higher.)
+            assert!(
+                p.head.z <= j.head.z + 1e-4 && p.head.z > j.head.z - 0.08,
+                "{back}: {:?}",
+                p.head
+            );
+            assert_eq!(p.drop, 0.0);
+            assert!(p.bend > 0.05 && p.bend < MAX_BEND, "{back}: {}", p.bend);
+            assert!((p.spine[0].to - j.spine[0]).length() < 1e-4);
+            // Each spine joint goes back, the higher the further.
+            for k in 1..j.n_spine {
+                assert!(p.spine[k].to.y < j.spine[k].y, "{back}: joint {k}");
+                assert!(j.spine[k].y - p.spine[k].to.y < back, "{back}: joint {k}");
+            }
+            for (s, leg) in j.legs.iter().flatten().enumerate() {
+                assert!(
+                    (p.legs[s][0].to - leg.hip).length() < 1e-4,
+                    "{back}: leg {s}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(test)]

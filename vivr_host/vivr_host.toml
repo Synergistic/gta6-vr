@@ -22,20 +22,39 @@ image_scale = 1.0
 fov_v_deg = 0
 fov_margin = 1.00
 
+# The part of the view above the middle that is drawn (0.4 to 1.0; 1.0 = all of it). Less cuts only the
+# top: black shows there when you look up with your eyes, the bottom and the sides stay, and the same
+# pixels are spread over less height (sharper; 0.8 is a good first try). Changes while playing. It needs
+# square_view and a vivr.dll of the same release. Also in the
+# launcher.
+view_top = 1.0
+
 # The game's picture is 16:9, but each eye sees about a square: close to half of what is drawn is
 # never seen. true = the game draws only what the eyes see, with the same pixels (a sharper
 # picture). It needs vivr 0.9.190 or later and the interface on its panel (ui_panel = true).
 square_view = true
 
-# How much wider than what the eyes see (1.0 to 1.5). More = no black at the sides when you turn
-# your head fast; less = sharper.
+# How much wider than what the eyes see (0.5 to 1.5). More = no black at the sides when you turn
+# your head fast; less = sharper. Under 1.0 the picture ends before your eyes do: black at the far
+# sides always, as in a diving mask, and every pixel on the middle (edge_fade softens that edge). What each
+# headset shows differs: for a Steam Frame 0.76, with fov_margin = 0.925 and view_top = 0.60, leaves no black
+# in sight. VR menu > Picture > "Steam Frame defaults" sets those three, and the sharp
+# part where you look (dlss_center = 0.5).
 square_margin = 1.2
 
 # While you turn your head to a side the game draws wider still, so that no black shows at the edge:
 # by as much as the head turns in this many milliseconds (about what a picture takes to reach your
 # eyes). The view is back to the usual one just after the turn. 0 = never wider. It needs vivr
 # 0.9.191 or later. (0 to 200)
-square_turn_ms = 80
+square_turn_ms = 120
+
+# Wider in that way only when it is needed. A wider view has fewer pixels for each degree, also in the
+# middle. true = not while you only look around (under about 40 degrees a second: up to 4 degrees of
+# black can then show at the far side if square_margin is near 1), in a faster turn by as much as it
+# needs at the pace the pictures come now (square_turn_ms is then the most), and back sooner after.
+# false = in every turn, as before: with square_margin near 1 that is nearly always.
+# Changes while playing. In use in the headset; not compared there with false.
+square_turn_need = true
 
 # (Test) The game draws for each eye only what that eye sees: an eye sees further out than towards the
 # nose, and further down than up. About a quarter more detail across with the same pixels, and nothing
@@ -50,8 +69,23 @@ fov_horizontal = false
 screen_distance = 2.2
 screen_width = 3.84
 
-# Predict the pose given to the game (milliseconds). 0 = no prediction.
-predict_ms = 0
+# Predict the pose given to the game (milliseconds). 0 = no prediction. 25 was better in the headset than 0 and 50.
+predict_ms = 25
+
+# A picture is seen some 65 ms after its head pose was taken; the headset turns it by what your head turned since,
+# and that much is missing at its edge. "turn": while your head turns, the game draws for where it will be by
+# then (measured, 70 ms at most), instead of for predict_ms; a still or slow head and the hands are as before.
+# "place": with move_between, what stands still is drawn for the place your head has in each headset frame, and not
+# for the one some 40 ms before it: near things should stay put as you lean. "both", or "off". Changes while
+# playing. What it does: "stats: head_lead" in vivr_host.log. Builds only so far.
+head_lead = "off"
+
+# How steady your hands are, and what they hold, when you hold them still or move them slowly: 0 (as the
+# headset says them) to 1. An arm held out trembles, and predict_ms makes more of it. A quick move is not
+# held back, and with predict_ms it is still predicted in full; a slow one only as far as it is even. Raise
+# it if your hands shake, lower it if a slow aim lags. The head is not touched (head_filter). Changes while
+# playing. How much they shake, before and after: "stats: hand_steady" in vivr_host.log.
+hand_steady = 0.75
 
 # A line of counters in vivr_host.log every 10 seconds.
 stats = true
@@ -67,16 +101,40 @@ hotkeys = true
 # In game: Ctrl+Alt+Insert toggles it at once (to compare).
 stereo = true
 
-# How much depth: 1 = the real one for your eye distance. Less = flatter; more = exaggerated.
+# How much depth: 1 = the real one for your eye distance. Less = flatter, with less of a halo round things;
+# more = exaggerated. stereo_far_depth (below) doubles it for what is far away.
 # In game: Ctrl+Alt+Up / Ctrl+Alt+Down (steps of 0.1).
-stereo_strength = 1.0
+stereo_strength = 0.4
 
 # Near plane of the game's camera, in metres. Must be the same number as near_clip in vivr.toml.
 stereo_near = 0.05
 
 # The most a close thing is shifted, as a part of the picture's width. Anything closer (your
 # hands, the gun) is shown as if it were at that distance.
-stereo_max = 0.03
+stereo_max = 0.015
+
+# Which eye sees the game's picture as it is: "left", "right", or "off" (both eyes are moved by
+# half). The depth stays the same, but the other eye is moved the whole way and has all the faults
+# that come of it (the light rim round people, hands and hair, stretched background): many people
+# notice them less in one eye, above all in the one they do not aim with. Worth a try: name the eye you aim
+# with (for about two people in three the right one). In the headset "right" was better than "off". Can be
+# changed while playing.
+clean_eye = "off"
+
+# The depth of what you hold, on foot with a gun in your hands. Beside the gun one eye sees a strip that
+# the game never drew, smeared from what is beside it, and the thin frame of a red dot sight comes out crooked.
+#   "full"  = the gun has depth as everything else
+#   "flat"  = the gun, your hands and your arms (all that is nearer than 0.75 m) have none: both eyes see them
+#             where the game drew them. Before the ground or a wall close by, a sight's frame can still bend
+#   "still" = the same, and the pictures move_between makes leave them as drawn: a red dot keeps its place in the
+#             sight while you move the gun, which then goes on only as often as the game draws
+#   "aim"   = while you aim (the left trigger, or the gun's sights at your eye) nothing at all has depth, and the gun
+#             is left as with "still". The depth goes in a tenth of a second and comes back in under half a second
+# Changes while playing.
+stereo_held = "aim"
+# With "flat" and "still": from the gun out to this far (metres, 1 to 50) the depth comes back little by little,
+# so that the ground at your feet does not stand out from the flat gun. 1 = at once.
+stereo_held_far = 3
 
 # Search fineness (8 to 160). More = cleaner edges but more GPU work.
 stereo_steps = 48
@@ -117,10 +175,42 @@ dlss_per_eye = false
 # DLSS at full quality only on a box in the middle of the view, this wide and high (0.3 to 0.7; 0 = on all
 # of it). The edges are upscaled from a quarter of the game's pixels: less work for the card, less fine
 # detail there. Works with Ray Reconstruction and with dlss_per_eye, square_view, lens_view and own_other_eye.
-# Only with DLSS, and only while the picture is around your head. Being tested.
+# Only with DLSS, and only while the picture is around your head. In a headset that sees your eyes 0.5 with
+# dlss_center_follow = "eyes" is the better picture ("Steam Frame defaults" in the VR menu sets it); in one that
+# does not, the edges are seen to be less fine as you look to the side.
 dlss_center = 0
 # With it: how large the edges are made, in parts of the size the game draws at (0.5 to 1). Lower is less work.
 dlss_center_edges = 1.0
+# With it: true = power lines, fences, twigs and hair stay whole at the edges. Of every four of the game's pixels one is
+# used there, and a thin thing beside it is missed: a wire breaks into dashes that crawl. Here the pixel with the thin thing is
+# taken, and the colour is a mean of those around it. The outlines of hands, the wheel and walls are left alone. What to look
+# for: wires beside where you look; leaves and hair there, which may look a little softer. Changes while playing. Tried
+# in the headset: power lines are better with it.
+dlss_center_thin = true
+# With it: what the box is round. "off" = about straight ahead. "ahead" = exactly straight ahead (right for
+# view_top). "eyes" = what your eyes look at, so it is sharp there too: for headsets that see your eyes, and
+# only if you let them tell it (for a Steam Frame, SteamVR's Steam Link settings: "Share eye tracking data to
+# other apps on this PC"; then start SteamVR and the game again). Without it, as "ahead". Where you look is used
+# for this alone: it is not saved, logged or sent. The headset is asked for eye tracking only if this is "eyes" and
+# dlss_center is over 0 as the game starts: set later, it follows your eyes from the next start (until then "ahead").
+dlss_center_follow = "eyes"
+# With "eyes": the sharp part is where you look sooner. It jumps to what your eyes have just gone to also
+# when that is near (from about 9 degrees), where it otherwise goes by small steps (about a third of a second for
+# 15 degrees at 34 pictures a second), and its steps are longer. What to look for: grain for a moment at the far
+# side of the sharp part after a jump. false: as before. Changes while playing. In use on a Steam Frame; not
+# compared there with false.
+dlss_center_follow_fast = false
+# With "eyes": how far the sharp part is moved from where the headset says that you look, in degrees to the right and
+# up, as "-3.5 2" (30 together at most; 0 = not at all). Not to be set by hand: if it is sharp beside where you look,
+# as when the headset sits otherwise than when its eye tracking was set up, "Line up sharp spot" in the VR menu (Picture)
+# shows a dot, finds the two numbers while you look at it, and writes them here. Nothing else
+# of where you look is kept. Changes while playing.
+dlss_center_eyes_offset = 0
+# With "eyes", while your eyes are not seen though they were: SteamVR tells no program where you look while its own
+# menu is open. "whole" = the whole picture is sharp until they are seen again, which takes the card as long as
+# dlss_center = 0 does (with dlss_per_eye as "stay"). "stay" = the sharp part stays where you last looked. "ahead" =
+# it goes back to straight ahead, as before. Changes while playing.
+dlss_center_lost = "whole"
 # With it: paints the edges red, to see where the box is.
 dlss_center_show = false
 # Writes in vivr_host.log (with stats = true) how long the upscaling takes on the card, with dlss_center or
@@ -133,6 +223,9 @@ own_other_eye = false
 # Reads the picture with a finer filter (Catmull-Rom): when it is resized for the headset, and with
 # own_other_eye also what comes from the eye's last picture (hands, gun, the car's inside: sharper).
 fine_filter = true
+# Sharpens the picture for the eyes, over what the headset does of its own: 0 (off) to 1. In the headset 0.15, 0.3
+# and 0.5 were all better than off. Changes while playing.
+sharpen = 0.3
 # With both: PureDark's AFW add-on makes the other eye of every frame, for smoother movement. Needs
 # PDAFWPlugin.dll beside this file (not included: it is not ours).
 puredark = false
@@ -143,13 +236,260 @@ puredark_fast_hand = true
 # With puredark: what the add-on tears of a near hand or gun is put back from the game's picture.
 puredark_near_fix = true
 
-# Hold the game to a whole part of the headset's refresh: "half" (45 of 90 Hz) or "off".
+# Hold the game to a whole part of the headset's refresh: "half" (45 of 90 Hz), "third" (30 of
+# 90 Hz) or "off". Only worth it when the game by itself runs a little faster than that part.
 fps_lock = "off"
+
+# The headset's pictures go to the card ahead of the game's own work. With the card full of
+# the game, the headset loop otherwise misses frames (vivr_host.log: "stats: headset N frames/s"
+# under the headset's refresh). In use on a Steam Frame; not compared there with false. Read when the game
+# starts.
+queue_high = false
+
+# A new picture of the game goes to the headset once the card has finished it; until then
+# the one before it stays up (and still follows your head). Otherwise the headset waits for the
+# card behind the game's own frame, and misses frames of its own while the game fills the card.
+# vivr_host.log then says "stats: ready_pictures: ..." and, with or without it, "stats: headset
+# loop: ..." (where each headset frame's time went). In use on a Steam Frame: in one session the headset
+# held 90 pictures a second with it and fell to about 75 without.
+ready_pictures = false
+
+# (Test) In a vehicle, with 3D depth: what is farther away than this many metres is shown without
+# depth of its own, fading out from half of it (0 = off; try 6). Rain and dirt on the glass have no
+# depth, so they are moved with the scenery behind them and torn where that changes; with this the
+# scenery outside is one flat backdrop and the cabin keeps its depth. Changes while playing.
+stereo_car_far = 0
+
+# With 3D depth: near things thinner than about twice this many points of the game's depth
+# (which has half the picture's pixels across, or fewer) get no depth of their own: they are shown
+# at the depth of what is behind them (0 = off, up to 8). A telephone wire against the sky, a
+# raindrop on the windscreen or the dots at the edge of hair have a few broken depth points each;
+# with their own depth each eye shows them in pieces, with small flickers of the wrong colour beside
+# them. Try 2 on foot; 6 clears most drops on a windscreen, but thin near things (a gun's sight, a
+# finger seen from its side) then lose their depth too. Changes while playing. Used at 2 in the headset.
+stereo_thin = 2
+# With stereo_thin and stereo_smooth: true = a post, a mast or a sign's pole keeps all its depth, though it is
+# thin. It is told by being solid: at least 3 points wide for 9 rows. Without this (false, as before) its depth came and
+# went in pieces along it, and it looked wavy in the eye that is made, as over hot air. Leaves, drops and wires stay as
+# stereo_thin has them, but change more calmly (that needs stereo_steady). Changes while playing. Much better in the
+# headset, on foot.
+stereo_posts = true
+# Bullet holes and cracks in the windows of the car you drive, in the picture made for the other eye. Their middle has the
+# depth of the glass there and their thin rays that of the street, some 20 pixels apart, so the crack falls apart, looks
+# double, and bends the street beside it. true: the whole crack lies on the street behind it, and the street stays
+# straight. (All of it on the glass bends the street more.) Needs move_glass, and so move_between = "wait" or
+# "wait_always" and wait_older; while the car stands, a hole is told by being bright and alone in the windscreen,
+# and a side window crazed all over only if it was found while the car went and has stayed in view since. Changes while
+# playing. Tried in the headset: liked.
+stereo_glass = true
+
+# With 3D depth: calmer and cleaner edges round poles, people and other near things. Each eye's
+# picture is not cut along the depth's coarse points any more, which jump about from picture to picture:
+# over this many points the background beside a near thing is stretched a little instead (0 = off and
+# exactly as before, up to 8; try 3). The edges of near things move with them in one piece. The background
+# right beside them is up to a few pixels off, which may be seen as a slight bend as you move. stereo_thin
+# then works by degrees, and stereo_fill, stereo_fill_margin, stereo_fill_blur, stereo_fill_wide and
+# stereo_depth_nearest do nothing. Not used with stereo_alternate. Changes while playing. In the headset 3 was
+# better than 6.
+stereo_smooth = 3
+
+# With stereo_smooth: the stretch beside near things' edges is made from a depth that trembles a
+# little in every picture, which can look like hot air round poles. This much of the last picture's
+# stretch is kept in the next one, following the game's own motion (0 = off, up to 0.95; try 0.85). Where
+# something is uncovered or newly there, or after a cut, the new one is taken at once. The picture itself
+# is never blended, so nothing gets softer. With move_between the pictures between are steadied as the
+# game's are. Changes while playing. Used at 0.85 in the headset.
+stereo_steady = 0.85
+# With stereo_steady: true = the stretch is kept also where the view grows wider as you begin to turn your head, and narrower
+# again after (square_turn_ms). false, as before: each such change begins it anew, and the edges beside near things move
+# once. Changes while playing. Not tried in the headset yet.
+stereo_steady_wide = true
+
+# With 3D depth, in place of stereo_smooth and stereo_steady (which then do nothing): nothing
+# beside a near thing is bent any more, so what is behind it does not look as in a fun-house mirror.
+# The background is shown as it is right up to the edge; edges shimmer a little more than with
+# stereo_steady. Only the strip that one eye sees past the edge, which the game never drew, is filled;
+# it is as wide as the thing is nearer than what is behind it. 0 = off; 1 = the strip shows the
+# background beside it mirrored; 2 = a band beside it as wide as the strip is stretched over both, sharp and
+# nothing turned round (the rest of the background is not bent); 3 = as stereo_fill,
+# stereo_fill_margin, stereo_fill_blur and stereo_fill_wide say; 4 = clean edges, against the light
+# outline round people, hands and hair: their soft rim is a mix of them and of what was behind them in
+# the game's picture, and here it is put over what is behind them for each eye; the strip shows the
+# background beside it mirrored, a little softer the farther in, and nothing is stretched. 4 takes the
+# card about 0.05 to 0.08 ms more a headset picture than 2 (measured at 2880x1800), and helps most
+# from stereo_strength 0.4 up. Tried in the headset with clean_eye on: 0 looked best.
+# stereo_thin still counts. Not used with stereo_alternate. Changes while playing. Also in the launcher
+# (Straight background): Off is 0, Stretch is 2 and Clean edges is 4; 1 and 3 are only set here (1 reads
+# there as Off).
+stereo_whole = 0
+
+# With 3D depth: the gap one eye sees beside something close is filled with the background
+# beside it stretched over the gap, with no seam and no blur: what lies within this many widths of
+# the gap past the edge is spread over the gap and itself (0 = off: stereo_fill, stereo_fill_margin
+# and stereo_fill_blur fill it as before; 1 to 4, try 2). More = a gentler stretch over a wider
+# strip, steadier from frame to frame, and more work for the card (about 0.3 ms a picture for each 1
+# at 2160x1440). stereo_fill_margin still says how far past the edge the fill starts; stereo_fill
+# and stereo_fill_blur are not used with it. With stereo_smooth on it does nothing. Changes while playing.
+stereo_fill_wide = 2
+
+# With 3D depth: how softly a close thing's shift comes to stereo_max (0 = cut off, as before;
+# up to 1, try 1). Cut off, everything closer than one distance (about 0.6 m at stereo_strength 1
+# and stereo_max 0.015: in a car, most of the cabin) has the same shift and is seen flat at that
+# distance. With this the shift of closer things grows ever more slowly instead and never stops
+# growing: a closer thing is always seen closer, only less so than it is, and nothing moves further
+# than stereo_max. At 1 things from about 2 m in are already seen a little farther than they are.
+# Changes while playing. Used at 1 in the headset.
+stereo_knee = 1
+
+# With 3D depth: no more search steps than the largest shift crosses points of the game's
+# depth (and never more than stereo_steps). The depth has no more to find than that, and the card
+# has about half the work for each eye at stereo_max 0.015. Leaves and other fine things at many
+# depths can come out a little different. Changes while playing. Used in the headset.
+stereo_steps_auto = true
+
+# With 3D depth: each eye's picture is made with far fewer reads of the game's picture and depth, for
+# about a quarter or less of the card's work. The picture is the same (no pixel more than 1 of 255
+# away in the pictures compared). false: as before, to compare. Not used with stereo_alternate.
+# Changes while playing. Used in the headset.
+stereo_quick = true
+
+# With 3D depth: more depth far away. The strength in use is twice stereo_strength (1 at most) and
+# stereo_max in use is 0.004 at most, with the knee on (stereo_knee, 1 if it is 0): people, cars
+# and streets get 1.6 to 2 times the depth while your hands stay about as they were. The lines of
+# stereo_strength, stereo_max and stereo_knee are not changed, and false gives exactly the picture
+# as it was. Changes while playing (also in the launcher: "More depth far away").
+stereo_far_depth = true
+
+# Writes in vivr_host.log (with stats = true) what this mod's own work takes on the card for each of
+# the game's pictures: its copy, the copy of its depth, the pictures of the two eyes ("stats:
+# host_timing: ..."). A few readings of the card's clock for each picture. Changes while playing.
+host_timing = false
+
+# The next two change a few bytes of the game's code in memory when it starts (the file stays as it is).
+# Each compares those bytes first and changes nothing if they are others. To try them: ONE AT A TIME,
+# never both changed in one test, or nobody can say which of them did what. Read only when the game
+# starts. "game change ..." in vivr_host.log says whether it was made.
+
+# (Test) The game draws its own two small pictures of where DLSS should not trust the last pictures (glass,
+# particles, smoke; hair is not known to be in them). DLSS gets them with Ray Reconstruction and without it. With
+# it they take the place of the emulator's guess from brightness, which can also hit hair and leaves before a
+# bright sky; without it DLSS has had nothing at all. What to look for: less of a trail behind smoke, rain,
+# sparks and on glass; or more grain and flicker there, as less of the last pictures is used.
+# Proof in the emulator's log: "DLSS: current color bias mask rr=true ... source=Title" (rr=false without Ray
+# Reconstruction). "source=Luminance" alone: the game gave none. Of no use with LARP_DLSS_BIAS_MASK=0 or
+# "fallback". Not seen in a headset yet.
+game_masks = false
+
+# (Test) Hair always gets the sun's shadow. With the game's ray-traced local shadows at Low it has none, and
+# hair with the sun behind or beside it glows all through. Tried in the headset: no difference was seen.
+hair_sun_shadow = false
+
+# The headset shows 90 pictures a second and the game gives far fewer: most of them are the last one
+# once more, turned with your head. true: in those the world goes on instead, from that one picture, its
+# depth and the game's own motion: what stands still as you walk, lean, drive or turn with the stick, and
+# what moves at more than about 1 m as it went. Nothing is blended from two pictures. Your arms, the gun and
+# the car round you stay as the game drew them. Nothing is moved in the menu, the map, the weapon wheel,
+# cutscenes, through a scope, over a snap turn (a fast turn that goes on is none) or a cut, or when the game's interface is not on its panel
+# (ui_panel). It takes some of the card. Not with stereo_alternate. Changes while playing.
+# Also VR menu > Picture > Smoother motion: Off, World (true) or All ("all").
+# "all" is as true, and your arms, the gun and the car round you go on too: the cabin then nods as smoothly as
+# the street goes by, but small faults can show along arms, wheel and pillars.
+# "wait" is as "all", with the world shown a little later (about 20 thousandths of a second at 30 pictures a second):
+# the pictures between then lie between two that the game drew, and nothing has to be guessed of what comes next. Less
+# flicker at pillars, mirrors and what you drive past. Your head is never late; steering and what moves are, by that
+# much. Where it waits: move_wait. "wait_always" waits everywhere, whatever move_wait says.
+# "redraw" draws the last picture again as it was: it looks the same, and is only to measure what the draws
+# alone cost ("stats: move_between" and "stats: host_timing" in vivr_host.log, with stats = true).
+# In the headset: cars, people and pillars smear far less than with "all", on foot and driving; steering does not feel
+# late, and the dot stays where the shots land.
+move_between = "wait_always"
+# With move_between = "wait": "driving" = only while you drive, and elsewhere as "all"; "always" = on foot too, where
+# the dot and the rings of your aim stay with the newest picture. It comes and goes little by little as you get in and
+# out. Changes while playing.
+move_wait = "driving"
+# While it waits: what a pillar or a car hides in the newest picture, and what has just left it at its rim, is taken from
+# the picture before, where it was seen. It keeps about 10 MB more on the card. false: as with "all", what is beside
+# the gap or was seen there longer ago. Changes while playing.
+wait_older = true
+# While it waits: the game's pictures do not come evenly. One that came early was shown at once, and the world jumped
+# ahead and stood still for a headset frame; now it is kept until its time. And after a menu, where the first pictures
+# come later than the rest, the world is back at its even pace within about a second, not after 5 to 20. Nothing is shown
+# later for it. false: as before. Changes while playing.
+wait_even = true
+# With move_between: the shadow under a car or a person goes along with it in the pictures between. The game
+# gives no motion for shadows, so it stayed on the road and jumped after the car with each new picture; now it
+# goes where the last two pictures show that it did. And a wheel that turns goes on as one with its car: it
+# broke up, and the road shone through. false: as before. Changes while playing. Tried in the headset: no
+# difference was seen.
+move_shadows = true
+# With move_shadows: how far a shadow went is told by the way over the ground, in metres, of what throws it. By its way
+# in the picture, as without this, a shadow near you on the road was found in few places, and its edge stood still and
+# then jumped. true or false. Changes while playing. Tried in the headset: better behind cars.
+shadows_on_road = true
+# With move_between: loose hair goes on as one. Each strand says another way, so its edge broke up in the
+# pictures between. false: as before. Changes while playing. In use in the headset; not compared there.
+move_hair = true
+# With move_between: when the camera turns round you in third person, the street that comes out from behind you
+# is what was seen there some pictures ago. It was made of what is beside it: a smear with your old outline round
+# it, a ghost of you on that side. And the camera goes on in its circle, not straight on. It keeps about 21 MB more
+# on the card. false: as before. Changes while playing. Much better in the headset.
+move_round = true
+# With move_between: what comes out beside the corner of a car, a pillar or somebody you pass is filled with what
+# is beside it. While you ran and turned at once, that strip was taken for the street itself, and was filled with
+# what lies behind the street: patches of sky, and black.
+# And beside people who walk by, what lies well behind them is what was seen there before (with move_round). What was
+# never seen is still a guess: the street beside it, mirrored. "car": beside what is nearer than a metre too, the
+# pillars and the mirror of the car you drive; on recorded drives no better on the whole, and worse in some pictures.
+# false: as before. Changes while playing. In the headset a bit better on foot, not cured.
+move_corners = true
+# With move_between = "wait" or "wait_always", and wait_older: bullet holes and cracks in the windows of the car you
+# drive stay in their place on the glass. The game says they move as if they lay partly in the street, so they ran off
+# and jumped back with each new picture, a smear you had to look through. Thin streaks that the game gives no depth
+# of their own still go with the street. It takes about 0.1 ms of the card for each picture shown with cracks in view,
+# next to nothing without. false: as before. Changes while playing. Better in the headset at a first look.
+move_glass = true
+# With move_between = "wait" or "wait_always", and wait_older: the street right beside somebody stays where it is as they
+# walk, or as you walk past them. Two or three pixels of it all round them went along with them: an aura. Which of
+# those pixels are theirs, the soft edge, and which the street's is told by the game's picture before. Not nearer than
+# 1.3 m (your hands, the car you drive). false: as before. Changes while playing. Better in the headset; a
+# little of it is left.
+move_outlines = true
+# With move_between = "wait" or "wait_always", and wait_older: the thin line right along somebody's outline is taken from the
+# game's two last pictures where either shows it, as long as it is not right beside them there. Both were refused within
+# three points of anybody, and the line was guessed from what is beside it: broken bits along the outline. false: as
+# before. Changes while playing. In use in the headset; not compared there on its own.
+move_again = true
+# With move_between: posts, trees and people that go by close to a car are in the pictures between too. They were looked for
+# up to about 200 pixels from where the game's picture has them; what went by faster was missing from some pictures and
+# so flickered. false: as before. Changes while playing. Tried in the headset: no difference could be told while
+# driving.
+move_passing = true
+# With move_between: how sharply the pictures between are made from the game's, 0.5 to 1. They lose 3 to 20 % of the fine
+# detail; 0.75 brings back about a fifth of that, and edges shimmer a little more. 0.5: as before. Changes while playing.
+move_crisp = 0.5
+# With move_shadows, whatever shadows_on_road is: your own shadow goes along with you in the pictures between. What throws
+# it, your body, is not in the picture, so it stayed on the ground there and jumped after you with each new picture: a
+# ghost of it. On foot only. true or false. Changes while playing. Tried in the headset: better.
+shadows_own = true
+
+# (For the developers) 24 of the game's pictures in a row, with their depth, motion and head pose, are
+# written by making a file vivr_host.dump24 beside vivr_host.log; its text is the folder to write into.
 
 # Only to force an OpenXR runtime other than the one active in Windows:
 # runtime_json = "C:\Program Files\Virtual Desktop Streamer\OpenXR\virtualdesktop-openxr.json"
 
 # --- Quest controllers as the game's pad --------------------------------------------------
+# How you play (VR menu: Settings > Controls). The mod has the same line in vivr.toml and writes
+# its own here when the game starts: set it there, or in the menu.
+# "motion"  = with your hands, as ever: every setting below counts as it is.
+# "gamepad" = as a pad game seen in VR. The controllers are a pad as it is, and a real Xbox pad
+#             (USB or Bluetooth, anything Windows gives to XInput) plays too, both at once: the
+#             buttons of either, the deeper trigger, the stick pushed further. Whatever their own
+#             lines say, wheel_hand, wheel_two_hands, grip_wheel, stick_drive and b_bullet_time
+#             read as off, the grips are LB and RB (right_grip, left_grip), B is B and the left
+#             stick walks from where you look (move_dir). Back in "motion" each line counts again.
+control_mode = "motion"
+
 # true = the headset's controllers act as an Xbox pad (pad 1). A plugged-in Xbox pad works at
 # the same time. Read when the game starts.
 #
@@ -159,7 +499,7 @@ fps_lock = "off"
 #   A B (right hand), X Y (left)      = A B X Y
 #   Left stick click                  = L3
 #   Right stick quick click           = R3
-#   Menu button (left hand)           = Start
+#   Menu button (left hand)           = Start; held: the VR menu (see menu_open)
 #   Right stick pressed in and tilted = d-pad (up, down, left, right)
 #   Right stick pressed + menu button = View (Back)
 #   Left grip held on foot            = LB (weapon wheel; see grip_wheel)
@@ -168,8 +508,21 @@ fps_lock = "off"
 #   B = bullet time (L3+R3); no button crouches
 controllers = true
 
+# What opens and closes the VR menu, held for half a second, on the controllers and on an Xbox pad:
+# "both" = the Menu button (Start) or both sticks pressed; "button" = the Menu button alone, and both
+# sticks are the game's bullet time at once; "sticks" = both sticks alone, and the Menu button is the
+# game's pause at once. A shorter press of what opens it is given to the game when you let go. With
+# the VR menu open, a short press of the Menu button closes it ("both", "button"). Ctrl+Alt+M always
+# works.
+menu_open = "both"
+
 # Stick dead zone (0 to 0.5). Raise it if the character walks by itself.
 dead_zone = 0.12
+
+# Calmer steering with the stick in vehicles (Steam Frame layout; not in aircraft): small pushes turn
+# the wheel less, and it gets to full lock in a moment rather than at once; letting go straightens
+# it faster. A full push still steers fully. "off", "low", "medium" or "high".
+steer_calm = "medium"
 
 # The game's vibration on the controllers: 0 = none, 1 = full (true or false also work).
 vibration = 1.0
@@ -203,18 +556,37 @@ left_grip = false
 #   Triggers                          = LT / RT
 #   Bumpers                           = LB / RB (left held: the weapon wheel)
 #   A B X Y, direction pad            = the same (the direction pad also moves the VR menu)
-#   View (left hand), Menu (right)    = View (Back), Menu (Start)
+#   View (left hand), Menu (right)    = View (Back), Menu (Start; held: the VR menu, see menu_open)
 #   Grips                             = your hands: draw and put away at the holsters, take the
 #                                       steering wheel (wheel_hand), take a pistol in a car, pick
 #                                       things up, magazines from the belt, doors, ladders
 #
-# Both sticks pressed for half a second open the VR menu. In a vehicle the pad drives as it is
+# Both sticks pressed for half a second open the VR menu too. In a vehicle the pad drives as it is
 # (right trigger gas, left trigger brake, left stick steers) and a grip closed on the wheel steers
 # it by hand. The mod asks SteamVR for this layout (XR_VALVE_frame_controller_interaction) when the
 # runtime has it; Quest controllers and other runtimes keep the layout above. false = never ask:
 # SteamVR then gives the Frame controllers to the mod as if they were Quest Touch ones. Read when
 # the game starts.
 frame_controller = true
+
+# A Bluetooth pad paired to the HEADSET (Steam Link does not pass one on in VR): a small program on
+# the headset sends it over your home network and it plays here as if plugged into this PC, also in
+# the VR menu. How to set it up: tools/headset_pad/README.md. Off by default. It opens a UDP port on
+# this PC, so it listens only with a key, takes nothing but a pad's state, only from private
+# addresses, and answers no one but that program. Everything is let go 0.3 s after the last packet.
+# Changes while playing (but with controllers = false, turn it on before starting the game). Tried on
+# a Steam Frame with an 8BitDo SN30 Pro+.
+net_pad = false
+# The same port (1024 to 65535) and the same key as on the headset. The key: at least 16 letters,
+# digits or dashes, made by the headset's program (--new-key). Empty = does not listen. It is a
+# secret: take it out before you give this file to anyone. It is never written to the log.
+net_pad_port = 28771
+net_pad_key = ""
+# The game's rumble on that pad: true, false, or how strong (0 to 1). Not vibration, which is the
+# VR controllers' (vibration_limit counts for both). The headset's program must be one that knows
+# it, and the pad's driver there too: headset_pad.py --rumble-test says. Changes while playing. Tried on
+# a Steam Frame with an 8BitDo SN30 Pro+.
+net_pad_rumble = true
 
 # Where the left stick walks on foot: "hand" (where the left hand points) or "head" (where you
 # look).
@@ -238,17 +610,40 @@ ui_capture = true
 ui_height = -0.24
 ui_distance = 1.50
 ui_width = 1.54
+# With the panel always in front of you (ui_follow_deg = 0): seconds it takes after the small moves of
+# your head, so that it does not tremble with them. 0 = none, 0.15 = soft, 0.35 = strong. A real turn of
+# the head takes it along at once. Your view itself is never smoothed.
+ui_calm = 0.35
+# How far you look away from the panel (degrees) before it comes along, in front of you again. 0 = it is always in
+# front of you.
+ui_follow_deg = 0
+# While you open a vehicle's lock, copy its key with the phone or are at its wires, the panel shows the
+# game's picture whole: no hole in its middle (ui_hide_reticle) and no corner gone to the dash (ui_dash).
+# So it is in a vehicle from getting in until its engine runs, for the wires' first moments (30 s at most).
+# "whole"; "phone": the middle also while the phone scans with WAiNK, with the app's own aimer in it;
+# "off": cut as always. Also in the launcher.
+ui_games = "whole"
+# After each of those small games one block in vivr_host.log: what the game got of the sticks, triggers and
+# buttons, and the rumble it asked for (to learn how the games read them). Costs nothing worth naming.
+minigame_log = true
 # The radar and your ammo on the back of the left wrist, when you look at it like a watch.
 ui_wrist = true
 # In a vehicle the radar leaves the panel and sits on the dash, like a GPS screen: fixed in the
 # cabin, it stays where it is as you move your head. Where: metres to the right of, above and
-# ahead of where your head was when you sat down, and how wide it is. Needs vivr.dll of this
-# fork (it tells the host where the seat is). Also in the VR menu: HUD > Radar on the dash.
+# ahead of where your head was when you sat down, and how wide it is. Needs the vivr.dll built
+# with this host (it tells the host where the seat is). ui_dash also in the VR menu: Settings >
+# Radar and HUD; all of them in the launcher.
 ui_dash = false
 ui_dash_right = 0.30
 ui_dash_up = -0.32
 ui_dash_ahead = 0.62
 ui_dash_width = 0.20
+# The rings of light at a car's handle, the magazine, doors and things in reach (guides in the mod's settings), and
+# the wires of a hotwire (wires_by_hand there): what is nearer covers them, your hands and the steering wheel above
+# all, so a hand can go through a ring. The bare end of a wire in your hand stays faintly in sight behind the fist.
+# Needs the 3D depth (stereo), and not stereo_alternate; without it, or with false, they lie over the whole picture
+# as before. Changes while playing. Also in the launcher.
+marks_behind = true
 # (0.5.86) The game's markers (right stick pressed in and held down) over their places in the world.
 # false = on the panel, as before.
 markers_in_world = true

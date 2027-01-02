@@ -79,6 +79,161 @@ fn what_is_straight_ahead_is_where_ahead_says() {
 }
 
 #[test]
+fn a_box_that_follows_starts_and_ends_where_the_other_was() {
+    let s = sizes([1280, 800], [2560, 1600], 0.5, 1.0).unwrap();
+    let mut cam = camera([0.0; 3], 0.0, 0.0);
+    cam.shift = [0.0, -0.21];
+    let cfg = |dlss_center_follow| config::Config {
+        dlss_center: 0.5,
+        dlss_center_follow,
+        ..config::Config::DEFAULT
+    };
+    let mut st = FRESH;
+    let side = &mut st.sides[0];
+    side.held = Some([0.52, 0.42]);
+    // Steps no longer than half the seam, until what is ahead is in the middle.
+    let most = longest(&s, false);
+    assert!(most.iter().all(|m| (12.0..20.0).contains(m)), "{most:?}");
+    let mut last = [0.52f32, 0.42f32];
+    for _ in 0..40 {
+        let at = follow(side, &cfg(CenterFollow::Ahead), &s, Some(&cam), true);
+        for i in 0..2 {
+            assert!((at[i] - last[i]).abs() * s.render[i] as f32 <= most[i] + 0.01);
+        }
+        last = at;
+    }
+    let want = ahead(cam.shift, true);
+    assert!(
+        (0..2).all(|i| (last[i] - want[i]).abs() * s.render[i] as f32 <= 6.0),
+        "{last:?}"
+    );
+    // Without the camera: where it is.
+    assert_eq!(
+        follow(side, &cfg(CenterFollow::Ahead), &s, None, true),
+        last
+    );
+    // No gaze is given here: the eyes' box is round what is ahead too.
+    assert_eq!(
+        follow(side, &cfg(CenterFollow::Eyes), &s, Some(&cam), true),
+        last
+    );
+}
+
+/// All the way from the headset thread to the box, with the camera as the game leaves it in the mod's block:
+/// what stood after its rows once refused them all, and the box never moved.
+#[test]
+fn a_gaze_to_the_side_moves_the_box() {
+    use std::f32::consts::FRAC_1_SQRT_2;
+    let s = sizes([1280, 800], [2560, 1600], 0.5, 1.0).unwrap();
+    let cfg = config::Config {
+        dlss_center: 0.5,
+        dlss_center_follow: CenterFollow::Eyes,
+        ..config::Config::DEFAULT
+    };
+    // The head is turned 90 degrees to the left.
+    let q = [0.0, FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2];
+    // Ahead of it, and `degrees` to its right and up.
+    let towards = |right: f32, up: f32| {
+        let (x, y) = (right.to_radians().tan(), up.to_radians().tan());
+        let n = (x * x + y * y + 1.0).sqrt();
+        math::rotate(q, [x / n, y / n, -1.0 / n])
+    };
+    let mut cam = camera([3.0, 4.0, 1.7], 0.0, 0.0);
+    (cam.eye, cam.fov_deg, cam.aspect, cam.shift) = (0, 91.3, 1.242, [0.0, -0.212]);
+    let mut side = Side {
+        two: None,
+        held: None,
+        follow: gaze::Follow::NEW,
+        away: gaze::Away::NEW,
+        last: None,
+        soft: 0,
+        turn: 0,
+        own_stale: false,
+        stale: false,
+    };
+    let mut picture = |n: u32, gaze: Option<[f32; 3]>| {
+        let (count, seq) = (7000 + n, 90_000 + 6 * n);
+        gaze::head(seq, q);
+        gaze::gaze(gaze, i64::from(n) * 30_000_000, std::time::Instant::now());
+        cam.pose_seq = seq;
+        cam::tests::told(count, &cam, [0x3D2E_9A2B, 0, 0, 0xFFE1_FFDF]);
+        let c = camera_of(count).expect("the camera is taken");
+        let at = follow(&mut side, &cfg, &s, Some(&c), false);
+        let from = [0, 1].map(|i| span(s.render[i], s.out[i], at[i], 0.5).from);
+        let (by, strength, anew) = carry(&mut side, from, true, &s, n == 0, false);
+        (from, by, strength, anew)
+    };
+    let counts = || {
+        [
+            &gaze::LOOKED,
+            &gaze::ASIDE[0],
+            &gaze::ASIDE[1],
+            &gaze::STEPS,
+            &gaze::JUMPS,
+        ]
+        .map(|n| n.load(Ordering::Relaxed))
+    };
+    let before = counts();
+    // Straight ahead is above the middle of a view without its top (`view_top`).
+    let ahead = picture(0, Some(towards(0.0, 0.0)));
+    assert!(ahead.0[1] < 200 - 60, "{ahead:?}");
+    assert_eq!(picture(1, Some(towards(1.0, -1.0))).0, ahead.0);
+    // To a sign 25 degrees to the right: once there, a jump that way, nothing begun anew.
+    let mut last = ahead;
+    for n in 2..6 {
+        last = picture(n, Some(towards(25.0, 0.0)));
+    }
+    assert!(
+        last.0[0] > ahead.0[0] + 150 && last.0[1].abs_diff(ahead.0[1]) <= 12,
+        "{last:?}"
+    );
+    // Half of that way back, by steps.
+    for n in 6..40 {
+        let now = picture(n, Some(towards(14.0, 0.0)));
+        assert!(now.0[0] <= last.0[0] && !now.3 && now.2 == 1.0, "{now:?}");
+        last = now;
+    }
+    assert!(last.0[0] > ahead.0[0] + 50);
+    let now = counts();
+    let by: [u64; 5] = std::array::from_fn(|i| now[i] - before[i]);
+    // (Other tests have a box that moves too.)
+    // A busy machine, or another test at the same time, may cost a picture its gaze (`Why::TooOld`, `Why::Busy`):
+    // a few are let go, none may be counted twice.
+    for (n, all) in by.iter().zip([40, 38, 4]) {
+        assert!(*n <= all && n + 3 >= all, "{by:?}");
+    }
+    assert!(by[3] >= 2 && by[4] >= 1, "{by:?}");
+    // No gaze: counted as that.
+    let old = gaze::NOT[Why::TooOld as usize].load(Ordering::Relaxed);
+    let held = picture(40, None);
+    assert!(gaze::NOT[Why::TooOld as usize].load(Ordering::Relaxed) > old);
+    // And the box stays where the eyes were last (`dlss_center_lost`), however long that is.
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    assert!(held.0 == last.0 && picture(41, None).0 == last.0);
+}
+
+#[test]
+fn the_longest_step_stays_in_the_seam() {
+    for (render, out) in [([1280, 800], [2560, 1600]), ([1440, 960], [2880, 1920])] {
+        let s = sizes(render, out, 0.5, 1.0).unwrap();
+        let seam = s.made[0].min(s.made[1]) as f32 * FADE;
+        let (slow, fast) = (longest(&s, false), longest(&s, true));
+        for i in 0..2 {
+            let scale = out[i] as f32 / render[i] as f32;
+            assert!(slow[i] < fast[i] && fast[i] * scale < seam);
+        }
+    }
+    // Only the eyes' box is ever fast, and only when asked for.
+    let cfg = |dlss_center_follow, dlss_center_follow_fast| config::Config {
+        dlss_center_follow,
+        dlss_center_follow_fast,
+        ..config::Config::DEFAULT
+    };
+    assert!(is_fast(&cfg(CenterFollow::Eyes, true)));
+    assert!(!is_fast(&cfg(CenterFollow::Eyes, false)) && !is_fast(&cfg(CenterFollow::Ahead, true)));
+}
+
+#[test]
 fn the_pixel_taken_has_its_offset() {
     for jitter in [[0.0, 0.0], [0.49, -0.5], [-0.31, 0.2]] {
         for pick in PICKS {
@@ -276,7 +431,9 @@ float4 get(Texture2D<float4> t, float2 p) {
     p -= 0.5;
     int2 q = int2(floor(p));
     float2 f = p - q;
-    #define AT(x, y) t.Load(int3(int2(base) + clamp(q + int2(x, y), 0, int2(from) - 1), 0))
+    // (As Ray Reconstruction was seen to do in play: it stays within the first `from` pixels of the whole
+    // texture, wherever the part begins.)
+    #define AT(x, y) t.Load(int3(clamp(int2(base) + q + int2(x, y), 0, int2(from) - 1), 0))
     return lerp(lerp(AT(0, 0), AT(1, 0), f.x), lerp(AT(0, 1), AT(1, 1), f.x), f.y);
 }
 [numthreads(8, 8, 1)]
@@ -367,8 +524,8 @@ void cs(uint3 id : SV_DispatchThreadID) {
             assert_eq!(i.base.map(u), base);
             if let Some(t) = map.texture(i.name) {
                 let d = t.GetDesc();
-                assert!(u64::from(base[0] + made.from[0]) <= d.Width);
-                assert!(base[1] + made.from[1] <= d.Height);
+                // (Of just what it is to see, from the corner.)
+                assert_eq!((base, [d.Width as u32, d.Height]), ([0; 2], made.from));
             }
         }
         let clip = map.at(POINTER, c"ViewToClipMatrix") as *const [f32; 16];
@@ -420,6 +577,7 @@ void cs(uint3 id : SV_DispatchThreadID) {
 #[cfg(windows)]
 #[test]
 fn the_two_pictures_come_together_as_one() {
+    let _one = crate::render::tests::one_software_card();
     use crate::render::tests::{committed, download, run, tex_desc, upload};
     use windows::core::w;
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -518,6 +676,18 @@ fn the_two_pictures_come_together_as_one() {
         }
         // What it cannot split is left to the game's DLSS.
         assert_eq!(st.fit(&map), Ok(Some(clip)));
+        // (`view_top`) A view off the middle is told to the game's own, and taken back after; one that is
+        // not is left alone.
+        let (mut cam, mut matrix) = (camera([0.0; 3], 0.0, 0.0), [0f32; 16]);
+        let (p, pointer) = (std::ptr::from_ref(&*params).cast(), clip.as_ptr() as usize);
+        assert!(told(p, &cam, &mut matrix).is_none());
+        cam.shift = [0.0, -0.111];
+        let wanted = clip_of(&clip, Some(&cam), [0.0; 2], [1.0; 2]).unwrap();
+        let held = told(p, &cam, &mut matrix).unwrap();
+        let now = map.at(POINTER, c"ViewToClipMatrix");
+        assert!(now != pointer && *(now as *const [f32; 16]) == wanted && wanted[9] != 0.0);
+        drop(held);
+        assert_eq!(map.at(POINTER, c"ViewToClipMatrix"), pointer);
         for (n, v, why) in [
             (CREATE_FLAGS, Value::I32(9), Refusal::Motion),
             (CREATE_FLAGS, Value::I32(0xf), Refusal::Motion),
@@ -539,53 +709,8 @@ fn the_two_pictures_come_together_as_one() {
             assert_eq!(st.fit(&map), Err(why), "{n:?}");
         }
 
-        // (The map only has their addresses.)
-        let mut given = Vec::new();
-        for (n, jitter) in [
-            [0.0f32, 0.0],
-            [0.4, -0.45],
-            [-0.3, 0.2],
-            [0.1, 0.35],
-            [-0.49, -0.1],
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // Every point is drawn at its place plus the offset.
-            let at = |i: usize, p: u32| {
-                let place = (f64::from(p) + 0.5 - f64::from(jitter[i])) / f64::from(R[i]);
-                wave(place * f64::from(O[i])) as f32
-            };
-            let color = tex(DXGI_FORMAT_R32_FLOAT, &|x, _| at(0, x));
-            let depth = tex(DXGI_FORMAT_R32_TYPELESS, &|_, y| at(1, y));
-            map.set(c"Color", Value::Resource(color.as_raw() as usize));
-            map.set(c"Depth", Value::Resource(depth.as_raw() as usize));
-            given.push((color, depth));
-            map.set(c"Jitter.Offset.X", Value::F32(jitter[0]));
-            map.set(c"Jitter.Offset.Y", Value::F32(jitter[1]));
-            let before = params.values.lock().unwrap().clone();
-            run(&device, &queue, |list| {
-                let done = st.make(
-                    &cfg,
-                    fake::evaluate,
-                    list.as_raw(),
-                    &map,
-                    std::ptr::null(),
-                    picture,
-                    GameFrame {
-                        count: n as u32 + 1,
-                        ..Default::default()
-                    },
-                    13,
-                );
-                assert_eq!(done, Ok(true));
-            });
-            // As it was; what was not there is nothing.
-            for (name, v) in params.values.lock().unwrap().iter() {
-                assert_eq!(before.get(name).map_or(0, |b| b.1), v.1, "{name}");
-            }
-
-            let out = download(&device, &queue, &output, UAV);
+        // How far a made picture is off at its worst point, in its pixels where the wave is steepest.
+        let worst_of = |out: &[u8]| {
             let mut worst = (0.0f64, 0, 0);
             for y in 0..O[1] {
                 for x in 0..O[0] {
@@ -608,16 +733,109 @@ fn the_two_pictures_come_together_as_one() {
                     }
                 }
             }
-            // In the made picture's pixels, where the wave is steepest.
-            let pixels = worst.0 * WAVE / std::f64::consts::TAU;
-            println!(
-                "picture {n}: worst {pixels:.3} pixels at {},{}",
-                worst.1, worst.2
+            (worst.0 * WAVE / std::f64::consts::TAU, worst.1, worst.2)
+        };
+
+        // (The map only has their addresses.)
+        let mut given = Vec::new();
+        for (n, jitter) in [
+            [0.0f32, 0.0],
+            [0.4, -0.45],
+            [-0.3, 0.2],
+            [0.1, 0.35],
+            [-0.49, -0.1],
+            // (`dlss_center_follow`, below.)
+            [0.2, 0.3],
+            [-0.2, 0.45],
+            [0.0, -0.3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Every point is drawn at its place plus the offset.
+            let at = |i: usize, p: u32| {
+                let place = (f64::from(p) + 0.5 - f64::from(jitter[i])) / f64::from(R[i]);
+                wave(place * f64::from(O[i])) as f32
+            };
+            let color = tex(DXGI_FORMAT_R32_FLOAT, &|x, _| at(0, x));
+            let depth = tex(DXGI_FORMAT_R32_TYPELESS, &|_, y| at(1, y));
+            map.set(c"Color", Value::Resource(color.as_raw() as usize));
+            map.set(c"Depth", Value::Resource(depth.as_raw() as usize));
+            given.push((color, depth));
+            map.set(c"Jitter.Offset.X", Value::F32(jitter[0]));
+            map.set(c"Jitter.Offset.Y", Value::F32(jitter[1]));
+            // The box begins to follow what is ahead, where it is; then it takes a step, and jumps to where
+            // most of it is new. Neither begins anything anew.
+            let follows = n >= 5;
+            let cfg = config::Config {
+                dlss_center_follow: if follows {
+                    CenterFollow::Ahead
+                } else {
+                    CenterFollow::Off
+                },
+                // (By turns: where nothing is thin it makes no difference but for the order.)
+                dlss_center_thin: n % 2 == 1,
+                ..cfg
+            };
+            match n {
+                6 => st.sides[1].follow.at = Some([0.46, 0.53]),
+                7 => st.sides[1].follow.at = Some([0.75, 0.3]),
+                _ => {}
+            }
+            let was = st.sides[1].last;
+            let before = params.values.lock().unwrap().clone();
+            run(&device, &queue, |list| {
+                let done = st.make(
+                    &cfg,
+                    fake::evaluate,
+                    list.as_raw(),
+                    std::ptr::null(),
+                    &map,
+                    std::ptr::null(),
+                    picture,
+                    GameFrame {
+                        count: n as u32 + 1,
+                        ..Default::default()
+                    },
+                    13,
+                );
+                let box_alone = gaze::Shows {
+                    whole: false,
+                    other: false,
+                };
+                assert_eq!(done, Ok(Some((box_alone, NGX_SUCCESS))));
+            });
+            // As it was; what was not there is nothing.
+            for (name, v) in params.values.lock().unwrap().iter() {
+                assert_eq!(before.get(name).map_or(0, |b| b.1), v.1, "{name}");
+            }
+
+            // The motion in the box has the box's own movement in it, in the engine's units.
+            let is = st.sides[1].last.unwrap();
+            let by = was.map_or([0; 2], |w| gaze::carried(w, is));
+            assert_eq!(by != [0; 2], n >= 6, "{n}: {by:?}");
+            assert_eq!(st.sides[1].soft, if n == 7 { SOFT - 1 } else { 0 });
+            let near = download(
+                &device,
+                &queue,
+                &st.gpu.as_ref().unwrap().near[MOTION],
+                READABLE,
             );
-            assert!(
-                pixels < 0.25,
-                "picture {n}: {pixels} pixels off at {worst:?}"
-            );
+            for i in [0, near.len() / 8 * 4, near.len() - 4] {
+                let half = |k: usize| {
+                    eyedlss::tests::unhalf(u16::from_le_bytes([near[i + k], near[i + k + 1]]))
+                };
+                let want = [by[0] as f32 / -742.0, by[1] as f32];
+                assert!(
+                    (half(0) - want[0]).abs() < 1e-3 && half(2) == want[1],
+                    "{n}"
+                );
+            }
+
+            let out = download(&device, &queue, &output, UAV);
+            let (pixels, x, y) = worst_of(&out);
+            println!("picture {n}: worst {pixels:.3} pixels at {x},{y}");
+            assert!(pixels < 0.25, "picture {n}: {pixels} pixels off at {x},{y}");
         }
 
         // One DLSS for the edges and one for the box, each begun once.
@@ -627,7 +845,7 @@ fn the_two_pictures_come_together_as_one() {
             let lib = lib.as_ref().unwrap();
             let made = |from, to| fake::Made { from, to, mode: 0 };
             assert_eq!(lib.made, [made(s.low, s.edges), made(s.given, s.made)]);
-            assert_eq!(lib.ran.len(), 10);
+            assert_eq!(lib.ran.len(), 16);
             for (i, r) in lib.ran.iter().enumerate() {
                 assert_eq!((r.handle, r.reset), (i % 2 + 1, i32::from(i < 2)));
                 assert_eq!(
@@ -658,6 +876,7 @@ fn the_two_pictures_come_together_as_one() {
                 &cfg,
                 fake::evaluate,
                 list.as_raw(),
+                std::ptr::null(),
                 &map,
                 std::ptr::null(),
                 picture,
@@ -686,8 +905,381 @@ fn the_two_pictures_come_together_as_one() {
         st.let_go();
         assert_eq!(released(), [1, 2]);
         assert!(st.gpu.is_none());
+
+        // (`dlss_center_lost`) The eyes are no longer seen, and then they are again: the game's own DLSS runs unseen
+        // before it makes the whole picture, and so do the two before they are back. Only the first of those
+        // pictures begins anew, and every picture shown has everything in its place.
+        let mut library = fake::Library::default();
+        library.made.push(fake::Made {
+            from: R,
+            to: O,
+            mode: 0,
+        });
+        *fake::LIBRARY.lock().unwrap() = Some(library);
+        let cfg = config::Config {
+            dlss_center_follow: CenterFollow::Eyes,
+            dlss_center_lost: CenterLost::Whole,
+            ..cfg
+        };
+        let picture = Picture {
+            side: 0,
+            alone: false,
+            ..picture
+        };
+        st.sides[0].own_stale = true;
+        let game = 1usize;
+        // (The game's own is 1, the edges' 2 and the box's 3; each with its `Reset`.)
+        for (gone, warm, want) in [
+            (true, 0, &[(1usize, 1), (2, 1), (3, 1)][..]),
+            (true, gaze::WARM, &[(1, 0)][..]),
+            (false, 0, &[(2, 1), (3, 1), (1, 0)][..]),
+            (false, gaze::WARM, &[(2, 0), (3, 0)][..]),
+        ] {
+            fake::LIBRARY.lock().unwrap().as_mut().unwrap().ran.clear();
+            let before = params.values.lock().unwrap().clone();
+            run(&device, &queue, |list| {
+                let now = std::time::Instant::now();
+                let away = &mut st.sides[0].away;
+                away.warm = warm;
+                away.seen = if gone {
+                    now.checked_sub(std::time::Duration::from_secs(1))
+                } else {
+                    Some(now)
+                };
+                let frame = GameFrame {
+                    count: 20,
+                    ..Default::default()
+                };
+                let (shows, result) = st
+                    .make(
+                        &cfg,
+                        fake::evaluate,
+                        list.as_raw(),
+                        game as *const c_void,
+                        &map,
+                        std::ptr::null(),
+                        picture,
+                        frame,
+                        13,
+                    )
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(result, NGX_SUCCESS);
+                st.sides[0].made(shows);
+            });
+            for (name, v) in params.values.lock().unwrap().iter() {
+                assert_eq!(before.get(name).map_or(0, |b| b.1), v.1, "{name}");
+            }
+            let ran: Vec<_> = {
+                let lib = fake::LIBRARY.lock().unwrap();
+                let ran = &lib.as_ref().unwrap().ran;
+                ran.iter().map(|r| (r.handle, r.reset)).collect()
+            };
+            assert_eq!(ran, want);
+            let (pixels, x, y) = worst_of(&download(&device, &queue, &output, UAV));
+            assert!(pixels < 0.25, "{want:?}: {pixels} pixels off at {x},{y}");
+        }
+        assert!(st.sides[0].own_stale && !st.sides[0].stale);
         eyedlss::ORIG_CREATE.store(0, Ordering::SeqCst);
         eyedlss::ORIG_RELEASE.store(0, Ordering::SeqCst);
         *fake::LIBRARY.lock().unwrap() = None;
+    }
+}
+
+/// (`dlss_center_thin`) The edges' pixels, from a made-up picture with a wire, a fence's post, a hand and a wheel's rim.
+#[cfg(windows)]
+mod thin {
+    use super::*;
+    use crate::render::tests::{download, run, upload};
+
+    pub const R: [u32; 2] = [704, 496];
+    pub const FAR: f32 = 0.0001;
+    const WIRE: f32 = 0.002;
+    const HAND: f32 = 0.1;
+
+    /// The row of the wire in a column: it falls by one in 11.
+    fn wire(x: u32) -> u32 {
+        100 + x / 11
+    }
+    /// The depth at a pixel, and whether it is of a thin thing.
+    pub fn scene(x: u32, y: u32) -> (f32, bool) {
+        let (dx, dy) = (x as f32 - 400.0, y as f32 - 330.0);
+        let r = dx.hypot(dy);
+        if r < 60.0 || (100.0..112.0).contains(&r) {
+            (HAND, false)
+        } else if x == 241 && y > 150 {
+            (WIRE * 2.0, true)
+        } else if y == wire(x) || y == 251 {
+            // (The second one goes on behind the wheel, up to its very outline.)
+            (WIRE, true)
+        } else {
+            (FAR, false)
+        }
+    }
+
+    /// A half float (of what is not negative; the smallest become 0).
+    fn half(v: f32) -> u16 {
+        ((v.to_bits() >> 13) as i32 - (112 << 10)).max(0) as u16
+    }
+
+    unsafe fn texture(
+        device: &ID3D12Device,
+        queue: &ID3D12CommandQueue,
+        format: DXGI_FORMAT,
+        value: &dyn Fn(u32, u32) -> [u8; 4],
+    ) -> ID3D12Resource {
+        let data: Vec<u8> = (0..R[1])
+            .flat_map(|y| (0..R[0]).flat_map(move |x| value(x, y)))
+            .collect();
+        let t = upload(device, queue, R[0], R[1], format, &data);
+        run(device, queue, |list| {
+            list.ResourceBarrier(&[transition(
+                &t,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                READABLE,
+            )]);
+        });
+        t
+    }
+
+    unsafe fn halves_of(
+        device: &ID3D12Device,
+        queue: &ID3D12CommandQueue,
+        value: &dyn Fn(u32, u32) -> [f32; 2],
+    ) -> ID3D12Resource {
+        texture(device, queue, DXGI_FORMAT_R16G16_FLOAT, &|x, y| {
+            let [a, b] = value(x, y).map(|v| half(v).to_le_bytes());
+            [a[0], a[1], b[0], b[1]]
+        })
+    }
+
+    /// What half floats say.
+    fn halves(bytes: &[u8]) -> Vec<f32> {
+        let half = |b: &[u8]| eyedlss::tests::unhalf(u16::from_le_bytes([b[0], b[1]]));
+        bytes.chunks_exact(2).map(half).collect()
+    }
+
+    #[test]
+    fn thin_things_stay_whole_and_big_ones_keep_their_outline() {
+        let _one = crate::render::tests::one_software_card();
+        use windows::core::w;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+        // SAFETY: Direct3D 12 calls on objects made here, and the stand-in's map.
+        unsafe {
+            LoadLibraryW(w!("d3d12.dll")).unwrap();
+            let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory4 =
+                windows::Win32::Graphics::Dxgi::CreateDXGIFactory1().unwrap();
+            let warp: windows::Win32::Graphics::Dxgi::IDXGIAdapter =
+                factory.EnumWarpAdapter().unwrap();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+                .unwrap();
+            // The colour: dark where a wire is, and a slope, whose mean is its value in the middle. All else says
+            // which pixel it is of.
+            let color = halves_of(&device, &queue, &|x, y| {
+                [f32::from(u8::from(scene(x, y).1)), x as f32 / 1024.0]
+            });
+            let depth = texture(&device, &queue, DXGI_FORMAT_R32_FLOAT, &|x, y| {
+                scene(x, y).0.to_le_bytes()
+            });
+            let place = halves_of(&device, &queue, &|x, y| [x as f32, y as f32]);
+            let params = fake::Params::new();
+            let map = Map::new(std::ptr::from_ref(&*params).cast(), true).unwrap();
+            for (n, t) in [
+                (c"Color", &color),
+                (c"Depth", &depth),
+                (c"MotionVectors", &place),
+                (c"GBuffer.Normals", &place),
+                (c"GBuffer.Roughness", &place),
+                (c"DLSS.Input.DiffuseAlbedo", &place),
+            ] {
+                map.set(n, Value::Resource(t.as_raw() as usize));
+            }
+            let sizes = sizes(R, R.map(|n| n * 2), 0.5, 1.0).unwrap();
+            let mut gpu = Gpu::new(device.clone()).unwrap();
+            gpu.ensure(&sizes).unwrap();
+            let [w, h] = sizes.low;
+            let at = |x: u32, y: u32| (y * w + x) as usize;
+            for (thin, pick) in [false, true]
+                .into_iter()
+                .flat_map(|t| PICKS.map(|p| (t, p)))
+            {
+                run(&device, &queue, |list| {
+                    gpu.pick(list, &map, pick, [100, 60], [0.0; 2], thin)
+                        .unwrap();
+                });
+                let get = |t: &ID3D12Resource| download(&device, &queue, t, READABLE);
+                let of = |name: &CStr| INPUTS.iter().position(|i| i.name == name).unwrap();
+                let color = halves(&get(&gpu.low[0]));
+                let depth: Vec<f32> = get(&gpu.low[1])
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                    .collect();
+                let motion = halves(&get(&gpu.low[MOTION]));
+                let others = [
+                    c"GBuffer.Normals",
+                    c"GBuffer.Roughness",
+                    c"DLSS.Input.DiffuseAlbedo",
+                ]
+                .map(|n| halves(&get(&gpu.low[of(n)])));
+                // The wire's columns (left of the post) that have it, and how much of it there is in each.
+                let (mut there, mut least, mut most) = (0, f32::MAX, 0.0f32);
+                let columns = 2..110;
+                for x in columns.clone() {
+                    let rows = 45..65;
+                    there += u32::from(rows.clone().any(|y| depth[at(x, y)] == WIRE));
+                    let dark: f32 = rows.map(|y| color[at(x, y) * 4]).sum();
+                    (least, most) = (least.min(dark), most.max(dark));
+                }
+                let all = columns.len() as u32;
+                if thin {
+                    assert_eq!(there, all, "{pick:?}");
+                    // (Where it steps down a row a column holds a part of both.)
+                    assert!(
+                        (least - 0.5).abs() < 0.13 && (most - 0.5).abs() < 0.13,
+                        "{least} {most}"
+                    );
+                } else {
+                    assert!(there < all * 6 / 10 && least == 0.0, "{there} {least}");
+                }
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = at(x, y);
+                        let p = [motion[i * 2] as u32, motion[i * 2 + 1] as u32];
+                        // Of its own four, and depth and all else of the same one.
+                        assert_eq!([p[0] / 2, p[1] / 2], [x, y]);
+                        let (d, is_thin) = scene(p[0], p[1]);
+                        assert_eq!(depth[i], d);
+                        for o in &others {
+                            assert_eq!([o[i * 4] as u32, o[i * 4 + 1] as u32], p);
+                        }
+                        let plain = [x * 2 + pick[0], y * 2 + pick[1]];
+                        // Another than the one at `pick` is only ever of something thin: no outline grows.
+                        assert!(p == plain || (thin && is_thin), "{p:?} {plain:?}");
+                        // The offset told is right for the colour also where it is a mean (but at the border).
+                        if x > 0 && x + 1 < w {
+                            let want = plain[0] as f32 / 1024.0;
+                            assert!((color[i * 4 + 1] - want).abs() < 6e-4, "{pick:?} {x},{y}");
+                        }
+                        // Nothing of the wire's or the post's in the colour of the hand or the wheel, nor the
+                        // other way round.
+                        if scene(plain[0], plain[1]).0 == HAND {
+                            assert_eq!((p, color[i * 4]), (plain, 0.0));
+                        }
+                    }
+                }
+                // The box gets every pixel as it is.
+                let near = halves(&get(&gpu.near[MOTION]));
+                let g = sizes.given;
+                for (x, y) in [(0, 0), (g[0] / 2, g[1] / 3), (g[0] - 1, g[1] - 1)] {
+                    let i = (y * g[0] + x) as usize * 2;
+                    assert_eq!([near[i], near[i + 1]], [(x + 100) as f32, (y + 60) as f32]);
+                }
+            }
+        }
+    }
+
+    /// What the edges' and the box's pixels take on the card, with and without by turns. `VR_DEPTH`: a recorded depth
+    /// (1440x896, 32-bit floats). By hand only, with no game running.
+    #[test]
+    #[ignore]
+    fn thin_cost() {
+        use windows::core::w;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+        const N: [u32; 2] = [1440, 896];
+        // SAFETY: Direct3D 12 calls on objects made here, and the stand-in's map.
+        unsafe {
+            LoadLibraryW(w!("d3d12.dll")).unwrap();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+                .unwrap();
+            let bytes = std::fs::read(std::env::var("VR_DEPTH").unwrap()).unwrap();
+            let texture = |format, data: &[u8]| {
+                let t = upload(&device, &queue, N[0], N[1], format, data);
+                run(&device, &queue, |list| {
+                    let from = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                    list.ResourceBarrier(&[transition(&t, from, READABLE)]);
+                });
+                t
+            };
+            let depth = texture(DXGI_FORMAT_R32_FLOAT, &bytes);
+            let other = texture(DXGI_FORMAT_R16G16_FLOAT, &bytes);
+            let params = fake::Params::new();
+            let map = Map::new(std::ptr::from_ref(&*params).cast(), true).unwrap();
+            for i in INPUTS {
+                let t = if i.name == c"Depth" { &depth } else { &other };
+                map.set(i.name, Value::Resource(t.as_raw() as usize));
+            }
+            let sizes = sizes(N, [2880, 1800], 0.5, 1.0).unwrap();
+            let mut gpu = Gpu::new(device.clone()).unwrap();
+            gpu.ensure(&sizes).unwrap();
+            let mut clock: Option<ID3D12QueryHeap> = None;
+            let desc = D3D12_QUERY_HEAP_DESC {
+                Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                Count: 2,
+                NodeMask: 0,
+            };
+            device.CreateQueryHeap(&desc, &mut clock).unwrap();
+            let clock = clock.unwrap();
+            let back = crate::render::tests::committed(
+                &device,
+                D3D12_HEAP_TYPE_READBACK,
+                &crate::render::tests::buffer_desc(16),
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            );
+            let hz = queue.GetTimestampFrequency().unwrap() as f64;
+            let mut took = [Vec::new(), Vec::new()];
+            for n in 0..600usize {
+                let thin = n % 2 == 1;
+                let begun = std::time::Instant::now();
+                run(&device, &queue, |list| {
+                    list.EndQuery(&clock, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                    let pick = picked(n / 2, thin);
+                    gpu.pick(list, &map, pick, [360, 224], [0.0; 2], thin)
+                        .unwrap();
+                    list.EndQuery(&clock, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                    list.ResolveQueryData(&clock, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &back, 0);
+                });
+                if n < 2 {
+                    println!("first picture, thin {thin}: {:?}", begun.elapsed());
+                }
+                let mut at = std::ptr::null_mut();
+                back.Map(0, None, Some(&mut at)).unwrap();
+                let t = std::slice::from_raw_parts(at as *const u64, 2);
+                took[usize::from(thin)].push((t[1] - t[0]) as f64 / hz * 1e3);
+                back.Unmap(0, None);
+            }
+            for (what, t) in ["before", "thin"].iter().zip(&mut took) {
+                t.sort_by(f64::total_cmp);
+                println!("{what}: median {:.4} ms, least {:.4}", t[t.len() / 2], t[0]);
+            }
+        }
+    }
+
+    /// The longer order: each of the game's four pixels with each of eight patterns of dots in 32 pictures, and as
+    /// often as the others.
+    #[test]
+    fn every_pixel_meets_every_pattern_of_dots() {
+        let met = |thin: bool| {
+            let mut met: Vec<_> = (0..32).map(|n| (picked(n, thin), n % 8)).collect();
+            met.sort();
+            met.dedup();
+            met.len()
+        };
+        assert_eq!([met(false), met(true)], [8, 32]);
+        for n in 0..4 {
+            assert_eq!(picked(n, false), PICKS[n]);
+        }
+        for p in PICKS {
+            assert_eq!((0..32).filter(|n| picked(*n, true) == p).count(), 8);
+        }
     }
 }

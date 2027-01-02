@@ -24,6 +24,7 @@ use viper_rt::engine::{plausible, rd};
 use viper_rt::layout::game::native_mesh as nm;
 use viper_rt::math::Vec3;
 
+use crate::handsonly::Worn;
 use crate::head::{qmul, rotate, Xform};
 
 // --- Settings and limits ------------------------------------------------------------------------
@@ -53,6 +54,8 @@ const CHASE_US: u64 = 1_300_000;
 const CHASE_MOST_US: u64 = 2_500_000;
 const CHASE_THERE_M: f32 = 0.03;
 const CHASE_TAU_S: f32 = 0.10;
+/// ... and this, when the player asked for it with the crouch button ([`EyePoint::chase_asked`]).
+const CHASE_ASKED_TAU_S: f32 = 0.04;
 /// (0.9.182) An eye point taken while a scene or a load was still moving the body stayed up to
 /// `RELEVEL_SIDE_M` off for good (seen 25-12-2026: 28 cm behind the head, the neck's inside in
 /// view). The head still (`STEADY_M`) this far from it for this long: the eye point goes to it,
@@ -61,6 +64,25 @@ const REST_FROM_M: f32 = 0.10;
 const REST_US: u64 = 2_000_000;
 const REST_THERE_M: f32 = 0.02;
 const REST_TAU_S: f32 = 0.35;
+/// Seated ([`EyePoint::seated`]) a stance that changed does not take the eye point there at
+/// once: it goes over this smoothly (s), until this near (m). Only the place of the view: the way
+/// it looks is the head's.
+const SEAT_TAU_S: f32 = 0.6;
+const SEAT_THERE_M: f32 = 0.01;
+/// Seated, the head bone (smoothed) this far (m) above the eye point for this long (us), still or
+/// not: the character sat up (after hot-wiring a car, bent under the wheel: seen 31-12-2026, the
+/// view stayed low for 2.4 and 3.0 s, waiting for a head that held still while driving off), and
+/// the eye point goes up to it, smoothly. A bump or a look back is over sooner; going down
+/// stays the slower way.
+const SEAT_RISE_M: f32 = 0.05;
+const SEAT_RISE_US: u64 = 450_000;
+/// The engine started ([`EyePoint::reseat`]): the eye point goes with the head for this long
+/// (us) at least, this smoothly (s): the character sits up from the wires in that time.
+const RESEAT_US: u64 = 2_500_000;
+const RESEAT_TAU_S: f32 = 0.35;
+/// A rise goes on for this long (us) at least: a head that went up and comes down again takes
+/// the eye point back down with it (it is not left where the two met).
+const SEAT_RISE_FOR_US: u64 = 2_000_000;
 /// Swimming: see [`EyePoint::swim`].
 pub const SWIM_SLACK_M: f32 = 0.12;
 const SWIM_TAU_S: f32 = 0.12;
@@ -142,11 +164,24 @@ pub fn calibrate(head: [f32; 3], left: [f32; 3], right: [f32; 3]) -> Result<Cali
     })
 }
 
+/// The character's feet are 1.0 m under its own place as it stands or sits in a car; lower than this (m) no pose
+/// has them. (Run 63: the first poses after the game's menu had bones at -2.96 and -89.5 m, so the eyes read 3.57
+/// and 90.10 m high, and the headset's movement went on the view 1.6 times as large.)
+const FEET_LOWEST_M: f32 = -1.25;
+/// Nor are its eyes higher over them than this (m).
+const EYES_MOST_M: f32 = 2.0;
+
+/// Whether the lowest bone of a pose can be a foot of the character's. (A crouch, a fall: any height up to its
+/// own place, as ever.)
+fn feet_likely(low: f32) -> bool {
+    (FEET_LOWEST_M..0.0).contains(&low)
+}
+
 /// How the player's movements are scaled to the character's body: (head, arms). 1 when either
 /// side is not known.
 pub fn scales(calib: Option<&Calib>, char_eyes: f32, char_arm: f32) -> (f32, f32) {
     let Some(c) = calib else { return (1.0, 1.0) };
-    let head = if char_eyes > 0.8 && c.eyes > 0.8 {
+    let head = if char_eyes > 0.8 && char_eyes < EYES_MOST_M && c.eyes > 0.8 {
         (char_eyes / c.eyes).clamp(0.6, 1.6)
     } else {
         1.0
@@ -326,9 +361,22 @@ pub struct EyePoint {
     /// Since when (us) it goes with the head (0: it does not), and since when the head is far.
     chase_from: u64,
     far_since: u64,
+    /// It goes with the head for the crouch button: closer behind it.
+    asked: bool,
     /// Since when (us) the still head is a little away, and whether the eye point goes to it.
     rest_since: u64,
     resting: bool,
+    /// Seated: a changed stance is gone to smoothly (`gentle`), and it is on its way there now.
+    gentle: bool,
+    gliding: bool,
+    /// Seated: since when (us) the head is above the eye point (`SEAT_RISE_M`), and until when the
+    /// eye point goes with the head whatever it does (`RESEAT_US`).
+    rise_since: u64,
+    reseat_until: u64,
+    /// ... and that quickly (the engine's start), not as a stance that changed.
+    quick: bool,
+    /// Seated: a place it is on its way to, whatever the head does meanwhile ([`EyePoint::ease_to`]).
+    to: Option<Vec3>,
 }
 
 impl EyePoint {
@@ -339,9 +387,43 @@ impl EyePoint {
         relevels: 0,
         chase_from: 0,
         far_since: 0,
+        asked: false,
         rest_since: 0,
         resting: false,
+        gentle: false,
+        gliding: false,
+        rise_since: 0,
+        reseat_until: 0,
+        to: None,
+        quick: false,
     };
+
+    /// Seated, the engine has just started (a car hot-wired, or its key turned): the character
+    /// sits up now, and the eye point goes with its head from here for a moment, smoothly. Only
+    /// the place of the view. Nothing without an eye point.
+    pub fn reseat(&mut self, now_us: u64) {
+        if self.anchor.is_some() {
+            self.gentle = true;
+            self.gliding = true;
+            self.quick = true;
+            self.reseat_until = now_us + RESEAT_US;
+        }
+    }
+
+    /// Seated, and the seat's place is known only now: the eye point goes there smoothly.
+    pub fn ease_to(&mut self, place: Vec3) {
+        if self.anchor.is_some() && place.is_finite() {
+            self.to = Some(place);
+        }
+    }
+
+    /// One reading of the head bone as [`EyePoint::step`], seated in a vehicle: when the stance
+    /// has changed (an eye point taken before the character sat as it then does), the eye point
+    /// goes to the head bone's new place in a moment and does not jump there.
+    pub fn seated(&mut self, head: Option<Vec3>, dt_s: f32, now_us: u64) -> Option<Vec3> {
+        self.gentle = true;
+        self.step(head, dt_s, now_us)
+    }
 
     pub fn forget(&mut self) {
         *self = EyePoint::NEW;
@@ -381,9 +463,29 @@ impl EyePoint {
         self.far_since = 0;
     }
 
+    /// The crouch button was pressed and the head has begun to move (stance.rs): the eye point goes
+    /// with it now, and closely (the 0.2 s of a head far away, and the slower glide, came on top of
+    /// the game's own movement).
+    pub fn chase_asked(&mut self, now_us: u64) {
+        self.chase(now_us);
+        self.asked = true;
+    }
+
+    /// Whether it goes with the head now.
+    pub fn chasing(&self) -> bool {
+        self.chase_from != 0
+    }
+
+    /// Whether it goes with the head for the crouch button now.
+    pub fn asked(&self) -> bool {
+        self.asked && self.chase_from != 0
+    }
+
     /// One reading of the head bone as [`EyePoint::step`], going with it while the game changes
     /// the stance. Returns the anchor.
     pub fn follow(&mut self, head: Option<Vec3>, dt_s: f32, now_us: u64) -> Option<Vec3> {
+        (self.gentle, self.gliding) = (false, false);
+        (self.rise_since, self.reseat_until) = (0, 0);
         let head = head.filter(|h| h.is_finite());
         let (Some(a), true) = (self.anchor, dt_s > 0.0) else {
             return self.step(head, dt_s, now_us);
@@ -405,7 +507,12 @@ impl EyePoint {
         }
         let mut there = false;
         if let Some(h) = head {
-            let a = a + (h - a) * (1.0 - libm::expf(-dt_s / CHASE_TAU_S));
+            let tau = if self.asked {
+                CHASE_ASKED_TAU_S
+            } else {
+                CHASE_TAU_S
+            };
+            let a = a + (h - a) * (1.0 - libm::expf(-dt_s / tau));
             there = (h - a).length() < CHASE_THERE_M;
             self.anchor = Some(a);
             self.smooth = Some(a);
@@ -414,6 +521,7 @@ impl EyePoint {
         let been = now_us.saturating_sub(self.chase_from);
         if (there && been >= CHASE_US) || been >= CHASE_MOST_US {
             self.chase_from = 0;
+            self.asked = false;
             self.relevels += 1;
         }
         self.anchor
@@ -432,12 +540,52 @@ impl EyePoint {
                 None => h,
             };
             self.smooth = Some(s);
+            if let (Some(a), Some(to)) = (self.anchor, self.to) {
+                let k = if dt_s > 0.0 {
+                    1.0 - libm::expf(-dt_s / SEAT_TAU_S)
+                } else {
+                    0.0
+                };
+                let a = a + (to - a) * k;
+                self.anchor = Some(a);
+                self.to = self.to.filter(|_| (to - a).length() > SEAT_THERE_M);
+                (self.away_since, self.rise_since, self.rest_since) = (0, 0, 0);
+                return self.anchor;
+            }
             match self.anchor {
                 None => self.anchor = Some(s),
+                Some(a) if self.gliding => {
+                    let held = now_us < self.reseat_until;
+                    self.quick &= held;
+                    let tau = if self.quick { RESEAT_TAU_S } else { SEAT_TAU_S };
+                    let a = if dt_s > 0.0 {
+                        a + (s - a) * (1.0 - libm::expf(-dt_s / tau))
+                    } else {
+                        a
+                    };
+                    self.anchor = Some(a);
+                    self.away_since = 0;
+                    self.rise_since = 0;
+                    self.gliding = held || (s - a).length() > SEAT_THERE_M;
+                }
                 Some(a) => {
                     let side = libm::sqrtf((s.x - a.x) * (s.x - a.x) + (s.y - a.y) * (s.y - a.y));
                     let steady = (h - s).length() <= STEADY_M;
-                    if !steady {
+                    // Seated, the head well above the eye point for a moment: it sat up.
+                    if !self.gentle || s.z - a.z <= SEAT_RISE_M {
+                        self.rise_since = 0;
+                    } else if self.rise_since == 0 {
+                        self.rise_since = now_us.max(1);
+                    } else if now_us.saturating_sub(self.rise_since) >= SEAT_RISE_US {
+                        self.rise_since = 0;
+                        self.away_since = 0;
+                        self.gliding = true;
+                        self.reseat_until = self.reseat_until.max(now_us + SEAT_RISE_FOR_US);
+                        self.relevels += 1;
+                    }
+                    if self.gliding {
+                        // (From the next reading on.)
+                    } else if !steady {
                         self.away_since = 0;
                     } else if (s.z - a.z).abs() > RELEVEL_M
                         || s.z - a.z > RELEVEL_UP_M
@@ -446,7 +594,11 @@ impl EyePoint {
                         if self.away_since == 0 {
                             self.away_since = now_us.max(1);
                         } else if now_us.saturating_sub(self.away_since) >= RELEVEL_US {
-                            self.anchor = Some(s);
+                            if self.gentle {
+                                self.gliding = true;
+                            } else {
+                                self.anchor = Some(s);
+                            }
                             self.away_since = 0;
                             self.relevels += 1;
                         }
@@ -543,14 +695,49 @@ static H_Q: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static H_AT: AtomicU64 = AtomicU64::new(0);
 /// Counts for the log.
 static H_WRITES: AtomicU32 = AtomicU32::new(0);
+/// Of those, with the head whole though it is hidden: its parts are left out of the main picture.
+static H_BY_PARTS: AtomicU32 = AtomicU32::new(0);
 static H_ODD_SCALE: AtomicU32 = AtomicU32::new(0);
 static H_MISFIT: AtomicU32 = AtomicU32::new(0);
 static H_SCALE_SEEN: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 /// The character as measured from its pose: eye height above its feet, arm length (f32 bits).
 static C_FEET: AtomicU32 = AtomicU32::new(0);
+/// Poses whose feet were not believed ([`FEET_LOWEST_M`]), for the log.
+static C_FEET_ODD: AtomicU32 = AtomicU32::new(0);
 static C_ARM: AtomicU32 = AtomicU32::new(0);
 /// A wanted turn older than this is not written (us).
 const H_STALE_US: u64 = 300_000;
+
+/// (`head_hide`) How the player's own head is kept out of the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadHide {
+    /// Left out of the main picture by its parts (handsonly.rs), whole in shadows and mirrors; its
+    /// bone is shrunk only while that cannot be done.
+    Parts,
+    /// Its bone is shrunk: it is gone everywhere.
+    Bone,
+    Off,
+}
+
+impl HeadHide {
+    /// The setting's word; what does not read is on.
+    pub fn parse(word: Option<&str>) -> HeadHide {
+        let word = word.map(|w| w.trim().trim_matches('"').to_ascii_lowercase());
+        match word.as_deref() {
+            Some("bone" | "hueso") => HeadHide::Bone,
+            Some("false" | "0" | "no" | "off" | "falso") => HeadHide::Off,
+            _ => HeadHide::Parts,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            HeadHide::Parts => "on",
+            HeadHide::Bone => "bone",
+            HeadHide::Off => "off",
+        }
+    }
+}
 
 /// From the home thread or a hook call: what the head should do (`None`: leave it to the game).
 pub fn set_head(turn: Option<[f32; 4]>, hide: bool, now_us: u64) {
@@ -835,6 +1022,21 @@ pub unsafe fn learn_head(skel: usize, head: u16) -> String {
     )
 }
 
+/// The bones of the head of the player's skeleton `skel`, one after the other to `each`. The bone it is
+/// put at when it is hidden (`None`: not learnt, and none given).
+pub fn head_bones(skel: usize, mut each: impl FnMut(u16)) -> Option<u16> {
+    if skel == 0 || H_SKEL.load(Ordering::Acquire) != skel {
+        return None;
+    }
+    let count = (H_COUNT.load(Ordering::Relaxed) as usize).min(MAX_HEAD_BONES);
+    for b in &H_LIST[..count] {
+        each(b.load(Ordering::Relaxed));
+    }
+    let sink = H_SINK.load(Ordering::Relaxed);
+    let head = H_HEAD.load(Ordering::Relaxed);
+    u16::try_from(if sink == u32::MAX { head } else { sink }).ok()
+}
+
 unsafe fn rd_xs(at: usize) -> (Xform, [f32; 3]) {
     let f = |o: usize| rd::<f32>(at + o);
     (
@@ -868,6 +1070,19 @@ unsafe fn wr_qt(at: usize, q: [f32; 4], t: Option<Vec3>) {
 /// # Safety
 /// `skel` is the player's skeleton being posed, `buf` its buffer with `n` bones.
 pub unsafe fn pose_head(skel: usize, buf: usize, n: u32, arm: Option<[u16; 3]>, now_us: u64) {
+    let instead = || crate::handsonly::head_now(skel, n, now_us);
+    pose_head_by(skel, buf, n, arm, now_us, instead);
+}
+
+/// [`pose_head`]; `instead`: when the head is not to be seen, what is shrunk in place of its bone (handsonly.rs).
+unsafe fn pose_head_by(
+    skel: usize,
+    buf: usize,
+    n: u32,
+    arm: Option<[u16; 3]>,
+    now_us: u64,
+    instead: impl FnOnce() -> Option<Worn>,
+) {
     let size = nm::TRANSFORM_V_SIZE;
     let object = |i: u32| buf + (n as usize + 1 + i as usize) * size;
     let local = |i: u32| buf + i as usize * size;
@@ -883,7 +1098,9 @@ pub unsafe fn pose_head(skel: usize, buf: usize, n: u32, arm: Option<[u16; 3]>, 
     // (escala1) Not while this mod poses the body lower than the game's (crouching with the
     // headset): the feet would read lower, the character's eyes higher, and the head scale would
     // grow the deeper the player crouches (a loop that took the camera to the floor).
-    if low.is_finite() && low < 0.0 && !crate::body::posed_down() {
+    if !feet_likely(low) {
+        C_FEET_ODD.fetch_add(1, Ordering::Relaxed);
+    } else if !crate::body::posed_down() {
         C_FEET.store(low.to_bits(), Ordering::Relaxed);
     }
     if let Some([u, f, h]) = arm.filter(|a| a.iter().all(|b| u32::from(*b) < n)) {
@@ -920,11 +1137,20 @@ pub unsafe fn pose_head(skel: usize, buf: usize, n: u32, arm: Option<[u16; 3]>, 
     for (w, v) in H_SCALE_SEEN.iter().zip(hs) {
         w.store(v.to_bits(), Ordering::Relaxed);
     }
+    // (Left out of the main picture by its parts: it stays whole for the shadows and the mirrors, all but the bones
+    // of what is worn on it.)
+    let worn = if want == 2 { instead() } else { None };
+    let parts = worn.is_some();
+    let worn = worn.unwrap_or(Worn::NOTHING);
+    if parts {
+        H_BY_PARTS.fetch_add(1, Ordering::Relaxed);
+    }
+    let hide = want == 2 && !parts;
     // Shrink only where the scale reads as a scale (about 1 on each axis).
-    let s = if want == 2 && hs.iter().all(|v| (v - 1.0).abs() < 0.25) {
+    let s = if hide && hs.iter().all(|v| (v - 1.0).abs() < 0.25) {
         HIDDEN_SCALE
     } else {
-        if want == 2 {
+        if hide {
             H_ODD_SCALE.fetch_add(1, Ordering::Relaxed);
         }
         1.0
@@ -934,7 +1160,7 @@ pub unsafe fn pose_head(skel: usize, buf: usize, n: u32, arm: Option<[u16; 3]>, 
     // inside the chest (the hair's strands hang from wherever their roots are).
     let sink = H_SINK.load(Ordering::Relaxed);
     let mut to = pivot;
-    if s != 1.0 && sink < n && matches!(crate::body::key_step(), 0 | 2) {
+    if (s != 1.0 || worn.any()) && sink < n && matches!(crate::body::key_step(), 0 | 2) {
         let (so, _) = rd_xs(object(sink));
         if so.t.is_finite() {
             to = so.t;
@@ -945,6 +1171,12 @@ pub unsafe fn pose_head(skel: usize, buf: usize, n: u32, arm: Option<[u16; 3]>, 
         if b >= n {
             return;
         }
+        // (What is worn goes where the hidden head would; the whole head stays.)
+        let (s, to) = match worn.has(b) {
+            true => (HIDDEN_SCALE, to),
+            false if s == 1.0 => (s, pivot),
+            false => (s, to),
+        };
         let at = object(b);
         let (o, sc) = rd_xs(at);
         wr_qt(
@@ -1000,9 +1232,10 @@ pub fn head_note() -> String {
     let sc: [f32; 3] =
         core::array::from_fn(|k| f32::from_bits(H_SCALE_SEEN[k].load(Ordering::Relaxed)));
     format!(
-        "head turned with the view {} times (hidden: {}), misfits {}, scale not as thought {} (last read {:.2?}); hair: {} bones of parts mostly on the head hidden with it, {} of parts partly on it hidden in {} poses of the test step 4, the hidden head put inside the chest (bone {}) in {} poses",
+        "head turned with the view {} times (hidden: {}; by its parts alone, the bone whole, in {} of them), misfits {}, scale not as thought {} (last read {:.2?}); hair: {} bones of parts mostly on the head hidden with it, {} of parts partly on it hidden in {} poses of the test step 4, the hidden head put inside the chest (bone {}) in {} poses; the character's feet not believed in {} poses",
         H_WRITES.load(Ordering::Relaxed),
         if H_WANT.load(Ordering::Relaxed) == 2 { "yes" } else { "no" },
+        H_BY_PARTS.load(Ordering::Relaxed),
         H_MISFIT.load(Ordering::Relaxed),
         H_ODD_SCALE.load(Ordering::Relaxed),
         sc,
@@ -1010,7 +1243,8 @@ pub fn head_note() -> String {
         H_COUNT_B.load(Ordering::Relaxed),
         H_B_WRITES.load(Ordering::Relaxed),
         H_SINK.load(Ordering::Relaxed) as i32,
-        H_SINK_WRITES.load(Ordering::Relaxed)
+        H_SINK_WRITES.load(Ordering::Relaxed),
+        C_FEET_ODD.load(Ordering::Relaxed)
     )
 }
 
@@ -1020,6 +1254,13 @@ pub fn head_note() -> String {
 /// movement put on it. The frame's place is not in world numbers: the game draws round a nearby
 /// origin (viewport1 test: frame (-1.21, -25.99, 3.57) for the camera at (-2337.21, -5529.99,
 /// 3.57)), so the height must match and the origin (the camera less the frame) must hold still.
+///
+/// The frame's place is the one the game made, before this mod moved it; the camera's is what the
+/// game says it drew, and that can be the frame as this mod left it. With the headset's few
+/// centimetres that stayed within [`VERIFY_M`]; the arm of the view from behind (third.rs) is
+/// metres long, and the check failed as soon as the arm went on (seen in the game: the view went
+/// behind the character and back twice a second). So the move is given too, and a camera that is
+/// where the frame was made or where it was moved to is the frame's.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Verify {
     pub good: u32,
@@ -1034,22 +1275,36 @@ impl Verify {
         origin: None,
     };
 
-    pub fn sample(&mut self, frame: Option<[f32; 3]>, camera: Vec3) {
+    /// One look: the frame's place as the game made it, what this mod then moved it by (`moved`,
+    /// world; `viewport::seen_moved`), and where the game says its camera is.
+    pub fn sample(&mut self, frame: Option<[f32; 3]>, moved: [f32; 3], camera: Vec3) {
         let Some(f) = frame else { return };
         let o = camera - Vec3::new(f[0], f[1], f[2]);
-        if !o.is_finite() {
+        let m = Vec3::new(moved[0], moved[1], moved[2]);
+        if !o.is_finite() || !m.is_finite() {
             self.bad = self.bad.saturating_add(1);
             return;
         }
-        let same = self
-            .origin
-            .is_some_and(|p| (o.x - p.x).abs() < VERIFY_M && (o.y - p.y).abs() < VERIFY_M);
-        if o.z.abs() < VERIFY_M && same {
+        // The origin, if the camera is said where the frame was moved to, or where it was made:
+        // the one that is level with the frame and nearest where the origin was.
+        let level = |o: &Vec3| o.z.abs() < VERIFY_M;
+        let ways = [o - m, o];
+        let off = |o: &Vec3| {
+            self.origin
+                .map_or(f32::INFINITY, |p| (o.x - p.x).abs().max((o.y - p.y).abs()))
+        };
+        let best = if off(&ways[1]) < off(&ways[0]) {
+            ways[1]
+        } else {
+            ways[0]
+        };
+        if level(&best) && off(&best) < VERIFY_M {
             self.good = self.good.saturating_add(1);
+            self.origin = Some(best);
         } else {
             self.bad = self.bad.saturating_add(1);
+            self.origin = Some(*ways.iter().find(|o| level(o)).unwrap_or(&o));
         }
-        self.origin = Some(o);
     }
 
     pub fn ok(&self) -> bool {
@@ -1148,6 +1403,36 @@ mod tests {
     }
 
     #[test]
+    fn a_character_of_an_impossible_height_is_not_believed() {
+        // As the log has it: standing and seated; what came after the game's menu; a crouch, a fall.
+        for low in [-1.0, -0.93, -1.09, -0.6, -0.2] {
+            assert!(feet_likely(low), "{low}");
+        }
+        for low in [
+            -2.96,
+            -89.5,
+            0.0,
+            0.4,
+            f32::MAX,
+            f32::NAN,
+            f32::NEG_INFINITY,
+        ] {
+            assert!(!feet_likely(low), "{low}");
+        }
+        let c = Calib {
+            height: 1.68,
+            eyes: 1.572,
+            arm: 0.49,
+            stand: [0.0; 3],
+        };
+        for eyes in [3.57, 90.10, f32::NAN] {
+            assert_eq!(scales(Some(&c), eyes, 0.0).0, 1.0, "{eyes}");
+        }
+        assert!((scales(Some(&c), 1.62, 0.0).0 - 1.03).abs() < 0.01);
+        assert!(scales(Some(&c), 1.05, 0.0).0 < 0.7);
+    }
+
+    #[test]
     fn scales_follow_the_two_bodies() {
         let c = Calib {
             height: 1.9,
@@ -1227,6 +1512,35 @@ mod tests {
             assert!((was.z + 0.02).abs() < 0.031);
             assert_eq!(e.relevels, 1);
         }
+    }
+
+    /// (`crouch_free`) Asked for with the button, the eye point is never far behind the head; and
+    /// with the button or without it, no sway before or after.
+    #[test]
+    fn the_eye_point_goes_closely_with_a_crouch_the_player_asked_for() {
+        let mut e = EyePoint::default();
+        let stand = Vec3::new(0.0, 0.05, 0.55);
+        let mut t = 1u64;
+        e.step(Some(stand), 0.0, t);
+        // 0.57 m in 0.35 s, at 30 calls a second.
+        let head = |i: u32| stand - Vec3::new(0.0, 0.0, 0.57 * (i as f32 / 10.5).min(1.0));
+        for i in 0..=11u32 {
+            t += 33_000;
+            if i == 1 {
+                e.chase_asked(t);
+            }
+            let a = e.follow(Some(head(i)), 0.033, t).unwrap();
+            assert!((a.z - head(i).z).abs() < 0.06, "{i}: {}", a.z - head(i).z);
+            assert_eq!(e.asked(), i >= 1);
+        }
+        for _ in 0..90 {
+            t += 33_000;
+            e.follow(Some(head(20)), 0.033, t);
+        }
+        assert!(!e.asked());
+        // The next time without the button it is the slower one again.
+        e.chase(t);
+        assert!(!e.asked());
     }
 
     #[test]
@@ -1363,6 +1677,12 @@ mod tests {
                 .collect();
             list.sort_unstable();
             assert_eq!(list, [3, 4, 6, 7, 8], "{said}");
+            // (For handsonly.rs: the same, and where the hidden head goes.)
+            let mut told = Vec::new();
+            assert_eq!(head_bones(s, |b| told.push(b)), Some(1), "{said}");
+            told.sort_unstable();
+            assert_eq!(told, list);
+            assert_eq!(head_bones(s + 8, |_| panic!()), None);
             assert!(
                 said.contains("and 1 bones below it, 3 more of the other parts hang from it"),
                 "{said}"
@@ -1526,6 +1846,7 @@ mod tests {
             for i in [3usize, 4, 6, 7, 8, 9, 10] {
                 assert!((place(i) - spine).length() < 0.01, "{i}: {:?}", place(i));
             }
+            let hidden: Vec<Vec3> = (0..ALL).map(place).collect();
             assert!((place(1) - spine).length() < 1e-6 && (place(2).z - 0.5).abs() < 1e-6);
             for i in [11usize, 12] {
                 assert!((place(i) - spine).length() > 0.1, "{i}: {:?}", place(i));
@@ -1535,6 +1856,28 @@ mod tests {
                 "{}",
                 head_note()
             );
+            // Glasses on (two of those bones): they alone are there, small; the rest of the head is whole.
+            for (i, z) in z.iter().enumerate() {
+                let o = b + (ALL + 1 + i) * size;
+                for k in 0..3 {
+                    ((o + 32 + 4 * k) as *mut f32).write_unaligned(1.0);
+                }
+                let y = if i >= PRIMARY { 0.3f32 } else { 0.0 };
+                ((o + 16) as *mut f32).write_unaligned(0.0);
+                ((o + 20) as *mut f32).write_unaligned(y);
+                ((o + 24) as *mut f32).write_unaligned(*z);
+            }
+            let scale = |i: usize| ((b + (ALL + 1 + i) * size + 32) as *const f32).read_unaligned();
+            let before: Vec<Vec3> = (0..ALL).map(place).collect();
+            let glasses = Worn::NOTHING.with(6).with(7);
+            pose_head_by(s, b, ALL as u32, None, 1_000, || Some(glasses));
+            for i in 0..ALL {
+                let worn = i == 6 || i == 7;
+                let at = if worn { hidden[i] } else { before[i] };
+                assert!((place(i) - at).length() < 1e-5, "{i}: {:?}", place(i));
+                let size = if worn { HIDDEN_SCALE } else { 1.0 };
+                assert!((scale(i) - size).abs() < 1e-6, "{i}: {}", scale(i));
+            }
             set_head(None, false, 1_000);
             // 0.9.189: a hand at the face while the skeleton is learnt, and what a sleeve hangs
             // from it, are not the head's; the hair's lock on the spine there is.
@@ -1556,6 +1899,20 @@ mod tests {
             assert!(!list.contains(&5) && !list.contains(&12), "{list:?} {said}");
             assert!(list.contains(&11), "{list:?} {said}");
             H_SKEL.store(0, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn the_head_s_setting_reads_as_it_did() {
+        // What was written before this had three choices, and what does not read, is on.
+        for w in [None, Some("true"), Some("on"), Some("1"), Some("?")] {
+            assert_eq!(HeadHide::parse(w), HeadHide::Parts);
+        }
+        for w in ["false", "off", "no", "0", "False"] {
+            assert_eq!(HeadHide::parse(Some(w)), HeadHide::Off);
+        }
+        for h in [HeadHide::Parts, HeadHide::Bone, HeadHide::Off] {
+            assert_eq!(HeadHide::parse(Some(h.word())), h);
         }
     }
 
@@ -1604,6 +1961,146 @@ mod tests {
     }
 
     #[test]
+    fn seated_a_changed_stance_is_gone_to_and_not_jumped_to() {
+        // As seen in a bus: the eye point taken at 0.514, the head then sits at 0.62.
+        let low = Vec3::new(-0.093, 0.1, 0.514);
+        let sat = Vec3::new(-0.093, 0.1, 0.62);
+        let mut e = EyePoint::NEW;
+        e.seated(Some(low), 0.0, 1);
+        let (mut now, mut last, mut most) = (1u64, low, 0.0f32);
+        let mut started = None;
+        for i in 0..400 {
+            now += 16_000;
+            let a = e.seated(Some(sat), 0.016, now).unwrap();
+            most = most.max((a - last).length());
+            if started.is_none() && e.relevels == 1 {
+                started = Some(i);
+            }
+            last = a;
+        }
+        // It was seen as a change of stance (once), within a few seconds.
+        assert_eq!(e.relevels, 1);
+        assert!(started.is_some_and(|i| i < 200), "{started:?}");
+        // It got there, a few millimetres a call at most (11 cm at once before).
+        assert!((last - sat).length() < 0.012, "{last:?}");
+        assert!(most < 0.004, "{most}");
+        // On foot the same change is taken at once, as before.
+        let mut f = EyePoint::NEW;
+        f.step(Some(low), 0.0, 1);
+        let (mut now, mut most) = (1u64, 0.0f32);
+        let mut last = low;
+        for _ in 0..400 {
+            now += 16_000;
+            let a = f.step(Some(sat), 0.016, now).unwrap();
+            most = most.max((a - last).length());
+            last = a;
+        }
+        assert!(most > 0.08);
+        // And on foot again after a seat, nothing of the seat's way is left.
+        e.follow(Some(sat), 0.016, now);
+        assert!(!e.gentle && !e.gliding);
+    }
+
+    /// Seated for `ms` in calls of 25 ms, the head where `at` says for each time (s) since the
+    /// start: the eye point at the end, and the longest step it took in a call (m).
+    fn sit(e: &mut EyePoint, now: &mut u64, ms: u64, at: impl Fn(f32) -> Vec3) -> (Vec3, f32) {
+        let (t0, mut most) = (*now, 0.0f32);
+        let mut last = e.anchor;
+        for _ in 0..ms / 25 {
+            *now += 25_000;
+            let a = e.seated(Some(at((*now - t0) as f32 / 1e6)), 0.025, *now);
+            if let (Some(a), Some(l)) = (a, last) {
+                most = most.max((a - l).length());
+            }
+            last = a;
+        }
+        (last.unwrap(), most)
+    }
+
+    /// The road's shake of the head: 8 cm up and down and ahead and back, too much to be "still".
+    fn shake(t: f32) -> Vec3 {
+        Vec3::new(
+            0.0,
+            0.08 * libm::sinf(t * 23.0),
+            0.08 * libm::sinf(t * 31.0),
+        )
+    }
+
+    #[test]
+    fn sitting_up_from_the_wires_while_driving_off_the_view_comes_up_soon() {
+        // As seen: the eye point taken bent under the wheel, the seat's head 14 cm higher.
+        let bent = Vec3::new(-0.116, 0.230, 0.557);
+        let sat = Vec3::new(-0.02, 0.04, 0.70);
+        let up = |t: f32| bent + (sat - bent) * (t / 0.8).min(1.0);
+        // Without the engine's word, the head never still (driving off): the rise alone does it,
+        // well inside 3 s (2.4 and 3.0 s went by before it even began), a few millimetres a call.
+        let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+        sit(&mut e, &mut now, 2000, |_| bent);
+        let before = e.relevels;
+        let (a, most) = sit(&mut e, &mut now, 3000, |t| up(t) + shake(t));
+        assert_eq!(e.relevels, before + 1);
+        assert!((a - sat).length() < 0.03, "{a:?}");
+        assert!(most < 0.010, "{most}");
+        let (half, _) = {
+            let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+            sit(&mut e, &mut now, 2000, |_| bent);
+            sit(&mut e, &mut now, 2000, |t| up(t) + shake(t))
+        };
+        assert!(half.z > 0.65, "{half:?}");
+        // With it (the engine starts while the body is still bent, and sits up 0.5 s later): the
+        // eye point is with the head as it comes up, without waiting to see a rise: most of the
+        // way 2 s after the engine, there at 3 s, as smoothly.
+        let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+        sit(&mut e, &mut now, 2000, |_| bent);
+        e.reseat(now);
+        let (a, most) = sit(&mut e, &mut now, 2000, |t| {
+            up((t - 0.5).max(0.0)) + shake(t)
+        });
+        assert!((a - sat).length() < 0.06 && a.z > 0.66, "{a:?}");
+        assert!(most < 0.012, "{most}");
+        let (a, _) = sit(&mut e, &mut now, 1000, |t| sat + shake(t + 2.0));
+        assert!((a - sat).length() < 0.03, "{a:?}");
+        // And it lets go: later the road's shake does not move the view.
+        let (b, _) = sit(&mut e, &mut now, 2000, |_| sat);
+        let (c, _) = sit(&mut e, &mut now, 10_000, |t| sat + shake(t));
+        assert!((c - b).length() < 0.01, "{b:?} {c:?}");
+        // No eye point yet: nothing to go anywhere.
+        let mut e = EyePoint::NEW;
+        e.reseat(5);
+        assert!(e.anchor.is_none() && !e.gliding);
+    }
+
+    #[test]
+    fn a_bumpy_road_a_lean_and_a_look_back_do_not_move_the_seat() {
+        let seat = Vec3::new(0.0, 0.05, 0.60);
+        let (mut e, mut now) = (EyePoint::NEW, 1_000_000);
+        sit(&mut e, &mut now, 1000, |_| seat);
+        // Twenty seconds of a bumpy road.
+        let (a, _) = sit(&mut e, &mut now, 20_000, |t| seat + shake(t));
+        assert_eq!(e.relevels, 0);
+        assert!((a - seat).length() < 1e-4);
+        // The character leans 15 cm ahead and a little down for a second and a half, and back.
+        let lean = |t: f32| {
+            let k = (t / 0.3).min(1.0).min(((1.8 - t) / 0.3).clamp(0.0, 1.0));
+            seat + Vec3::new(0.0, 0.15, -0.05) * k
+        };
+        let (a, _) = sit(&mut e, &mut now, 3000, lean);
+        assert_eq!(e.relevels, 0);
+        assert!((a - seat).length() < 1e-4);
+        // A bump, or the head up 8 cm for a third of a second (a look back): over too soon.
+        let up = |t: f32| seat + Vec3::new(0.0, 0.0, if t < 0.33 { 0.08 } else { 0.0 });
+        let (a, _) = sit(&mut e, &mut now, 3000, up);
+        assert_eq!(e.relevels, 0);
+        assert!((a - seat).length() < 1e-4);
+        // Up for a second and back down (a longer move of the game's): the eye point goes after
+        // it and comes back with it; it is not left up there.
+        let up = |t: f32| seat + Vec3::new(0.0, 0.0, if t < 1.0 { 0.10 } else { 0.0 });
+        let (a, most) = sit(&mut e, &mut now, 5000, up);
+        assert!((a - seat).length() < 0.012, "{a:?}");
+        assert!(most < 0.004);
+    }
+
+    #[test]
     fn swimming_the_eye_point_goes_after_the_head() {
         let mut e = EyePoint::NEW;
         let up = Vec3::new(0.0, 0.0, 0.5);
@@ -1645,22 +2142,73 @@ mod tests {
         // The camera walks; the frame is drawn round a far origin that holds still.
         for i in 0..31 {
             let cam = Vec3::new(-2337.0 + 0.05 * i as f32, -5530.0, 3.57);
-            v.sample(Some([cam.x + 2336.0, cam.y + 5504.0, 3.57]), cam);
+            v.sample(Some([cam.x + 2336.0, cam.y + 5504.0, 3.57]), [0.0; 3], cam);
         }
         assert!(v.ok(), "{v:?}");
         // A frame at another height, or an origin that jumps every time: not the camera's.
         let mut w = Verify::NEW;
         for i in 0..40 {
             let cam = Vec3::new(10.0, 20.0, 30.0);
-            w.sample(Some([i as f32, 0.0, 30.0]), cam);
+            w.sample(Some([i as f32, 0.0, 30.0]), [0.0; 3], cam);
         }
         assert!(!w.ok());
         let mut z = Verify::NEW;
         for _ in 0..40 {
-            z.sample(Some([0.0, 0.0, 31.0]), Vec3::new(0.0, 0.0, 30.0));
+            z.sample(Some([0.0, 0.0, 31.0]), [0.0; 3], Vec3::new(0.0, 0.0, 30.0));
         }
         assert!(!z.ok());
-        z.sample(None, Vec3::new(0.0, 0.0, 30.0));
+        z.sample(None, [0.0; 3], Vec3::new(0.0, 0.0, 30.0));
         assert_eq!(z.bad, 40);
+    }
+
+    #[test]
+    fn the_arm_of_the_view_from_behind_does_not_fail_the_check() {
+        // As played: the arm (-4.74, 0.23, 0.55) m, and the game says its camera where the frame
+        // was left, arm and all. First person first, the frame hardly moved.
+        let origin = Vec3::new(-2336.0, -5504.0, 0.0);
+        let frame = |i: u32| [-1.0 + 0.05 * i as f32, -26.0, 3.57];
+        let at = |f: [f32; 3], by: [f32; 3]| {
+            origin + Vec3::new(f[0] + by[0], f[1] + by[1], f[2] + by[2])
+        };
+        let mut v = Verify::NEW;
+        for i in 0..40 {
+            let lean = [0.02, 0.01, -0.03];
+            v.sample(Some(frame(i)), lean, at(frame(i), lean));
+        }
+        assert!(v.ok(), "{v:?}");
+        let bad = v.bad;
+        // The arm goes on, and turns round the character as the stick turns the view.
+        for i in 40..400 {
+            let a = 0.02 * i as f32;
+            let arm = [-4.74 * libm::cosf(a), 4.74 * libm::sinf(a), 0.55];
+            v.sample(Some(frame(i)), arm, at(frame(i), arm));
+            assert!(v.ok(), "{i}: {v:?}");
+        }
+        assert_eq!(v.bad, bad);
+        assert!((v.origin.unwrap() - origin).length() < 0.01);
+        // The same if the game says its camera where the frame was made (not yet drawn moved).
+        for i in 400..500 {
+            v.sample(Some(frame(i)), [-4.74, 0.23, 0.55], at(frame(i), [0.0; 3]));
+        }
+        assert_eq!(v.bad, bad);
+        // Without knowing of the arm it fails, as it did: every look is a bad one.
+        let mut old = v;
+        for i in 500..540 {
+            let arm = [-4.74, 0.23, 0.55];
+            old.sample(Some(frame(i)), [0.0; 3], at(frame(i), arm));
+        }
+        assert_eq!(old.bad, bad + 40);
+        // And a frame that is not the camera's is still found out, arm or no arm: the camera is
+        // neither where it was made nor where it was moved to.
+        let mut w = Verify::NEW;
+        for i in 0..40 {
+            let arm = [-4.74, 0.23, 0.55];
+            w.sample(
+                Some([i as f32 * 3.0, 0.0, 30.0]),
+                arm,
+                Vec3::new(10.0, 20.0, 30.0),
+            );
+        }
+        assert!(!w.ok());
     }
 }

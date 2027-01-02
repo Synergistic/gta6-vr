@@ -46,6 +46,20 @@ pub fn out(now_us: u64) -> bool {
     PHONE.yes(now_us)
 }
 
+/// (`veh_phone_hand`) Whether the right arm follows its controller in a vehicle. Run 46: with the phone
+/// out that arm was the game's, which felt pinned to the wheel, and a press of its grip gave it to the
+/// controller with the controller's own turn of the hand, the phone and the fingers still the game's:
+/// the forearm came out twisted. So with the phone out (`out`) the grip counts for nothing, and the hand
+/// is the controller's with the phone's own turn ([`facing`]), as on foot; or (`follow` off) all of it is
+/// the game's. `free`: what the grip's last press had made of it, as it is again once the phone is away.
+pub fn arm_follows(out: bool, follow: bool, free: bool) -> bool {
+    if out {
+        follow
+    } else {
+        free
+    }
+}
+
 /// How far the fingers lean from straight up towards the left, the phone upright (radians).
 const LEAN: f32 = 0.80;
 /// How far the screen is turned from the palm, around the upright phone (radians).
@@ -74,6 +88,32 @@ pub fn facing(hand: Vec3) -> Option<(Vec3, Vec3)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The phone out and away again in a vehicle, its grip pressed meanwhile.
+    #[test]
+    fn in_a_vehicle_the_phones_hand_is_one_things_or_the_others() {
+        use crate::car::HandTap;
+        for (before, follow) in [(false, true), (true, true), (false, false), (true, false)] {
+            let (mut tap, mut now) = (HandTap::NEW, 1_000_000u64);
+            let mut press = |tap: &mut HandTap, out: bool| {
+                for g in [0.0, 1.0, 0.0] {
+                    now += 100_000;
+                    tap.step(Some(g), !out, now);
+                }
+            };
+            if before {
+                press(&mut tap, false);
+            }
+            assert_eq!(arm_follows(false, follow, tap.free()), before);
+            for _ in 0..3 {
+                press(&mut tap, true);
+                assert_eq!(arm_follows(true, follow, tap.free()), follow);
+            }
+            assert_eq!(arm_follows(false, follow, tap.free()), before);
+            press(&mut tap, false);
+            assert_eq!(arm_follows(false, follow, tap.free()), !before);
+        }
+    }
 
     #[test]
     fn the_palm_faces_the_eyes_wherever_the_hand_is() {

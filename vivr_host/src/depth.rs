@@ -99,6 +99,11 @@ struct Gpu {
     motion_ring: Vec<ID3D12Resource>,
     ring_size: (u32, u32),
     next: usize,
+    /// The copies of the depth's second plane: made at the first dump, none before.
+    objects: Option<Objects>,
+    objects_failed: bool,
+    /// (0.5.117) `host_timing`: the card's clock around each copy.
+    timer: crate::cardtime::Lazy,
 }
 
 struct State {
@@ -120,11 +125,29 @@ static STATE: Mutex<State> = Mutex::new(State {
 
 /// `(the list as given, the list as ID3D12CommandList, the copy)`.
 static PENDING: Mutex<Vec<(usize, usize, Depth)>> = Mutex::new(Vec::new());
+/// For a dump: the copies of the depth's second plane (its stencil: what kind of thing was drawn
+/// there; R8_UINT, the depth's size, resting as the depth's copies), each with the `serial` of
+/// the depth it was copied with, in the slots of the ring.
+static OBJECTS: Mutex<[Option<(u64, ID3D12Resource)>; SLOTS]> = Mutex::new([const { None }; SLOTS]);
+
+/// The kinds of things in the picture whose depth has this `serial`.
+pub(crate) fn objects_of(serial: u64) -> Option<ID3D12Resource> {
+    OBJECTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .flatten()
+        .find(|o| o.0 == serial)
+        .map(|o| o.1.clone())
+}
+
 /// The newest copy whose list has been submitted.
 static SUBMITTED: Mutex<Option<Depth>> = Mutex::new(None);
 
 pub(crate) fn wanted() -> bool {
-    XR_WANTS.load(Ordering::Relaxed) || DUMP_WANTS.load(Ordering::Relaxed)
+    XR_WANTS.load(Ordering::Relaxed)
+        || DUMP_WANTS.load(Ordering::Relaxed)
+        || crate::rimsee::wanted()
 }
 
 /// The newest depth copy the card has been given (for the picture being presented now).
@@ -234,7 +257,20 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
     guarded("the DLSS hook (dlss_per_eye)", || {
         plan = crate::eyedlss::before(list, handle, params, frame);
     });
-    match plan {
+    // (0.5.119) Ray Reconstruction is told of a view without its top (after `before`, which may still
+    // look at the engine's own map; `center.rs` tells its two by itself).
+    let mut matrix = [0f32; 16];
+    let mut clip = None;
+    if crate::config::get().view_top < 1.0 && !crate::center::wanted() {
+        guarded("the DLSS hook (view_top)", || {
+            let newest = frame.map_or(0, |f| f.count);
+            let cam = world_to_view(params)
+                .and_then(|v| crate::cam::drawn_with(&v, newest).ok())
+                .map(|(_, c)| c);
+            clip = cam.and_then(|c| crate::center::told(params, &c, &mut matrix));
+        });
+    }
+    let result = match plan {
         Some(plan) => crate::eyedlss::run(plan, orig, list, params, callback, frame),
         // (0.5.112) Only the middle of the view at full quality, when that is on.
         None => {
@@ -251,33 +287,69 @@ unsafe extern "system" fn hook_evaluate<const I: usize>(
             };
             crate::center::evaluate(orig, list, handle, params, callback, picture)
         }
-    }
+    };
+    drop(clip);
+    result
 }
 
 /// Upscalings whose frame was found by its view with the game 0, 1, 2, 3 or more frames ahead of it,
 /// and those whose view is none of the frames the mod told of (or that came without one).
 pub(crate) static VIEW_AHEAD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 pub(crate) static VIEW_UNKNOWN: AtomicU64 = AtomicU64::new(0);
+/// Of the last one of those, how far the nearest frame's camera was off, in its turn and in its place (m), as bits
+/// of two f32 (the turn above). 0: none (see `view_line`).
+pub(crate) static VIEW_OFF: AtomicU64 = AtomicU64::new(0);
+/// The views of the last copies by their serial number, for a burst.
+static VIEWS: Mutex<[(u64, [f32; 16]); 4]> = Mutex::new([(0, [0.0; 16]); 4]);
+
+/// The view the engine gave with the depth copy `serial`, while a burst is taken.
+pub(crate) fn view_of(serial: u64) -> Option<[f32; 16]> {
+    let views = VIEWS.try_lock().ok()?;
+    let (n, view) = views[serial as usize % views.len()];
+    (n == serial && n != 0).then_some(view)
+}
+
+/// Why the last view that is no frame's is not (for the log; `off`: `VIEW_OFF`).
+pub(crate) fn view_line(unknown: u64, off: u64) -> String {
+    if unknown == 0 {
+        return String::new();
+    }
+    if off == 0 {
+        return " (the last came without a view, or the mod told of no frame)".into();
+    }
+    let [turn, place] = [(off >> 32) as u32, off as u32].map(f32::from_bits);
+    format!(" (the last: the nearest frame's camera is off by {turn:.4} in its turn and {place:.3} m in its place)")
+}
 
 /// (0.5.113) The frame an upscaling is really of. `newest`, the newest one the game has built, is often
 /// already the next one, of the other eye: in a cutscene each eye got the other's picture by turns, and
 /// the whole view shook. The engine hands Ray Reconstruction the camera it drew with, and the mod wrote
 /// the one of each frame (`cam.rs`). Without that camera: `newest`, as before.
+///
+/// Also when a picture is for both eyes: in a recording of a truck followed with the head, one picture had the
+/// head pose and camera of the next, and the whole street stood 3.5 degrees off for as long as it was shown.
 unsafe fn drawn_frame(
     params: *const c_void,
     newest: Option<crate::shm::GameFrame>,
 ) -> Option<crate::shm::GameFrame> {
-    // (No eye: the picture is the same for both, nothing to mix up.)
-    let Some(f) = newest.filter(|f| f.eye != 0 && f.count != 0) else {
+    let Some(f) = newest.filter(|f| f.count != 0) else {
         return newest;
     };
     if !crate::config::get().label_by_draw {
         return newest;
     }
-    let found = world_to_view(params).and_then(|v| crate::cam::drawn_with(&v, f.count));
-    let Some((count, cam)) = found else {
-        VIEW_UNKNOWN.fetch_add(1, Ordering::Relaxed);
-        return newest;
+    let found = world_to_view(params)
+        .ok_or(None)
+        .and_then(|v| crate::cam::drawn_with(&v, f.count));
+    let (count, cam) = match found {
+        Ok(f) => f,
+        Err(off) => {
+            VIEW_UNKNOWN.fetch_add(1, Ordering::Relaxed);
+            let bits = |v: f64| u64::from((v as f32).to_bits());
+            let off = off.map_or(0, |[turn, place]| (bits(turn) << 32) | bits(place));
+            VIEW_OFF.store(off, Ordering::Relaxed);
+            return newest;
+        }
     };
     let ahead = f.count.wrapping_sub(count) as usize;
     VIEW_AHEAD[ahead.min(3)].fetch_add(1, Ordering::Relaxed);
@@ -322,6 +394,12 @@ unsafe fn on_evaluate(
     if let Err(e) = copy_depth(&mut st, list, params, frame) {
         st.failed = true;
         log!("depth: no more copies in this run (the picture in the headset stays flat): {e}");
+    }
+    // (To check `drawn_frame` without the game.)
+    if crate::burst::armed() {
+        if let (Some(view), Ok(mut views)) = (world_to_view(params), VIEWS.try_lock()) {
+            views[st.serial as usize % 4] = (st.serial, view);
+        }
     }
 }
 
@@ -450,6 +528,31 @@ void cs(uint3 id : SV_DispatchThreadID) {
 }
 "#;
 
+/// The depth's second plane, as it is (both formats of [`object_view_format`] have it in green).
+const OBJECT_SHADER: &str = r#"
+Texture2D<uint2> src : register(t0);
+RWTexture2D<uint> dst : register(u0);
+
+[numthreads(8, 8, 1)]
+void cs(uint3 id : SV_DispatchThreadID) {
+    dst[id.xy] = src.Load(int3(id.xy, 0)).g;
+}
+"#;
+
+/// The format a shader reads the second plane (the stencil) of a depth texture of `format` with
+/// (none: it has no such plane).
+pub(crate) fn object_view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    match format {
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT | DXGI_FORMAT_R32G8X24_TYPELESS => {
+            Some(DXGI_FORMAT_X32_TYPELESS_G8X24_UINT)
+        }
+        DXGI_FORMAT_D24_UNORM_S8_UINT | DXGI_FORMAT_R24G8_TYPELESS => {
+            Some(DXGI_FORMAT_X24_TYPELESS_G8_UINT)
+        }
+        _ => None,
+    }
+}
+
 /// (0.5.19) The format a shader reads motion vectors of `format` with (none: not read).
 pub(crate) fn motion_view_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     match format {
@@ -554,6 +657,9 @@ impl Gpu {
             motion_ring: Vec::new(),
             ring_size: (0, 0),
             next: 0,
+            objects: None,
+            objects_failed: false,
+            timer: Default::default(),
         })
     }
 
@@ -634,6 +740,163 @@ impl Gpu {
         self.next = 0;
         log!("depth: {SLOTS} textures of {width}x{height} for the copies");
         Ok(())
+    }
+}
+
+/// What copies the depth's second plane, for a dump only.
+struct Objects {
+    pso: ID3D12PipelineState,
+    heap: ID3D12DescriptorHeap,
+    ring: Vec<ID3D12Resource>,
+    size: (u32, u32),
+}
+
+impl Objects {
+    unsafe fn new(
+        device: &ID3D12Device,
+        root: &ID3D12RootSignature,
+        size: (u32, u32),
+    ) -> Result<Objects, String> {
+        let code = render::compile(OBJECT_SHADER, s!("cs"), s!("cs_5_0"))?;
+        let pso = device
+            .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                // SAFETY: a copy of the pointer without a reference of its own, never dropped.
+                pRootSignature: ManuallyDrop::new(std::mem::transmute_copy(root)),
+                CS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: code.as_ptr().cast(),
+                    BytecodeLength: code.len(),
+                },
+                ..Default::default()
+            })
+            .map_err(|e| format!("CreateComputePipelineState: {e}"))?;
+        let heap = device
+            .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: (SLOTS * DESCS) as u32,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })
+            .map_err(|e| format!("CreateDescriptorHeap: {e}"))?;
+        let mut ring = Vec::with_capacity(SLOTS);
+        for _ in 0..SLOTS {
+            let mut tex: Option<ID3D12Resource> = None;
+            device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_DEFAULT,
+                        ..Default::default()
+                    },
+                    D3D12_HEAP_FLAG_NONE,
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                        Alignment: 0,
+                        Width: u64::from(size.0),
+                        Height: size.1,
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        Format: DXGI_FORMAT_R8_UINT,
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    },
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    None,
+                    &mut tex,
+                )
+                .map_err(|e| format!("CreateCommittedResource: {e}"))?;
+            ring.push(tex.ok_or("CreateCommittedResource gave no texture")?);
+        }
+        Ok(Objects {
+            pso,
+            heap,
+            ring,
+            size,
+        })
+    }
+}
+
+impl Gpu {
+    /// Records the copy of the second plane of `source` into `list`, for slot `slot`. Our root
+    /// signature is set in the list already. None: this texture has no such plane, or the copy
+    /// cannot be made (said once).
+    unsafe fn copy_objects(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        source: &ID3D12Resource,
+        size: (u32, u32),
+        slot: usize,
+    ) -> Option<ID3D12Resource> {
+        let format = object_view_format(source.GetDesc().Format)?;
+        if self.objects_failed {
+            return None;
+        }
+        if self.objects.as_ref().is_none_or(|o| o.size != size) {
+            // (Lists not yet run may still use the old ones: kept, as `ensure_ring` does.)
+            std::mem::forget(self.objects.take());
+            match Objects::new(&self.device, &self.root, size) {
+                Ok(o) => self.objects = Some(o),
+                Err(e) => {
+                    self.objects_failed = true;
+                    log!("dump: the kinds of things (the depth's second plane) cannot be copied: {e}");
+                    return None;
+                }
+            }
+        }
+        let o = self.objects.as_ref()?;
+        let target = o.ring.get(slot)?.clone();
+        let at = |i: usize| D3D12_CPU_DESCRIPTOR_HANDLE {
+            // SAFETY: a plain question to a live heap.
+            ptr: unsafe { o.heap.GetCPUDescriptorHandleForHeapStart() }.ptr
+                + (slot * DESCS + i) * self.increment,
+        };
+        // The same table as the depth's copy: t0, t1, u0, u1 (the second of each: nothing).
+        let read = |format, plane| D3D12_SHADER_RESOURCE_VIEW_DESC {
+            Format: format,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MostDetailedMip: 0,
+                    MipLevels: 1,
+                    PlaneSlice: plane,
+                    ResourceMinLODClamp: 0.0,
+                },
+            },
+        };
+        let write = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_R8_UINT,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_UAV {
+                    MipSlice: 0,
+                    PlaneSlice: 0,
+                },
+            },
+        };
+        self.device
+            .CreateShaderResourceView(source, Some(&read(format, 1)), at(0));
+        self.device
+            .CreateShaderResourceView(None, Some(&read(DXGI_FORMAT_R8_UINT, 0)), at(1));
+        self.device
+            .CreateUnorderedAccessView(&target, None, Some(&write), at(2));
+        self.device
+            .CreateUnorderedAccessView(None, None, Some(&write), at(3));
+        let mut table = o.heap.GetGPUDescriptorHandleForHeapStart();
+        table.ptr += (slot * DESCS * self.increment) as u64;
+        let (shown, written) = (
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        );
+        list.ResourceBarrier(&[transition(&target, shown, written)]);
+        list.SetDescriptorHeaps(&[Some(o.heap.clone())]);
+        list.SetPipelineState(&o.pso);
+        list.SetComputeRootDescriptorTable(0, table);
+        list.Dispatch(size.0.div_ceil(8), size.1.div_ceil(8), 1);
+        list.ResourceBarrier(&[transition(&target, written, shown)]);
+        Some(target)
     }
 }
 
@@ -808,6 +1071,17 @@ unsafe fn copy_depth(
     // Into the title's list, right where DLSS is about to read the same depth (so it is in a
     // state a compute shader reads it in). DLSS sets its own heaps, signature and pipeline after
     // this, and larp sets the title's again after DLSS.
+    // (0.5.117) `host_timing`: the card's clock before and after the copy.
+    let ticks = crate::center::TICKS.load(Ordering::Relaxed);
+    let timed = gpu
+        .timer
+        .get(
+            &gpu.device,
+            ticks,
+            &crate::cardtime::DEPTHS,
+            "the depth's copies",
+        )
+        .map(|t| t.start(&glist));
     glist.ResourceBarrier(&[
         transition(
             &target,
@@ -837,6 +1111,18 @@ unsafe fn copy_depth(
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
         ),
     ]);
+    // A dump is being taken: the texture's second plane too. (DLSS reads only the first; that the
+    // second can be read here as well is not known for sure: dump.rs says what came.)
+    if crate::dump::armed() {
+        if let Some(tex) = gpu.copy_objects(&glist, &source, (width, height), slot) {
+            OBJECTS.lock().unwrap_or_else(|e| e.into_inner())[slot] = Some((st.serial + 1, tex));
+        }
+    }
+    // (The engine gives its list to the card later; read `SLOTS` copies on, it has run.)
+    if let (Some(running), Some(t)) = (timed, gpu.timer.made_mut()) {
+        let slot = t.stop(&glist, running);
+        t.sent(slot);
+    }
 
     // The part of the texture the upscaler reads.
     let used_w = ngx_u32(params, c"DLSS.Render.Subrect.Dimensions.Width", reversed)
@@ -912,4 +1198,183 @@ unsafe fn copy_depth(
         *SUBMITTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(depth);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::cam::tests::{given, told, turning};
+    use crate::shm::GameFrame;
+
+    /// A map as the game's (its overloads the other way round) with a view in it and nothing else.
+    #[repr(C)]
+    struct Given {
+        table: *const usize,
+        view: *const [f32; 16],
+    }
+
+    unsafe extern "system" fn no(_: *const c_void, _: *const c_char, _: *mut *mut c_void) -> u32 {
+        0xBAD0_0000
+    }
+
+    unsafe extern "system" fn view(
+        this: *const c_void,
+        name: *const c_char,
+        out: *mut *mut c_void,
+    ) -> u32 {
+        assert_eq!(CStr::from_ptr(name), c"WorldToViewMatrix");
+        *out = (*this.cast::<Given>()).view as *mut c_void;
+        NGX_SUCCESS
+    }
+
+    /// The whole way from the map to the label: as the game gives it in play, with its next frame built already.
+    #[test]
+    fn a_picture_for_both_eyes_gets_its_own_head_pose() {
+        let all = turning();
+        for (count, c) in &all {
+            told(*count, c, [0; 4]);
+        }
+        let mut table = [no as *const () as usize; 16];
+        table[15] = view as *const () as usize;
+        let label = |view: *const [f32; 16], built: usize| {
+            let (count, c) = all[built];
+            let newest = GameFrame {
+                count,
+                seq: c.pose_seq,
+                fov_deg: c.fov_deg,
+                eye: 0,
+            };
+            let map = Given {
+                table: table.as_ptr(),
+                view,
+            };
+            // SAFETY: a map of our own with the one method that is asked.
+            let f = unsafe { drawn_frame((&raw const map).cast(), Some(newest)) }.unwrap();
+            (f.count, f.seq, f.eye)
+        };
+        // (The frame drawn, the newest one built.)
+        for (drawn, built) in [(2, 2), (1, 2), (0, 1), (0, 2)] {
+            for forward in [false, true] {
+                let want = (all[drawn].0, all[drawn].1.pose_seq, 0);
+                assert_eq!(label(&given(&all[drawn].1, forward), built), want);
+            }
+        }
+        // No view: the newest one, as before.
+        assert_eq!(label(std::ptr::null(), 2).0, all[2].0);
+    }
+
+    #[test]
+    fn the_log_says_why_a_view_is_not_known() {
+        assert_eq!(view_line(0, 7), "");
+        assert!(view_line(3, 0).contains("without a view"));
+        let off = (u64::from(2.0f32.to_bits()) << 32) | u64::from(0.001f32.to_bits());
+        assert!(view_line(3, off).contains("2.0000 in its turn and 0.001 m"));
+    }
+
+    /// On the software card: a depth texture with a second plane, as the game's, with a rectangle of
+    /// another kind in it; the copy has every byte of it, in any slot of the ring.
+    #[test]
+    fn the_second_plane_comes_out_as_it_is() {
+        use crate::render::tests::{one_software_card, run, tex_desc};
+        use windows::core::w;
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+        use windows::Win32::System::LibraryLoader::LoadLibraryW;
+        let _one = one_software_card();
+        let (w, h) = (70u32, 30u32);
+        // SAFETY: Direct3D 12 calls on objects made here.
+        unsafe {
+            LoadLibraryW(w!("d3d12.dll")).unwrap();
+            let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory4 =
+                windows::Win32::Graphics::Dxgi::CreateDXGIFactory1().unwrap();
+            let adapter: windows::Win32::Graphics::Dxgi::IDXGIAdapter =
+                factory.EnumWarpAdapter().unwrap();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default())
+                .unwrap();
+            let mut gpu = Gpu::new(device.clone()).unwrap();
+            for (format, view) in [
+                (
+                    DXGI_FORMAT_R32G8X24_TYPELESS,
+                    DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+                ),
+                (DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_D24_UNORM_S8_UINT),
+            ] {
+                let mut source: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES {
+                            Type: D3D12_HEAP_TYPE_DEFAULT,
+                            ..Default::default()
+                        },
+                        D3D12_HEAP_FLAG_NONE,
+                        &tex_desc(w, h, format, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL),
+                        D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                        None,
+                        &mut source,
+                    )
+                    .unwrap();
+                let source = source.unwrap();
+                let heap: ID3D12DescriptorHeap = device
+                    .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                        Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+                        NumDescriptors: 1,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let dsv = heap.GetCPUDescriptorHandleForHeapStart();
+                device.CreateDepthStencilView(
+                    &source,
+                    Some(&D3D12_DEPTH_STENCIL_VIEW_DESC {
+                        Format: view,
+                        ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D,
+                        ..Default::default()
+                    }),
+                    dsv,
+                );
+                let mut out = None;
+                run(&device, &queue, |list| {
+                    let clear = D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL;
+                    let part = RECT {
+                        left: 9,
+                        top: 3,
+                        right: 41,
+                        bottom: 20,
+                    };
+                    list.ClearDepthStencilView(dsv, clear, 0.5, 0x15, None);
+                    list.ClearDepthStencilView(dsv, clear, 0.25, 0x42, Some(&[part]));
+                    list.ResourceBarrier(&[transition(
+                        &source,
+                        D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    )]);
+                    list.SetComputeRootSignature(&gpu.root);
+                    let tex = gpu
+                        .copy_objects(list, &source, (w, h), SLOTS - 1)
+                        .expect("a copy");
+                    let (buffer, fp) = crate::dump::readback(&device, &tex.GetDesc()).unwrap();
+                    list.ResourceBarrier(&[transition(
+                        &tex,
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    crate::dump::copy_out(list, &tex, &buffer, fp);
+                    out = Some((buffer, fp));
+                });
+                let (buffer, fp) = out.unwrap();
+                let got = crate::dump::rows(&buffer, &fp, 1).unwrap();
+                assert_eq!(got.len(), (w * h) as usize);
+                for (i, &v) in got.iter().enumerate() {
+                    let (x, y) = (i as u32 % w, i as u32 / w);
+                    let inside = (9..41).contains(&x) && (3..20).contains(&y);
+                    assert_eq!(v, if inside { 0x42 } else { 0x15 }, "{x} {y}");
+                }
+            }
+            // A depth without a second plane: nothing, and no failure kept.
+            assert!(object_view_format(DXGI_FORMAT_R32_TYPELESS).is_none() && !gpu.objects_failed);
+        }
+    }
 }

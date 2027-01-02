@@ -11,6 +11,14 @@
 //! dariulone (GPL-3.0-or-later). Changed for this mod (25-12-2026): our own gesture, no locks
 //! that wait on the game nor memory taken on its draw, the parts put back when it is over.
 //!
+//! Those addresses, offsets and names are facts of game 1.0.2.1, not anybody's invention, found by
+//! the mods named here (VI-vr-port, Kestrel Next) and not by this one. None is taken on trust: the
+//! code at an address is compared with the bytes given beside it before it is used, and a bone is
+//! looked for by its name among those the gun's own model has (`wap_mag`, `wap_slide`,
+//! `wpn_loc_ammo_01`...: the game's names); what is not as expected is left alone. Seen to fit in
+//! this mod's own logs: the Zhang Wu Type 9's and the Klose K17's magazines and what draws them back
+//! (`vr magazine:`, `vr action:`, runs 43 to 63). Not seen there yet: pumps, cylinders, barrels.
+//!
 //! A weapon's skeleton has the bones' layout of every skeleton (see pose.rs): in its buffer the
 //! turns and places below their parents, then the same from the skeleton's root. The magazine's
 //! bones are written in both, before and after the weapon is drawn.
@@ -115,7 +123,7 @@ type Q = [f32; 4];
 
 static SHOW: AtomicBool = AtomicBool::new(true);
 static SOUNDS: AtomicBool = AtomicBool::new(true);
-static ONLY_HAND: AtomicBool = AtomicBool::new(true);
+static ONLY_HAND: AtomicBool = AtomicBool::new(false);
 static DRAW: Relay = Relay::new(
     DRAW_RVA,
     &DRAW_CODE,
@@ -158,9 +166,6 @@ static EMPTY: AtomicBool = AtomicBool::new(false);
 static DROPS: AtomicBool = AtomicBool::new(true);
 /// Since when there is no round in it (us; 0: there is).
 static EMPTY_US: AtomicU64 = AtomicU64::new(0);
-pub fn drops_on() -> bool {
-    DROPS.load(Ordering::Relaxed)
-}
 pub fn set_drops(on: bool) {
     DROPS.store(on, Ordering::Relaxed);
 }
@@ -232,7 +237,8 @@ pub fn set_sounds(on: bool) {
     SOUNDS.store(on, Ordering::Relaxed);
 }
 pub fn only_hand() -> bool {
-    ONLY_HAND.load(Ordering::Relaxed)
+    // (Off in Gamepad mode, control.rs: the game reloads as it does.)
+    crate::control::gesture(ONLY_HAND.load(Ordering::Relaxed))
 }
 pub fn set_only_hand(on: bool) {
     ONLY_HAND.store(on, Ordering::Relaxed);
@@ -990,7 +996,7 @@ pub fn look(hash: u32, clip: u32, spare: bool, calm_us: u64) {
         crate::action::set_gun(hash, work);
         crate::barrels::set_gun(hash, work.and_then(|i| i.hinge));
         // The weapon seen in the hand may still be the one before: another gun's bones are not this
-        // one's (Axel's game, 26-12-2026: a shotgun learnt with a rifle's).
+        // one's (a player's game, 26-12-2026: a shotgun learnt with a rifle's).
         if work.is_none()
             && STORE.with(|s| {
                 s.guns
@@ -1078,7 +1084,7 @@ pub fn posed(now: u64, left: Option<Left>, gun: Option<(Q, Vec3)>) {
     let drops = {
         let since = EMPTY_US.load(Ordering::Relaxed);
         let mine = (DROPS.load(Ordering::Relaxed) || ejected())
-            && ONLY_HAND.load(Ordering::Relaxed)
+            && only_hand()
             && crate::reload::is_on()
             && crate::action::on_foot();
         show && mine
@@ -1267,7 +1273,7 @@ pub fn fingers(now: u64) -> Option<&'static Fingers> {
     (fresh && f32::from_bits(FINGERS_W.load(Ordering::Relaxed)) > 0.5)
         .then(|| crate::arsenal::of(crate::pose::gh_weapon()))
         .flatten()
-        .map(|a| &a.on_magazine)
+        .map(|a| a.on_magazine)
 }
 
 // --- The game's own calls ------------------------------------------------------------------------
@@ -1513,16 +1519,25 @@ unsafe extern "system" fn skin2_detour(out: usize, s: usize, map: usize, n: u32,
     let r = if orig != 0 {
         let f: unsafe extern "system" fn(usize, usize, usize, u32, u8) -> usize =
             core::mem::transmute(orig);
-        f(out, s, map, n, a)
+        let r = f(out, s, map, n, a);
+        // (`body_shown`) The player's parts to cut once more, for handsonly.rs.
+        crate::handsonly::filled(orig, out, s, map, n);
+        r
     } else {
         0
     };
     IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
     r
 }
+
+/// Whether the detour of the function that fills a person's matrices is in.
+pub fn fills() -> bool {
+    SKIN2.installed()
+}
+
 unsafe extern "system" fn reload_detour(task: usize, slot: i32) -> u8 {
     IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
-    let mine = ONLY_HAND.load(Ordering::Relaxed)
+    let mine = only_hand()
         && plausible(task)
         && crate::pose::is_player(rd::<usize>(task + TASK_PED))
         && crate::reload::is_on()

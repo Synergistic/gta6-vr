@@ -358,6 +358,16 @@ static GRABS: AtomicU32 = AtomicU32::new(0);
 
 /// The settings: `holster` (on/off), `holster_instant` (no draw animation), `holster_size`;
 /// `instant_all` (`instant_draw`): every weapon change of the player without its animation.
+/// `holster`, as it counts now (off in Gamepad mode, control.rs: the weapon wheel draws and puts away).
+fn on() -> bool {
+    crate::control::gesture(ON.load(Ordering::Relaxed))
+}
+
+/// `veh_draw`, as it counts now.
+fn car_draw() -> bool {
+    crate::control::gesture(CAR_DRAW.load(Ordering::Relaxed))
+}
+
 pub fn configure_all(instant_all: bool) {
     INSTANT_ALL.store(instant_all, Ordering::Relaxed);
 }
@@ -373,11 +383,12 @@ pub fn configure(on: bool, instant: bool, size: f32) {
 
 pub fn settings_line() -> String {
     alloc::format!(
-        "holster={} holster_instant={} holster_size={} instant_draw={}",
+        "holster={} holster_instant={} holster_size={} instant_draw={} holster_drop_failed={}",
         ON.load(Ordering::Relaxed),
         INSTANT.load(Ordering::Relaxed),
         f32::from_bits(SIZE.load(Ordering::Relaxed)),
-        INSTANT_ALL.load(Ordering::Relaxed)
+        INSTANT_ALL.load(Ordering::Relaxed),
+        drop_failed()
     )
 }
 
@@ -440,7 +451,7 @@ pub fn observe(now_us: u64, goals: [Option<Vec3>; 2], eyes: Vec3, grip: [Option<
     AT_WAIST.store(rel[0].is_some_and(waist), Ordering::Relaxed);
     let down = rel[0].map_or(f32::NAN, |r| -r.z);
     LEFT_DOWN.store(down.to_bits(), Ordering::Relaxed);
-    if !ON.load(Ordering::Relaxed) {
+    if !on() {
         ELSEWHERE.store(false, Ordering::Relaxed);
         return;
     }
@@ -636,7 +647,7 @@ pub fn car_held(was: bool, grip: f32) -> bool {
 /// ([`car_step`]). The body's holsters rest there (the hands are at the wheel).
 pub fn in_car(now_us: u64, hand: Option<CarHand>) {
     clear();
-    if !CAR_DRAW.load(Ordering::Relaxed) {
+    if !car_draw() {
         return;
     }
     let Some(hand) = hand else { return };
@@ -725,9 +736,12 @@ fn take_grab(now_us: u64) -> Option<Grab> {
 /// holsters, and drawing one left the hand empty).
 ///
 /// (The table of commands gives the game's answer as likely, not as tried: hence `wrong`.)
+///
+/// As many as there are: until 01-01-2027 there was room for eight. In every log those were the eight
+/// lowest hashes of the save's 37 weapons, and the guns after them counted as carried without being so:
+/// they took all four places, and the one gun on the character had none.
 struct Gone {
-    hashes: [u32; 8],
-    n: usize,
+    hashes: Vec<u32>,
     /// It says so of the one that is in the hand, since when (us; 0: no) ...
     doubt_since: u64,
     /// ... and went on saying so: its word is not taken any more.
@@ -739,24 +753,22 @@ const DOUBT_US: u64 = 1_000_000;
 
 impl Gone {
     const NEW: Gone = Gone {
-        hashes: [0; 8],
-        n: 0,
+        hashes: Vec::new(),
         doubt_since: 0,
         wrong: false,
     };
 
     /// `all` without those `got` says no of (`None`: it cannot be asked).
     fn sift(&mut self, all: Vec<u32>, mut got: impl FnMut(u32) -> Option<bool>) -> Vec<u32> {
-        self.n = 0;
+        self.hashes.clear();
         if self.wrong {
             return all;
         }
         all.into_iter()
             .filter(|h| {
-                let gone = got(*h) == Some(false) && self.n < self.hashes.len();
+                let gone = got(*h) == Some(false);
                 if gone {
-                    self.hashes[self.n] = *h;
-                    self.n += 1;
+                    self.hashes.push(*h);
                 }
                 !gone
             })
@@ -767,13 +779,13 @@ impl Gone {
     /// picked up. `Some(true)`: it has been, and the list is to be made anew; `Some(false)`: the
     /// game goes on saying no, which is wrong.
     fn held(&mut self, hash: u32, now_us: u64, got: impl FnOnce() -> Option<bool>) -> Option<bool> {
-        if hash == 0 || self.wrong || !self.hashes[..self.n].contains(&hash) {
+        if hash == 0 || self.wrong || !self.hashes.contains(&hash) {
             self.doubt_since = 0;
             return None;
         }
         if got() != Some(false) {
             self.doubt_since = 0;
-            self.n = 0;
+            self.hashes.clear();
             return Some(true);
         }
         if self.doubt_since == 0 {
@@ -781,15 +793,116 @@ impl Gone {
         }
         self.wrong = now_us.saturating_sub(self.doubt_since) >= DOUBT_US;
         self.wrong.then(|| {
-            self.n = 0;
+            self.hashes.clear();
             false
         })
+    }
+}
+
+/// `holster_drop_failed`: a gun that did not come to the hand, twice, is taken off the holsters.
+static DROP_FAILED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_drop_failed(on: bool) {
+    DROP_FAILED.store(on, Ordering::Relaxed);
+}
+
+pub fn drop_failed() -> bool {
+    DROP_FAILED.load(Ordering::Relaxed)
+}
+
+/// The guns that were drawn and did not come to the hand, until what the character carries changes
+/// or the gun is seen in the hand.
+struct Failed {
+    /// Each with how many of it the inventory listed then.
+    guns: Vec<(u32, usize)>,
+    /// What was listed and what the game said of it at the last look ([`seen_of`]; 0: not looked yet).
+    seen: u64,
+}
+
+impl Failed {
+    const NEW: Failed = Failed {
+        guns: Vec::new(),
+        seen: 0,
+    };
+
+    /// A look at the inventory: `true` when it is not as at the last one; then every gun is offered
+    /// again, and so is one of which there are more or fewer now.
+    fn look(&mut self, seen: u64, copies: impl Fn(u32) -> usize) -> bool {
+        let changed = seen != self.seen;
+        self.seen = seen;
+        self.guns.retain(|(h, n)| !changed && copies(*h) == *n);
+        changed
+    }
+
+    fn add(&mut self, hash: u32, copies: usize) {
+        self.came(hash);
+        self.guns.push((hash, copies));
+    }
+
+    /// It is in the hand: on the character after all. Whether it was one of them.
+    fn came(&mut self, hash: u32) -> bool {
+        let before = self.guns.len();
+        self.guns.retain(|(h, _)| *h != hash);
+        self.guns.len() != before
+    }
+
+    fn has(&self, hash: u32) -> bool {
+        self.guns.iter().any(|(h, _)| *h == hash)
+    }
+}
+
+/// One number for what the inventory lists and which of it the game says the character has not got.
+fn seen_of(listed: &[u32], gone: &[u32]) -> u64 {
+    // FNV-1a by words; the 0 keeps the two lists apart.
+    let words = listed.iter().chain(&[0]).chain(gone);
+    words.fold(0xCBF2_9CE4_8422_2325, |x, w| {
+        (x ^ u64::from(*w)).wrapping_mul(0x0100_0000_01B3)
+    })
+}
+
+/// A draw the game's way has the weapon in the hand by then (us): it takes about a second.
+const DRAW_US: u64 = 1_800_000;
+
+/// A draw the game's way still to be seen in the hand.
+#[derive(Clone, Copy)]
+struct Drawing {
+    gun: u32,
+    at: u64,
+    /// What was in the hand as it was asked.
+    from: u32,
+    /// Asked for the second time, by the game's own command.
+    again: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Drawn {
+    Wait,
+    /// It came, or another weapon was taken since.
+    Over,
+    Again,
+    Failed,
+}
+
+fn drawn(d: Drawing, held: u32, now_us: u64) -> Drawn {
+    if held == d.gun {
+        Drawn::Over
+    } else if now_us.saturating_sub(d.at) < DRAW_US {
+        Drawn::Wait
+    } else if held != 0 && held != d.from {
+        Drawn::Over
+    } else if d.again {
+        Drawn::Failed
+    } else {
+        Drawn::Again
     }
 }
 
 /// What the home thread remembers.
 struct Home {
     gone: Gone,
+    failed: Failed,
+    /// What the character carries changed: to be told in the log.
+    tell: bool,
     slots: [u32; 5],
     /// When `FILLED` is looked at next (us).
     filled_at: u64,
@@ -799,8 +912,7 @@ struct Home {
     /// from it). Only weapons with a known group: the game's list also has items that cannot be
     /// held (0.9.73's test drew two such and the game put them away at once).
     classes: Vec<(u32, Class, String)>,
-    /// A draw the game's way still to be seen in the hand: the weapon and when it was asked.
-    drawing: Option<(u32, u64)>,
+    drawing: Option<Drawing>,
     /// A draw waiting for the hands to be empty (a swap: the old weapon is put away the game's
     /// way first, as the instant way drops it): the weapon and since when.
     pending: Option<(u32, u64)>,
@@ -828,6 +940,8 @@ struct Home {
 
 static HOME: Cell<Home> = Cell::new(Home {
     gone: Gone::NEW,
+    failed: Failed::NEW,
+    tell: false,
     slots: [0; 5],
     filled_at: 0,
     check: None,
@@ -1063,8 +1177,12 @@ mod game {
         if !h.classes.iter().any(|(x, _, _)| *x == hash)
             && (h.classes.is_empty() || now_us.saturating_sub(h.classes_at) > 1_000_000)
         {
-            h.classes = g
-                .weapons()
+            let all = g.weapons();
+            crate::arsenal::check(
+                all.iter()
+                    .map(|m| (m.weapon.hash(), m.name.as_str(), m.group.as_str())),
+            );
+            h.classes = all
                 .iter()
                 .map(|m| (m.weapon.hash(), class_of_group(&m.group), m.label()))
                 .collect();
@@ -1117,15 +1235,57 @@ mod game {
         } else {
             at_hand
         };
+        let listed = hashes.clone();
         let hashes = h.gone.sift(hashes, |x| has_got(ped, x));
+        let seen = seen_of(&listed, &h.gone.hashes);
+        if h.failed.look(seen, |x| engine::find_items(inv, x).len()) {
+            h.tell = true;
+        }
         hashes
+            .into_iter()
+            .filter(|x| !(drop_failed() && h.failed.has(*x)))
+            .collect::<Vec<u32>>()
             .into_iter()
             .filter_map(|x| class_of(h, x, now_us, g).map(|c| (x, c)))
             .collect()
     }
 
-    /// A draw the game's way has the weapon in the hand by then (us): it takes about a second.
-    const DRAW_US: u64 = 1_800_000;
+    /// For the log: each holster with a weapon.
+    fn slots_line(h: &Home) -> String {
+        let slots: Vec<String> = PLACES
+            .iter()
+            .filter(|p| h.slots[**p as usize] != 0)
+            .map(|p| alloc::format!("{}: {}", p.name(), name_of(h, h.slots[*p as usize])))
+            .collect();
+        if slots.is_empty() {
+            String::from("nothing on a holster")
+        } else {
+            slots.join(", ")
+        }
+    }
+
+    /// For the log, at a change of what the character carries. By VISE's notes on build 1.0.2.1 a
+    /// character has room for two weapons of kind 2 (sidearms) and two of kind 3 (long guns): more of
+    /// them here, and the game's word is not what it is taken for.
+    unsafe fn change_line(h: &Home, ped: usize, carried: &[(u32, Class)]) -> String {
+        let of = |k: u32| {
+            let kinds = carried.iter().filter_map(|(x, _)| group_of(*x));
+            kinds.filter(|(_, kind, _)| *kind == k).count()
+        };
+        alloc::format!(
+            "vr holster: what the character carries changed: {} weapons, {} of kind 2 and {} of kind 3 (the game has room for 2 of each){} | {} | carried: {}",
+            carried.len(),
+            of(2),
+            of(3),
+            if h.gone.wrong {
+                ", the game not asked any more"
+            } else {
+                ""
+            },
+            slots_line(h),
+            carried_line(h, ped)
+        )
+    }
 
     /// For the log: what the player carries and in which group.
     unsafe fn carried_line(h: &Home, ped: usize) -> String {
@@ -1141,8 +1301,10 @@ mod game {
                     x,
                     if engine::find_item(inv, x) == 0 {
                         " (not at hand)"
-                    } else if h.gone.hashes[..h.gone.n].contains(&x) {
+                    } else if h.gone.hashes.contains(&x) {
                         " (no longer carried)"
+                    } else if h.failed.has(x) {
+                        " (did not come to the hand)"
                     } else {
                         ""
                     },
@@ -1189,7 +1351,7 @@ mod game {
 
     fn run_car(g: &Game<'_>, now_us: u64) -> Option<String> {
         let want = CAR_WANT.load(Ordering::Relaxed);
-        if !CAR_DRAW.load(Ordering::Relaxed) || want == 0 {
+        if !car_draw() || want == 0 {
             return None;
         }
         if now_us.saturating_sub(CAR_SEEN.load(Ordering::Relaxed)) > STALE_US {
@@ -1276,16 +1438,22 @@ mod game {
             // The game's own way only: seated, the instant ones dropped the gun for good.
             // SAFETY: the local player's ped, on the home thread.
             let (r, _) = unsafe { draw(&me, ped, gun, h.car_tries > 1) };
+            // (Runs 7 to 40: 57 draws and never "in the hand after": either the read of the
+            // hand fails seated or the draw does. What the game said before this try tells.)
             Some(alloc::format!(
-                "vr car gun: grip: draw {} -> {r:?}",
-                name_of(h, gun)
+                "vr car gun: grip: draw {} -> {r:?} (try {}; before it the game said: weapon in the hand {:?}, armed {:?}, the hook's gun in the hand {})",
+                name_of(h, gun),
+                h.car_tries,
+                me.weapon_in_hand().map(|w| w.map(|w| w.hash())),
+                me.is_armed(),
+                crate::reload::armed(now_us)
             ))
         })
         .flatten()
     }
 
     fn run_grab(g: &Game<'_>, now_us: u64) -> Option<String> {
-        if !ON.load(Ordering::Relaxed) {
+        if !on() {
             return None;
         }
         HOME.with(|h| {
@@ -1320,6 +1488,7 @@ mod game {
                         let r = if want == 0 {
                             me.holster_weapon()
                         } else {
+                            h.drawing = Some(Drawing { gun: want, at: now_us, from: now, again: false });
                             me.select_weapon(Weapon::from_hash(want))
                         };
                         return Some(alloc::format!(
@@ -1330,6 +1499,10 @@ mod game {
             }
             let held = me.weapon_in_hand().ok().flatten().map_or(0, |w| w.hash());
             let was = core::mem::replace(&mut h.seen, held);
+            // A gun taken off the holsters is in the hand after all: it gets one again.
+            if held != 0 && h.failed.came(held) {
+                h.filled_at = 0;
+            }
             // SAFETY: the local player's ped, on the home thread.
             let word = h.gone.held(held, now_us, || unsafe {
                 (ped != 0).then(|| has_got(ped, held)).flatten()
@@ -1371,6 +1544,8 @@ mod game {
                     let r = if ok { Ok(()) } else { me.select_weapon(Weapon::from_hash(w)) };
                     if ok {
                         h.check = Some((w, now_us, 1));
+                    } else {
+                        h.drawing = Some(Drawing { gun: w, at: now_us, from: 0, again: false });
                     }
                     h.seen = w;
                     h.quiet_until = now_us + 2_500_000;
@@ -1388,20 +1563,49 @@ mod game {
             if ped == 0 {
                 return None;
             }
-            // A draw that left the hand empty: once more, by the game's own command.
-            if let Some((w, at)) = h.drawing {
-                let late = now_us.saturating_sub(at) >= DRAW_US;
-                if held == w || grab.is_some() || late {
+            // A draw that left the hand as it was: once more, by the game's own command; then it is
+            // taken to be somewhere else.
+            if let Some(d) = h.drawing {
+                let w = d.gun;
+                let mut came_to = drawn(d, held, now_us);
+                if grab.is_some() || (came_to != Drawn::Wait && !flags_fresh(now_us)) {
+                    came_to = Drawn::Over;
+                }
+                if came_to != Drawn::Wait {
                     h.drawing = None;
                 }
-                if held == 0 && late && grab.is_none() && flags_fresh(now_us) {
+                if came_to == Drawn::Again {
                     // SAFETY: the local player's ped, on the home thread.
                     let (r, _) = unsafe { draw(&me, ped, w, true) };
+                    h.drawing = Some(Drawing { at: now_us, again: true, ..d });
                     h.seen = w;
                     h.quiet_until = now_us + 2_500_000;
                     return Some(alloc::format!(
                         "vr holster: {} did not come to the hand; the game's command -> {r:?}",
                         name_of(h, w)
+                    ));
+                }
+                if came_to == Drawn::Failed {
+                    // SAFETY: the local player's ped, on the home thread; only read.
+                    let (got, copies) = unsafe {
+                        let inv = viper_rt::engine::inventory(ped);
+                        let all = if inv == 0 { 0 } else { engine::find_items(inv, w).len() };
+                        (has_got(ped, w), all)
+                    };
+                    let off = drop_failed();
+                    if off {
+                        h.failed.add(w, copies);
+                        h.filled_at = 0;
+                    }
+                    return Some(alloc::format!(
+                        "vr holster: {} did not come to the hand the second time either (the hand holds {}; the game says the player has got it: {got:?}; {copies} in the inventory): {}",
+                        name_of(h, w),
+                        name_of(h, held),
+                        if off {
+                            "off the holsters until what the character carries changes"
+                        } else {
+                            "it stays on its holster (holster_drop_failed is off)"
+                        }
                     ));
                 }
             }
@@ -1412,6 +1616,10 @@ mod game {
                     let carried = unsafe { carried(h, ped, now_us, g) };
                     h.slots = assign(&carried, h.slots);
                     FILLED.store(mask(h.slots), Ordering::Relaxed);
+                    if core::mem::take(&mut h.tell) {
+                        // SAFETY: as above; only read.
+                        return Some(unsafe { change_line(h, ped, &carried) });
+                    }
                 }
                 return None;
             };
@@ -1449,7 +1657,7 @@ mod game {
                         how = ", instant (way 1)";
                         Ok(())
                     } else {
-                        h.drawing = Some((w, now_us));
+                        h.drawing = Some(Drawing { gun: w, at: now_us, from: in_hand, again: false });
                         // SAFETY: the local player's ped, on the home thread.
                         let (r, command) = unsafe { draw(&me, ped, w, false) };
                         if command {
@@ -1472,11 +1680,6 @@ mod game {
             h.seen = if target == u32::MAX { in_hand } else { target };
             h.quiet_until = now_us + 2_500_000;
             // No notice on screen (the buzz says it in the headset); the log says what.
-            let slots: Vec<String> = PLACES
-                .iter()
-                .filter(|p| h.slots[**p as usize] != 0)
-                .map(|p| alloc::format!("{}: {}", p.name(), name_of(h, h.slots[*p as usize])))
-                .collect();
             Some(alloc::format!(
                 "vr holster: {hand} hand at the {}: {} (held {}){} -> {r:?} | {} | carried: {carried_now}",
                 grab.place.name(),
@@ -1487,7 +1690,7 @@ mod game {
                 },
                 name_of(h, in_hand),
                 how,
-                slots.join(", ")
+                slots_line(h)
             ))
         })
         .flatten()
@@ -1525,11 +1728,11 @@ mod tests {
     }
 
     #[test]
-    fn the_waist_is_below_the_food_and_near_the_body() {
+    fn the_waist_is_low_and_near_the_body() {
         assert!(waist(Place::LeftHip.shape().0) && waist(v(-0.30, 0.15, -0.60)));
         // As read in the game with the controller at the waist.
         assert!(waist(v(-0.23, 0.03, -0.49)) && waist(v(-0.24, 0.05, -0.45)));
-        // The food's pocket, a hand out ahead on a table, one on a gun held up.
+        // A hand at the chest, one out ahead on a table, one on a gun held up.
         assert!(!waist(v(-0.15, 0.05, -0.36)) && !waist(v(-0.1, 0.6, -0.6)));
         assert!(!waist(v(0.0, 0.35, -0.3)));
     }
@@ -1810,6 +2013,78 @@ mod tests {
         assert_eq!(slots, [0x362C_337E, 0, 0, 0, 0]);
         // Not asked (another build): as before.
         assert_eq!(gone.sift(all.clone(), |_| None), all);
+    }
+
+    #[test]
+    fn however_many_are_no_longer_carried_none_takes_a_holster() {
+        // The lists of practice run 15, by hash; only the Type 9 is on the character. With room for
+        // eight the first long and side guns after 0x42a2194a took all four places.
+        let all = alloc::vec![
+            0x13A8_DC79,
+            0x241C_85A2,
+            0x298D_4E30,
+            0x29EB_8AE0,
+            0x362C_337E,
+            0x3A7F_4DE1,
+            0x3DB0_3763,
+            0x42A2_194A,
+            0x5875_B5DC,
+            0x5DD5_E66D,
+            0x6231_5124,
+            0x6370_1876,
+            0x817F_229B,
+            0x9B87_7501,
+            0xB46F_4EFE
+        ];
+        let mut gone = Gone::NEW;
+        let left = gone.sift(all, |h| Some(h == 0x817F_229B));
+        assert_eq!(left, [0x817F_229B]);
+        assert_eq!(gone.hashes.len(), 14);
+        let before = [0x5875_B5DC, 0x6370_1876, 0x5DD5_E66D, 0x6231_5124, 0];
+        let slots = assign(&[(0x817F_229B, Class::Long)], before);
+        assert_eq!(slots, [0, 0, 0x817F_229B, 0, 0]);
+    }
+
+    #[test]
+    fn a_gun_that_does_not_come_is_asked_for_twice_and_then_given_up() {
+        let d = Drawing {
+            gun: 5,
+            at: 100,
+            from: 0,
+            again: false,
+        };
+        let late = 100 + DRAW_US;
+        assert_eq!(drawn(d, 0, late - 1), Drawn::Wait);
+        assert_eq!(drawn(d, 5, late - 1), Drawn::Over);
+        assert_eq!(drawn(d, 0, late), Drawn::Again);
+        // Another one taken with the wheel meanwhile.
+        assert_eq!(drawn(d, 6, late), Drawn::Over);
+        let second = Drawing { again: true, ..d };
+        assert_eq!(drawn(second, 0, late), Drawn::Failed);
+        // A swap that leaves the old one in the hand came to nothing too.
+        assert_eq!(drawn(Drawing { from: 6, ..second }, 6, late), Drawn::Failed);
+    }
+
+    #[test]
+    fn a_gun_given_up_is_offered_again_when_the_inventory_changes() {
+        let (a, b) = (seen_of(&[1, 2], &[]), seen_of(&[1, 2], &[2]));
+        assert!(a != b && seen_of(&[1], &[2]) != a && seen_of(&[], &[]) != 0);
+        let mut f = Failed::NEW;
+        assert!(f.look(a, |_| 1));
+        f.add(1, 1);
+        f.add(1, 1);
+        assert!(!f.look(a, |_| 1));
+        assert!(f.has(1) && !f.has(2) && f.guns.len() == 1);
+        // One more of it was picked up.
+        assert!(!f.look(a, |_| 2));
+        assert!(!f.has(1));
+        // The game's word on anything changed.
+        f.add(1, 2);
+        assert!(f.look(b, |_| 2));
+        assert!(!f.has(1));
+        // It is in the hand.
+        f.add(1, 2);
+        assert!(f.came(1) && !f.came(1) && !f.has(1));
     }
 
     #[test]
